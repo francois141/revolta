@@ -145,6 +145,10 @@ pub enum OrderingKind {
     /// compiler performs one at a time: two reductions with one `op` commute, so their order
     /// does not matter. It is a write for every other effect.
     Reduction(ReductionOp),
+    /// An mbarrier operation's read-modify-write of its 8-byte object (`arrive`, `expect_tx`,
+    /// `complete_tx`, a wait, a commit's or copy's reference to it). These operations commute
+    /// with each other. Each counts as a write against `init`, `inval` and any reuse of the bytes.
+    Mbarrier,
 }
 
 /// The associative and commutative operation of a reduction.
