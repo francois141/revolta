@@ -409,3 +409,153 @@ fn two_lds_writes_in_the_same_wave_are_rejected() {
         |result| result.as_ref().is_ok_and(|run| run.terminal == expected),
     );
 }
+
+#[test]
+fn global_memory_unrepresentable_exclusive_ends_abort_before_graph_checks() {
+    for kernel in [
+        "load_word_end",
+        "load_half_end",
+        "load_tuple_end",
+        "store_word_end",
+        "store_half_end",
+        "store_high_half_end",
+        "store_tuple_end",
+        "scalar_load_end",
+        "scalar_tuple_end",
+        "scalar_base_load_end",
+    ] {
+        let checked = common::amd::check_amd(
+            "execution_error/global_address_end.s",
+            amd_fixture!("execution_error/global_address_end"),
+            kernel,
+            1,
+            &[],
+            &[],
+        );
+        assert!(
+            matches!(
+                checked.analysis.terminal,
+                Terminal::Aborted {
+                    error: EvalError::AddressOverflow,
+                    ..
+                }
+            ),
+            "{kernel}: {:?}",
+            checked.analysis.terminal
+        );
+        assert!(checked.analysis.graph.accesses().is_empty(), "{kernel}");
+        assert!(
+            matches!(
+                checked.report.conclusion(),
+                revolta_graph::GraphConclusion::Unknown
+            ),
+            "{kernel}"
+        );
+    }
+}
+
+#[test]
+fn global_memory_representable_high_addresses_reach_the_normal_memory_error() {
+    let checked = common::amd::check_amd(
+        "execution_error/global_address_end.s",
+        amd_fixture!("execution_error/global_address_end"),
+        "load_word_before_end",
+        1,
+        &[],
+        &[],
+    );
+    assert!(
+        matches!(checked.analysis.terminal,
+            Terminal::Aborted { error: EvalError::GlobalRead { address }, .. }
+            if address == u64::MAX - 7
+        ),
+        "{:?}",
+        checked.analysis.terminal
+    );
+    assert_eq!(checked.analysis.graph.accesses().len(), 1);
+    assert!(matches!(
+        checked.report.conclusion(),
+        revolta_graph::GraphConclusion::Unknown
+    ));
+}
+
+#[test]
+fn global_memory_overlapping_lanes_are_rejected_before_schedule_selects_a_value() {
+    for (kernel, element, input_len, address, lanes) in [
+        (
+            "lane_race",
+            revolta_amd_analysis::Element::Word,
+            64,
+            0x20000,
+            [0..1, 32..33],
+        ),
+        (
+            "buffer_lane_race",
+            revolta_amd_analysis::Element::Word,
+            64,
+            0x20000,
+            [0..1, 32..33],
+        ),
+        (
+            "short_lane_race",
+            revolta_amd_analysis::Element::Bf16,
+            128,
+            0x20000,
+            [0..1, 32..33],
+        ),
+        (
+            "buffer_short_lane_race",
+            revolta_amd_analysis::Element::Bf16,
+            128,
+            0x20000,
+            [0..1, 32..33],
+        ),
+        (
+            "high_half_lane_race",
+            revolta_amd_analysis::Element::Bf16,
+            128,
+            0x20000,
+            [0..1, 32..33],
+        ),
+        (
+            "overlapping_tuple",
+            revolta_amd_analysis::Element::Word,
+            128,
+            0x20004,
+            [0..1, 1..2],
+        ),
+        (
+            "different_log",
+            revolta_amd_analysis::Element::Word,
+            64,
+            0x20000,
+            [0..1, 1..2],
+        ),
+        (
+            "ordered_difference",
+            revolta_amd_analysis::Element::Word,
+            64,
+            0x20000,
+            [0..32, 32..64],
+        ),
+        (
+            "swapped_pair",
+            revolta_amd_analysis::Element::Bf16,
+            128,
+            0x20000,
+            [0..32, 32..64],
+        ),
+    ] {
+        let run = super::graph_tests::run_global_memory(kernel, 64, element, input_len, 128);
+        assert!(
+            matches!(run.analysis.terminal,
+                Terminal::Aborted { error: EvalError::GlobalRace(race), .. }
+                if race.address == address && race.wave == WaveId(0) && race.workgroup == 0
+                    && lanes[0].contains(&race.lanes[0]) && lanes[1].contains(&race.lanes[1])
+            ),
+            "{kernel}: {:?}",
+            run.analysis.terminal
+        );
+        assert!(run.analysis.symbolic_outputs.is_none(), "{kernel}");
+    }
+}
