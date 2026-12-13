@@ -1,5 +1,5 @@
-//! `AmdAnalysisConfig::from_launch`: the AMD keys of a JSON launch file (`revolta solve --config
-//! FILE`), after `revolta_common::launch::LaunchFile` took the keys every ISA shares
+//! `AmdAnalysisConfig::from_launch`: the AMD keys of a JSON launch file (`revolta verify-race
+//! --config FILE`), after `revolta_common::launch::LaunchFile` took the keys every ISA shares
 //! (`description`, `kernel`, `spec`, `dims`).
 //!
 //! ```json

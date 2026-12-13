@@ -1,4 +1,4 @@
-//! The JSON launch file (`revolta solve --config FILE`): the keys every ISA shares
+//! The JSON launch file (`revolta verify-race --config FILE`): the keys every ISA shares
 //! (`description`, `kernel`, `spec`, `dims`), split off by `LaunchFile`, and the field types
 //! the ISAs' own configs' `from_launch` share: dims, addresses, arrays laid out in
 //! memory, parameters. Each analysis crate's `launch` module documents its own keys.

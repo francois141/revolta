@@ -1,16 +1,20 @@
 import revolta
 
-spec = "dim N; array a[N]; array b[N]; array out[N]; out[i] = a[i] + b[i];"
-size = 128
 config = {
-    "block": size,
+    "block": 128,
     "arrays": [
-        {"name": name, "kind": kind, "dtype": "f32", "shape": [size]}
-        for name, kind in (("a", "in"), ("b", "in"), ("out", "out"))
+        {"name": "a", "kind": "in", "dtype": "f32", "shape": [128]},
+        {"name": "b", "kind": "in", "dtype": "f32", "shape": [128]},
+        {"name": "out", "kind": "out", "dtype": "f32", "shape": [128]},
     ],
     "params": [{"ptr": "a"}, {"ptr": "b"}, {"ptr": "out"}],
 }
 
-result = revolta.solve("examples/quickstart/add.ptx", config, spec=spec, dims={"N": size})
+result = revolta.verify_kernel(
+    "examples/quickstart/add.ptx",
+    spec="examples/quickstart/add.spec",
+    config=config,
+    dims={"N": 128},
+)
 
-print(f"{result.isa}: {result.verdict}; race checks: {result.race_verified}")
+print(result)

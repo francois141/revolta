@@ -47,7 +47,9 @@ claude  # Log in once, then exit.
 
 Run each example from the repository root. No accelerator is needed.
 
-Each example checks `out[i] = a[i] + b[i]` for one kernel and prints its verdict and race-check status.
+Each example checks `out[i] = a[i] + b[i]` for one kernel using [add.spec](examples/quickstart/add.spec). Pass the spec's path directly as `spec="examples/quickstart/add.spec"`; paths are relative to the directory you run Python from. `revolta.verify_kernel` returns only for a kernel that is race free and equal to its spec; anything else raises an exception.
+
+The examples print the result directly with `print(result)`, which produces an indented JSON summary. `result.race_verdict` comes from the graph checks, and `result.spec_verdict` comes from the solver's result. A failed graph or canonical check raises an exception before the summary is printed. In the launch configuration, each array is listed explicitly: `"kind": "in"` marks an input and `"kind": "out"` marks an output.
 
 ### NVIDIA PTX
 
@@ -60,27 +62,35 @@ uv run --package revolta python examples/quickstart/verify_add_ptx.py
 ```python
 import revolta
 
-spec = "dim N; array a[N]; array b[N]; array out[N]; out[i] = a[i] + b[i];"
-size = 128
-config = revolta.Config(block=(size, 1, 1))
+config = {
+    "block": 128,
+    "arrays": [
+        {"name": "a", "kind": "in", "dtype": "f32", "shape": [128]},
+        {"name": "b", "kind": "in", "dtype": "f32", "shape": [128]},
+        {"name": "out", "kind": "out", "dtype": "f32", "shape": [128]},
+    ],
+    "params": [{"ptr": "a"}, {"ptr": "b"}, {"ptr": "out"}],
+}
 
-for name, base, kind in (
-    ("a", 0x10000, revolta.ArrayKind.Input),
-    ("b", 0x20000, revolta.ArrayKind.Input),
-    ("out", 0x30000, revolta.ArrayKind.Output),
-):
-    config.add_array(revolta.ArrayDef(name, base, 4, size, kind))
-    config.add_param(revolta.Param.array_ptr(name))
+result = revolta.verify_kernel(
+    "examples/quickstart/add.ptx",
+    spec="examples/quickstart/add.spec",
+    config=config,
+    dims={"N": 128},
+)
 
-result = revolta.solve("examples/quickstart/add.ptx", config, spec=spec, dims={"N": size})
-
-print(f"{result.isa}: {result.verdict}; race checks: {result.race_verified}")
+print(result)
 ```
 
 Expected output:
 
-```text
-NVIDIA PTX: ACCEPT; race checks: True
+```json
+{
+  "isa": "NVIDIA PTX",
+  "backend": "canonical",
+  "race_verdict": "PASS",
+  "spec_verdict": "EQUIVALENT"
+}
 ```
 
 ### AMD gfx950
@@ -94,32 +104,35 @@ uv run --package revolta python examples/quickstart/verify_add_amd.py
 ```python
 import revolta
 
-spec = "dim N; array a[N]; array b[N]; array out[N]; out[i] = a[i] + b[i];"
-size = 64
-config = revolta.Config(block=(size, 1, 1))
+config = {
+    "block": 64,
+    "arrays": [
+        {"name": "a", "kind": "in", "dtype": "f32", "shape": [64]},
+        {"name": "b", "kind": "in", "dtype": "f32", "shape": [64]},
+        {"name": "out", "kind": "out", "dtype": "f32", "shape": [64]},
+    ],
+    "params": [{"ptr": "a"}, {"ptr": "b"}, {"ptr": "out"}],
+}
 
-for name, base, kind in (
-    ("a", 0x10000, revolta.ArrayKind.Input),
-    ("b", 0x20000, revolta.ArrayKind.Input),
-    ("out", 0x30000, revolta.ArrayKind.Output),
-):
-    config.add_array(revolta.ArrayDef(name, base, 4, size, kind))
-    config.add_param(revolta.Param.array_ptr(name))
-
-result = revolta.solve(
+result = revolta.verify_kernel(
     "crates/revolta_pipeline/tests/amd/success/add.s",
-    config,
-    spec=spec,
-    dims={"N": size},
+    spec="examples/quickstart/add.spec",
+    config=config,
+    dims={"N": 64},
 )
 
-print(f"{result.isa}: {result.verdict}; race checks: {result.race_verified}")
+print(result)
 ```
 
 Expected output:
 
-```text
-AMD gfx950: ACCEPT; race checks: True
+```json
+{
+  "isa": "AMD gfx950",
+  "backend": "canonical",
+  "race_verdict": "PASS",
+  "spec_verdict": "EQUIVALENT"
+}
 ```
 
 ### AWS Trainium NKI
@@ -133,57 +146,59 @@ uv run --package revolta python examples/quickstart/verify_add_nki.py
 ```python
 import revolta
 
-spec = "dim N; array a[N]; array b[N]; array out[N]; out[i] = a[i] + b[i];"
-
 # Trainium reads the 16 x 16 tensor shapes from the kernel, so no config is needed.
-result = revolta.solve(
+result = revolta.verify_kernel(
     "crates/revolta_pipeline/tests/trainium/success/add.py",
-    spec=spec,
+    spec="examples/quickstart/add.spec",
     dims={"N": 256},
 )
 
-print(f"{result.isa}: {result.verdict}; race checks: {result.race_verified}")
+print(result)
 ```
 
 Expected output:
 
-```text
-AWS Trainium NKI: ACCEPT; race checks: True
+```json
+{
+  "isa": "AWS Trainium NKI",
+  "backend": "canonical",
+  "race_verdict": "PASS",
+  "spec_verdict": "EQUIVALENT"
+}
 ```
 
-`revolta.solve` selects the frontend by file extension and uses the Fast Canonical Solver by default. `result.outputs` contains the extracted expressions, `result.verdict` is `ACCEPT`, `REJECT`, or `UNKNOWN`, and `result.evidence` explains the decision. Race checks run for every frontend: for AMD over one workgroup's LDS accesses and barriers, and for Trainium over one core's instructions, ordered where the Neuron compiler is assumed to order them (read after write and write after read, tracked by address, with `nc_matmul` accumulations commuting). `None` means the run recorded no event graph.
+`revolta.verify_kernel` selects the frontend by file extension and uses the Fast Canonical Solver by default. It first checks the kernel's event graph, then its outputs against the spec. A race, a deadlock or a check that cannot decide raises `revolta.GraphCheckError`; outputs not proved equal to the spec raise `revolta.EquivalenceError`; a kernel, launch or spec that cannot be read or run raises `revolta.RevoltaError`, the base class of the other two. On the result, `result.outputs` contains the extracted expressions, and `print(result.report)` shows them with every graph check. `revolta.verify_race(path, config)` runs the graph checks alone, without a spec. Race checks run for every frontend: for AMD over one workgroup's LDS accesses and barriers, and for Trainium over one core's instructions, ordered where the Neuron compiler is assumed to order them (read after write and write after read, tracked by address, with `nc_matmul` accumulations commuting).
 
 ## Prove sigmoid in Lean
 
-`revolta.prove_lean(...)` turns a kernel and its expected formula into Lean propositions, one per output, and has [Claude Code](https://claude.com/claude-code) prove them. This [script](examples/lean/prove_sigmoid_amd.py) proves the [AMD sigmoid kernel](examples/lean/sigmoid_4096.cl) over **4096 elements**: one workgroup of 1024 work-items, each computing four outputs. Revolta runs the kernel's [gfx950 assembly](examples/lean/sigmoid_4096.s), checks its event graph, and writes 4096 propositions to `challenge.lean`. Claude Code then writes `proof.lean` until Revolta's own check accepts it.
+`revolta.verify_kernel(..., backend="lean")` turns a kernel and its expected formula into Lean propositions, one per output, and, given an `output_dir`, has [Claude Code](https://claude.com/claude-code) prove them. This [script](examples/lean/prove_sigmoid_amd.py) proves the [AMD sigmoid kernel](examples/lean/sigmoid_4096.cl) against [sigmoid.spec](examples/lean/sigmoid.spec) over **4096 elements**: one workgroup of 1024 work-items, each computing four outputs. Revolta runs the kernel's [gfx950 assembly](examples/lean/sigmoid_4096.s), checks its event graph, and writes 4096 propositions to `challenge.lean`. Claude Code then writes `proof.lean` until Revolta's own check accepts it.
 
 It needs the Lean part of [Install](#install): the Mathlib project, passed as `REVOLTA_LEAN_PROJECT` (or `lean_project=`), and Claude Code, logged in. Claude Code runs on your login, so no API key is needed.
 
 ```python
 import revolta
 
-spec = "dim N; array a[N]; array out[N]; out[i] = 1 / (1 + exp(-a[i]));"
-size = 4096
-config = revolta.Config(block=(1024, 1, 1))  # One workgroup; each work-item computes four outputs.
-for name, base, kind in (
-    ("a", 0x10000, revolta.ArrayKind.Input),
-    ("out", 0x20000, revolta.ArrayKind.Output),
-):
-    config.add_array(revolta.ArrayDef(name, base, 4, size, kind))
-    config.add_param(revolta.Param.array_ptr(name))
+config = {
+    "block": 1024,  # One workgroup; each work-item computes four outputs.
+    "arrays": [
+        {"name": "a", "kind": "in", "dtype": "f32", "shape": [4096]},
+        {"name": "out", "kind": "out", "dtype": "f32", "shape": [4096]},
+    ],
+    "params": [{"ptr": "a"}, {"ptr": "out"}],
+}
 
-result = revolta.prove_lean(
+result = revolta.verify_kernel(
     "examples/lean/sigmoid_4096.s",
-    config,
-    spec=spec,
-    dims={"N": size},
+    spec="examples/lean/sigmoid.spec",
+    config=config,
+    dims={"N": 4096},
+    backend="lean",
     tolerance="1/1000",
     output_dir="target/lean/sigmoid_amd_4096",
     verbose=True,  # Print each step, then the time and cost.
 )
 
-print(f"{result.isa}: {result.proved_statements} of {result.statements} statements proved")
-print(f"Proof: {result.proof}")
+print(result)
 ```
 
 Run it from the repository root:
@@ -201,11 +216,11 @@ def out_0 : Prop :=
     |((1 : ℝ) + (if (87.3365478515625 : ℝ) < a_0 then (3330985 / 2 ^ 114 : ℝ) * x0 else x0))⁻¹ - ((1 : ℝ) / ((1 : ℝ) + Real.exp (-a_0)))| ≤ (0.001 : ℝ)
 ```
 
-`result.proved` comes from Revolta's final check, never from Claude. The check requires the proof to compile, to give each `RevoltaChallenge.out_i` a theorem of exactly that type, to use no axioms beyond `propext`, `Classical.choice` and `Quot.sound`, and to pass `leanchecker`'s replay in Lean's kernel. See [revolta_lean](crates/backend/revolta_lean) for details. A race in the kernel raises `revolta.DataRaceError` and a deadlock `revolta.DeadlockError` before any proof starts.
+`result.proof.proved` comes from Revolta's final check, never from Claude. The check requires the proof to compile, to give each `RevoltaChallenge.out_i` a theorem of exactly that type, to use no axioms beyond `propext`, `Classical.choice` and `Quot.sound`, and to pass `leanchecker`'s replay in Lean's kernel. See [revolta_lean](crates/backend/revolta_lean) for details. A race or a deadlock in the kernel raises `revolta.GraphCheckError` before any proof starts.
 
-With `verbose=True`, each step is printed as it happens, with the clock time and the time elapsed: the analysis and each of the ten graph checks, the equivalence verdict, the challenge generated and compiled, Claude Code starting the proof, every proof it writes and checks, and the final verdict. A last summary gives the total time, the agent's turns and time, the cost (Claude Code's estimate at API prices) and the tokens used. The same figures are on the result: `duration_seconds`, `turns`, `cost_usd` and `usage`.
+With `verbose=True`, each step is printed as it happens, with the clock time and the time elapsed: the analysis and each of the ten graph checks, the challenge generated and compiled, Claude Code starting the proof, every proof it writes and checks, and the final verdict. A last summary gives the total time, the agent's turns and time, the cost (Claude Code's estimate at API prices) and the tokens used. The same figures are on `result.proof`: `duration_seconds`, `turns`, `cost_usd` and `usage`.
 
-The script writes `challenge.lean`, `proof.lean` and Claude's `transcript.jsonl` to `target/lean/sigmoid_amd_4096`. A previous run took about six minutes, most of it spent importing Mathlib and checking the proof. To write the propositions without proving them, call `revolta.extract_lean(...)` with the same arguments (no `output_dir`); it returns the module as `result.lean`.
+The script writes `challenge.lean`, `proof.lean` and Claude's `transcript.jsonl` to `target/lean/sigmoid_amd_4096`. A previous run took about six minutes, most of it spent importing Mathlib and checking the proof. To write the propositions without proving them, leave out `output_dir`: `result.lean` is the module and `result.proof` is `None`, as in this [script](examples/lean/extract_sigmoid.py).
 
 <details>
 <summary><strong>Open the challenge.lean Revolta writes</strong></summary>
@@ -325,22 +340,30 @@ Give Revolta a kernel file. It automatically chooses how to read it from the fil
 | `kernel.s` | [AMD gfx950 assembly](crates/frontend/revolta_amd_analysis) | Workgroup size, arrays, and kernel arguments |
 | `kernel.py` | [AWS Trainium NKI](crates/frontend/revolta_trainium_analysis) | Tensor shapes in the kernel itself |
 
-The calls stay the same for every target: use `revolta.solve(...)` to check the expected formula, or `revolta.extract_lean(...)` to generate Lean proof obligations. On the CLI, use `revolta solve` or `revolta extract lean` followed by the file path.
+The calls stay the same for every target: use `revolta.verify_kernel(...)` to check the expected formula (with `backend="lean"` to generate Lean proof obligations instead), or `revolta.verify_race(...)` for the race checks alone. On the CLI, use `revolta verify-kernel` or `revolta verify-race` followed by the file path.
 
-For PTX and AMD, the **launch configuration** tells Revolta how the kernel runs: how many threads it has, where its arrays are, and which arguments it receives. The **specification** describes what it should compute. For example, `block=(128, 1, 1)` launches 128 threads in a block, while `dims={"N": 128}` gives the mathematical spec a value for `N`. Trainium gets its tensor shapes from the kernel, so it needs no launch configuration.
+For PTX and AMD, the **launch configuration** tells Revolta how the kernel runs: how many threads it has, where its arrays are, and which arguments it receives. The **specification** describes what it should compute. For example, `"block": 128` launches 128 threads in a block, while `dims={"N": 128}` gives the mathematical spec a value for `N`. Trainium gets its tensor shapes from the kernel, so it needs no launch configuration.
+
+The launch configuration is a set of JSON keys: a `dict` passed as `config` in Python, or a JSON file passed as `--config FILE` on the CLI (Python's `config` also takes that file's path).
+
+| What you want to set | Launch key |
+| --- | --- |
+| Threads per block / workgroup | `"block": 128` |
+| An array's name, direction, element type, and shape | `"arrays": [{"name": "a", "kind": "in", "dtype": "f32", "shape": [128]}]` |
+| An array pointer argument | `"params": [{"ptr": "a"}]` |
+
+The rest is set on the call:
 
 | What you want to set | Python | CLI |
 | --- | --- | --- |
-| Threads per block / workgroup | `config = revolta.Config(block=(128, 1, 1))` | `--block 128` |
-| An input array's address, element size, and length | `config.add_array(revolta.ArrayDef("a", 0x10000, 4, 128, revolta.ArrayKind.Input))` | `--array a:0x10000:4:128:in` |
-| An array pointer argument | `config.add_param(revolta.Param.array_ptr("a"))` | `--param ptr:a` |
 | A specific kernel in the file | `kernel="name"` | `--kernel name` |
-| The expected formula | `spec="dim N; ..."` | `--spec formula.spec` or inline spec text |
+| The expected formula | `spec="examples/quickstart/add.spec"` | `--spec examples/quickstart/add.spec` |
 | A dimension used by the formula | `dims={"N": 128}` | `--dim N=128` |
+| Lean proof obligations instead of the canonical solver | `backend="lean"` | `--lean` |
 | Maximum absolute error for Lean extraction | `tolerance="1/1000"` | `--tolerance 1/1000` |
 | Where to save the Lean module | `Path("challenge.lean").write_text(result.lean)` | `--output challenge.lean` |
 
-Pass `config` to `solve` or `extract_lean` after the kernel path, as in the quickstart. Add one array declaration per array, and add kernel arguments in their declaration order. On the CLI, repeat `--array`, `--param`, and `--dim` as needed. You can also put the launch settings, kernel name, spec path, and dimensions into a [JSON configuration](examples/lean/sigmoid_amd.json) and pass `--config FILE` instead of individual launch flags. Lean extraction requires a specification.
+Pass `config` to `verify_kernel` with `config=config`, or to `verify_race` after the kernel path, as in the quickstart. List one entry per array, and the kernel arguments in their declaration order; arrays are laid out in memory automatically unless one gives a `base`. A [JSON launch file](examples/lean/sigmoid_amd.json) can also name the kernel, the spec path, and its dimensions, so the CLI needs no `--spec` or `--dim` then. `verify_kernel` always requires a specification; both Python and the CLI also accept inline spec text.
 
 ## Citation · BibTeX
 

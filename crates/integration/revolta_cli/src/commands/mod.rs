@@ -2,4 +2,4 @@
 
 mod kernel;
 
-pub(crate) use kernel::{ExtractLeanArgs, SolveArgs, cmd_extract_lean, cmd_solve};
+pub(crate) use kernel::{VerifyKernelArgs, VerifyRaceArgs, cmd_verify_kernel, cmd_verify_race};

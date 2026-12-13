@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use revolta_amd_analysis::OutputType::F32;
 use revolta_amd_analysis::{ArrayDef, ArrayKind, Element};
 use revolta_equivalence::check::EquivCheckOptions;
-use revolta_pipeline::{EquivalenceVerdict, check_equivalence};
+use revolta_pipeline::{EquivalenceVerdict, Equivalent, NotProved, check_equivalence};
 
 use crate::common;
 
@@ -69,7 +69,6 @@ fn check_gemm_arrays(
         &["C".into()],
         &EquivCheckOptions::default(),
     )
-    .0
 }
 
 fn check_matmul(input_bases: [u64; 2]) -> EquivalenceVerdict {
@@ -92,10 +91,10 @@ fn check_matmul(input_bases: [u64; 2]) -> EquivalenceVerdict {
 fn amd_matmul_matches_its_specification() {
     assert_eq!(
         check_matmul([A_BASE, B_BASE]),
-        EquivalenceVerdict::Equivalent {
+        Ok(Equivalent {
             checked: 64,
             total: 64,
-        }
+        })
     );
 }
 
@@ -105,7 +104,7 @@ fn amd_matmul_with_swapped_input_arguments_is_refuted() {
     // Keep the array names fixed: this invocation computes B @ A instead of A @ B.
     let verdict = check_matmul([B_BASE, A_BASE]);
     assert!(
-        matches!(&verdict, EquivalenceVerdict::Refuted { elements } if !elements.is_empty()),
+        matches!(&verdict, Err(NotProved::Refuted { elements }) if !elements.is_empty()),
         "expected a confirmed difference, got {verdict:?}"
     );
 }
@@ -125,10 +124,10 @@ fn amd_mfma_matmul_matches_its_specification() {
     );
     assert_eq!(
         verdict,
-        EquivalenceVerdict::Equivalent {
+        Ok(Equivalent {
             checked: 1024,
             total: 1024,
-        }
+        })
     );
 }
 
@@ -162,10 +161,10 @@ fn amd_bf16_mfma_matmul_matches_its_specification() {
     );
     assert_eq!(
         verdict,
-        EquivalenceVerdict::Equivalent {
+        Ok(Equivalent {
             checked: 256,
             total: 256,
-        }
+        })
     );
 }
 fn check_softmax(workitems: u32, dims: [u64; 2]) -> EquivalenceVerdict {
@@ -206,7 +205,6 @@ fn check_softmax(workitems: u32, dims: [u64; 2]) -> EquivalenceVerdict {
         &["output".into()],
         &EquivCheckOptions::default(),
     )
-    .0
 }
 
 // Test that every softmax row agrees with the formula across one, two, and four waves.
@@ -217,10 +215,10 @@ fn amd_softmax_matches_its_specification() {
         let outputs = u64::from(workitems);
         assert_eq!(
             check_softmax(workitems, [u64::from(rows), 16]),
-            EquivalenceVerdict::Equivalent {
+            Ok(Equivalent {
                 checked: outputs,
                 total: outputs,
-            },
+            }),
             "{rows} softmax rows"
         );
     }
@@ -231,7 +229,7 @@ fn amd_softmax_matches_its_specification() {
 fn amd_softmax_with_wrong_row_width_is_refuted() {
     let verdict = check_softmax(128, [16, 8]);
     assert!(
-        matches!(&verdict, EquivalenceVerdict::Refuted { elements } if !elements.is_empty()),
+        matches!(&verdict, Err(NotProved::Refuted { elements }) if !elements.is_empty()),
         "expected a confirmed difference, got {verdict:?}"
     );
 }

@@ -1,5 +1,5 @@
-//! Revolta CLI: `solve <file>` (any ISA's kernel, optionally checked against a spec) and
-//! `extract lean <file>` (graph checks followed by Lean proof obligations).
+//! Revolta CLI: the pipeline's two entry points, `verify-race <file>` (any ISA's kernel through
+//! the graph checks) and `verify-kernel <file>` (those checks, then its outputs against a spec).
 
 mod cli;
 mod commands;
@@ -12,15 +12,15 @@ use std::process::ExitCode;
 use clap::Parser;
 use revolta_common::run_log;
 
-use cli::{Cli, Commands, ExtractFormat};
-use commands::{cmd_extract_lean, cmd_solve};
+use cli::{Cli, Commands};
+use commands::{cmd_verify_kernel, cmd_verify_race};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
     let command_name = match &cli.command {
-        Commands::Solve(_) => "solve",
-        Commands::Extract { .. } => "extract lean",
+        Commands::VerifyRace(_) => "verify-race",
+        Commands::VerifyKernel(_) => "verify-kernel",
     };
     let mut log = run_log::RunLog::open(&cli.log_dir, command_name, cli.no_log_file);
 
@@ -33,10 +33,8 @@ fn main() -> ExitCode {
         .init();
 
     let code = match cli.command {
-        Commands::Solve(args) => cmd_solve(args, &mut log),
-        Commands::Extract {
-            format: ExtractFormat::Lean(args),
-        } => cmd_extract_lean(args, &mut log),
+        Commands::VerifyRace(args) => cmd_verify_race(args, &mut log),
+        Commands::VerifyKernel(args) => cmd_verify_kernel(args, &mut log),
     };
 
     if let Some(path) = log.path() {

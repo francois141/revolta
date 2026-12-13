@@ -20,6 +20,8 @@
 //! the first rule keeps `v` out of `k` (and a parity wait from returning through `k - 1`), the
 //! second keeps a parity wait of `k` from finding `k + 1` complete and binding `k + 2`.
 
+use std::fmt;
+
 use crate::{ContributionKind, EventGraph, EventId, EventKind, GenerationId, SyncObjectId};
 
 use crate::check::result::{PropertyResult, Unresolved};
@@ -43,6 +45,34 @@ pub enum Unseparated {
         next: GenerationId,
         wait: EventId,
     },
+}
+
+impl fmt::Display for Unseparated {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Unseparated::StartsEarly {
+                object,
+                previous,
+                next,
+                ..
+            } => write!(
+                f,
+                "an operation of generation {} of sync object {} may start before generation {} \
+                 completes",
+                next.0, object.0, previous.0
+            ),
+            Unseparated::WaitsLate {
+                object,
+                previous,
+                next,
+                ..
+            } => write!(
+                f,
+                "a wait on generation {} of sync object {} may start after generation {} completes",
+                previous.0, object.0, next.0
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

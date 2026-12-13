@@ -1,4 +1,4 @@
-"""Launch configuration helpers: the `dict` of launch-file keys `revolta.solve` takes."""
+"""Launch configuration helpers: the `dict` of launch-file keys `revolta.verify_race` and `revolta.verify_kernel` take."""
 
 from __future__ import annotations
 

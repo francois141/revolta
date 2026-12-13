@@ -1,12 +1,12 @@
-//! The launch file shared by `solve` and `extract lean`.
+//! The launch file shared by `verify-race` and `verify-kernel`.
 
 use std::path::PathBuf;
 
 use clap::Args;
-use revolta_common::launch::LaunchFile;
+use revolta_pipeline::LaunchSource;
 
-/// Launch configuration shared by `solve` and `extract lean` (flattened into each, so they
-/// cannot drift apart).
+/// Launch configuration shared by `verify-race` and `verify-kernel` (flattened into each, so
+/// they cannot drift apart).
 #[derive(Args)]
 pub(crate) struct LaunchArgs {
     /// JSON launch file: the kernel to run, the spec to check it against and the ISA's launch
@@ -26,21 +26,9 @@ pub(crate) fn parse_u64_value(s: &str) -> Result<u64, String> {
     }
 }
 
-/// The launch `--config` describes, else an empty one; only a launch file names a kernel or a
-/// spec, whose path is resolved here against the launch file's directory.
-pub(crate) fn launch_config(launch: &LaunchArgs) -> Result<LaunchFile, String> {
-    let Some(path) = &launch.config else {
-        return Ok(LaunchFile::default());
-    };
-
-    let text =
-        std::fs::read_to_string(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
-    let mut file =
-        LaunchFile::from_json(&text).map_err(|e| format!("{}: {}", path.display(), e))?;
-
-    if let (Some(spec), Some(dir)) = (&mut file.spec, path.parent()) {
-        spec.path = dir.join(&spec.path);
+pub(crate) fn launch_source(launch: &LaunchArgs) -> LaunchSource {
+    match &launch.config {
+        Some(path) => LaunchSource::File(path.clone()),
+        None => LaunchSource::None,
     }
-
-    Ok(file)
 }

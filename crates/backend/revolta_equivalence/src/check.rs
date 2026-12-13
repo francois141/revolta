@@ -5,7 +5,6 @@ use std::fmt;
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
-use revolta_expr::symbolic_simplified::rewrite::Rewrites;
 use revolta_expr::{ExprId, SymbolicOutputs};
 
 use crate::equiv::{DEFAULT_RECYCLE_TERMS, EquivError, EquivSession};
@@ -77,7 +76,7 @@ pub struct EquivCheckOptions {
     /// else [`EquivCheckError::IterationDisagreement`]. `verify_numeric` runs on iteration 1 only.
     pub iterations: NonZeroUsize,
     /// Whether the caller rewrites both sides' activations first (`revolta_pipeline` does).
-    pub rewrites: Rewrites,
+    pub rewrite: bool,
 }
 
 impl Default for EquivCheckOptions {
@@ -87,7 +86,7 @@ impl Default for EquivCheckOptions {
             verify_numeric: false,
             recycle_terms: DEFAULT_RECYCLE_TERMS,
             iterations: NonZeroUsize::MIN,
-            rewrites: Rewrites::Activations,
+            rewrite: true,
         }
     }
 }

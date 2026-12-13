@@ -1,4 +1,4 @@
-//! `PtxAnalysisConfig::from_launch`: the PTX keys of a JSON launch file (`revolta solve
+//! `PtxAnalysisConfig::from_launch`: the PTX keys of a JSON launch file (`revolta verify-race
 //! --config FILE`), after `revolta_common::launch::LaunchFile` took the keys every ISA shares
 //! (`description`, `kernel`, `spec`, `dims`).
 //!

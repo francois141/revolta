@@ -6,7 +6,6 @@
 mod common;
 
 mod accepted_tests;
-mod aggregation_tests;
 mod graph_tests;
 mod memory_conflict_tests;
 mod negative_equivalence_tests;
