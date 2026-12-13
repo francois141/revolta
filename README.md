@@ -195,7 +195,7 @@ result = revolta.verify_kernel(
     backend="lean",
     tolerance="1/1000",
     output_dir="target/lean/sigmoid_amd_4096",
-    verbose=True,  # Print each step, then the time and cost.
+    log_level="info",  # Print each step, then the time and cost.
 )
 
 print(result)

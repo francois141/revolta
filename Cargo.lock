@@ -71,12 +71,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "anyhow"
-version = "1.0.100"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a23eb6b1614318a8071c9b2521f36b424b2c83db5eb3a0fead4a6c0809af6e61"
-
-[[package]]
 name = "ar_archive_writer"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -503,16 +497,12 @@ dependencies = [
 name = "revolta_cli"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "clap",
  "env_logger",
  "log",
  "revolta_common",
- "revolta_equivalence",
  "revolta_expr",
- "revolta_graph",
  "revolta_pipeline",
- "revolta_ptx_analysis",
 ]
 
 [[package]]
@@ -607,13 +597,15 @@ dependencies = [
 name = "revolta_py"
 version = "0.1.0"
 dependencies = [
+ "env_logger",
  "log",
  "pyo3",
  "revolta_common",
- "revolta_equivalence",
  "revolta_expr",
  "revolta_lean",
  "revolta_pipeline",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,25 @@
+//! Parse kernel and backend CLI flags into `revolta_pipeline` types.
+
+use revolta_pipeline::{CanonicalBackend, KernelInput, LaunchSource, LeanBackend};
+
+use crate::cli::{CanonicalBackendArgs, KernelArgs, LeanBackendArgs};
+
+pub(crate) fn parse_kernel_input(args: &KernelArgs) -> KernelInput {
+    KernelInput {
+        path: args.file.clone(),
+        kernel: args.kernel_name.clone(),
+        launch: args
+            .config_path
+            .clone()
+            .map_or(LaunchSource::None, LaunchSource::File),
+    }
+}
+
+pub(crate) fn parse_canonical_backend(opts: &CanonicalBackendArgs) -> CanonicalBackend {
+    CanonicalBackend::new(opts.sample, opts.verify_numeric, !opts.no_rewrites)
+}
+
+pub(crate) fn parse_lean_backend(opts: &LeanBackendArgs) -> Result<LeanBackend, String> {
+    LeanBackend::new(opts.tolerance.as_deref(), opts.input_bound.as_deref(), None)
+        .map_err(|err| err.to_string())
+}
