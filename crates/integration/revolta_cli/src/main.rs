@@ -1,19 +1,21 @@
-//! Revolta CLI: the pipeline's two entry points, `verify-race <file>` (any ISA's kernel through
-//! the graph checks) and `verify-kernel <file>` (those checks, then its outputs against a spec).
+//! CLI entry point for `revolta`.
 
 mod cli;
-mod commands;
-mod config;
+mod error;
 mod output;
-mod spec;
+mod parse_kernel;
+mod parse_spec;
+mod verify;
 
+use std::io::Write as _;
 use std::process::ExitCode;
 
 use clap::Parser;
-use revolta_common::run_log;
+use revolta_common::logging::info;
+use revolta_common::run_log::RunLog;
 
 use cli::{Cli, Commands};
-use commands::{cmd_verify_kernel, cmd_verify_race};
+use verify::{cmd_verify_kernel, cmd_verify_race};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -22,23 +24,32 @@ fn main() -> ExitCode {
         Commands::VerifyRace(_) => "verify-race",
         Commands::VerifyKernel(_) => "verify-kernel",
     };
-    let mut log = run_log::RunLog::open(&cli.log_dir, command_name, cli.no_log_file);
+    let log = RunLog::open(&cli.log_dir, command_name, cli.no_log_file);
 
     #[cfg(feature = "logging")]
     env_logger::Builder::new()
-        .filter_level(cli.log_level.into())
+        .filter_level(cli.log_level)
         .format_timestamp(None)
         .format_target(false)
         .target(env_logger::Target::Pipe(log.tee(std::io::stderr())))
         .init();
 
-    let code = match cli.command {
-        Commands::VerifyRace(args) => cmd_verify_race(args, &mut log),
-        Commands::VerifyKernel(args) => cmd_verify_kernel(args, &mut log),
+    let mut out = log.tee(std::io::stdout());
+    let run = match cli.command {
+        Commands::VerifyRace(args) => cmd_verify_race(args, &mut *out),
+        Commands::VerifyKernel(args) => cmd_verify_kernel(args, &mut *out),
+    };
+
+    let code = match run.and_then(|code| out.flush().map(|()| code)) {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("error: failed to write output: {err}");
+            return ExitCode::FAILURE;
+        }
     };
 
     if let Some(path) = log.path() {
-        eprintln!("log: {}", path.display());
+        info!("log: {}", path.display());
     }
     code
 }

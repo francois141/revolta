@@ -1,5 +1,4 @@
-//! Revolta's errors as Python exceptions, each carrying the error's text (a parse error's
-//! names its source line, as `revolta_pipeline` renders it).
+//! Python exceptions and pipeline error conversion.
 
 use pyo3::PyErr;
 use pyo3::create_exception;
@@ -17,17 +16,21 @@ create_exception!(
     revolta,
     GraphCheckError,
     RevoltaError,
-    "The graph checks did not pass: a race, a deadlock, or a check that could not decide."
+    "Raised when an event-graph check fails (data race, deadlock, or undecided rule)."
 );
 
 create_exception!(
     revolta,
     EquivalenceError,
     RevoltaError,
-    "The graph checks passed, but the outputs were not proved equal to the spec."
+    "Raised when event-graph checks pass, but outputs are not proved equal to the spec."
 );
 
-pub fn pipeline_error(err: PipelineError) -> PyErr {
+pub(crate) fn revolta_error(err: impl std::fmt::Display) -> PyErr {
+    RevoltaError::new_err(err.to_string())
+}
+
+pub(crate) fn pipeline_error(err: PipelineError) -> PyErr {
     let text = err.to_string();
 
     match err {
@@ -35,8 +38,4 @@ pub fn pipeline_error(err: PipelineError) -> PyErr {
         PipelineError::Equivalence { .. } => EquivalenceError::new_err(text),
         _ => RevoltaError::new_err(text),
     }
-}
-
-pub fn other_error_to_py(err: impl std::fmt::Display) -> PyErr {
-    RevoltaError::new_err(err.to_string())
 }

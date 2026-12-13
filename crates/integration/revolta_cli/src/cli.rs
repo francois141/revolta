@@ -1,40 +1,9 @@
-//! Command tree and global options.
+//! Command-line flag and subcommand declarations.
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
-
-use crate::commands::{VerifyKernelArgs, VerifyRaceArgs};
-
-/// Log level for controlling output verbosity
-#[cfg(feature = "logging")]
-#[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
-pub(crate) enum LogLevel {
-    /// Only show errors
-    Error,
-    /// Show warnings and errors
-    #[default]
-    Warn,
-    /// Show info, warnings, and errors
-    Info,
-    /// Show debug output and above
-    Debug,
-    /// Show all log output including trace
-    Trace,
-}
-
-#[cfg(feature = "logging")]
-impl From<LogLevel> for log::LevelFilter {
-    fn from(level: LogLevel) -> Self {
-        match level {
-            LogLevel::Error => log::LevelFilter::Error,
-            LogLevel::Warn => log::LevelFilter::Warn,
-            LogLevel::Info => log::LevelFilter::Info,
-            LogLevel::Debug => log::LevelFilter::Debug,
-            LogLevel::Trace => log::LevelFilter::Trace,
-        }
-    }
-}
+use clap::{Args, Parser, Subcommand};
+use revolta_pipeline::DEFAULT_OUTPUTS_SHOWN;
 
 #[derive(Parser)]
 #[command(name = "revolta")]
@@ -44,10 +13,10 @@ pub(crate) struct Cli {
     #[command(subcommand)]
     pub(crate) command: Commands,
 
-    /// Log level for output verbosity
+    /// Log level (off, error, warn, info, debug, trace)
     #[cfg(feature = "logging")]
-    #[arg(long, value_enum, default_value = "warn", global = true)]
-    pub(crate) log_level: LogLevel,
+    #[arg(long, default_value = "warn", global = true)]
+    pub(crate) log_level: log::LevelFilter,
 
     /// Directory for per-run log files
     #[arg(long, global = true, default_value = "revolta-logs")]
@@ -60,11 +29,85 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Commands {
-    /// Run a kernel through the interpreter its extension names (`.ptx` NVIDIA PTX, `.s` AMD
-    /// gfx950 assembly, `.py` Trainium NKI) and check its event graph for races and deadlocks.
-    VerifyRace(VerifyRaceArgs),
+    /// Check a kernel for data races and deadlocks
+    VerifyRace(KernelArgs),
 
-    /// Verify a kernel's race freedom, then check its outputs against a spec: decided by the
-    /// canonical solver, or stated as Lean 4 proof obligations (`--lean`).
+    /// Check a kernel for race freedom and spec equivalence
     VerifyKernel(VerifyKernelArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct KernelArgs {
+    /// Kernel file (`.ptx` for NVIDIA, `.s` for AMD, or `.py` for Trainium)
+    pub(crate) file: PathBuf,
+
+    /// Kernel name to run (defaults to the first entry in the file)
+    #[arg(short, long = "kernel", value_name = "KERNEL")]
+    pub(crate) kernel_name: Option<String>,
+
+    /// JSON launch configuration file (optional for NKI kernels with shape asserts)
+    #[arg(long = "config", value_name = "FILE")]
+    pub(crate) config_path: Option<PathBuf>,
+
+    /// Max elements to print per output array
+    #[arg(long, default_value_t = DEFAULT_OUTPUTS_SHOWN)]
+    pub(crate) print_outputs: u64,
+
+    /// Write output expressions to a `.vexpr` file
+    #[arg(long = "emit-exprs", value_name = "FILE")]
+    pub(crate) emit_exprs_path: Option<PathBuf>,
+}
+
+#[derive(Args)]
+pub(crate) struct VerifyKernelArgs {
+    #[command(flatten)]
+    pub(crate) kernel_args: KernelArgs,
+
+    /// Path to a .spec file, or inline spec text (defaults to the launch file's "spec")
+    #[arg(long)]
+    pub(crate) spec: Option<String>,
+
+    /// Set a spec dimension as NAME=VALUE, overriding the launch file (repeatable)
+    #[arg(long = "dim", value_name = "NAME=VALUE")]
+    pub(crate) dims: Vec<String>,
+
+    #[command(flatten)]
+    pub(crate) canonical_backend_args: CanonicalBackendArgs,
+
+    /// Emit Lean 4 proof obligations instead of running the canonical solver
+    #[arg(id = "lean", long = "lean")]
+    pub(crate) use_lean: bool,
+
+    #[command(flatten)]
+    pub(crate) lean_backend_args: LeanBackendArgs,
+}
+
+#[derive(Args)]
+pub(crate) struct CanonicalBackendArgs {
+    /// Max elements to check per output array (0 = all)
+    #[arg(long, default_value_t = 0, conflicts_with = "lean")]
+    pub(crate) sample: u64,
+
+    /// Cross-check verdicts with the f64 numeric oracle
+    #[arg(long, conflicts_with = "lean")]
+    pub(crate) verify_numeric: bool,
+
+    /// Disable activation rewrites before checking equivalence
+    #[arg(long, conflicts_with = "lean")]
+    pub(crate) no_rewrites: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct LeanBackendArgs {
+    /// Absolute error tolerance as a rational, e.g. 1/1000 (default: exact equality)
+    #[arg(long, value_name = "Q", requires = "lean")]
+    pub(crate) tolerance: Option<String>,
+
+    /// Bound on input magnitudes as a rational, e.g. 88 (default: unbounded)
+    #[arg(long, value_name = "Q", requires = "lean")]
+    pub(crate) input_bound: Option<String>,
+
+    /// Output path for the `.lean` file (default: `<stem>.lean` in cwd)
+    #[arg(short, long = "output", value_name = "FILE", requires = "lean")]
+    pub(crate) output_path: Option<PathBuf>,
 }

@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "revolta"
 version = "0.1.0"
-description = "Python bindings for the Revolta PTX analysis engine"
+description = "Python bindings for the Revolta kernel verification engine"
 requires-python = ">=3.9"
 classifiers = [
     "Programming Language :: Rust",

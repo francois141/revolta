@@ -49,11 +49,7 @@ pub struct SpecInput {
 #[derive(Debug, Clone)]
 pub enum SpecSource {
     Text(String),
-
-    /// A `.spec` path, or spec text when no such file exists.
     PathOrText(String),
-
-    /// The launch file's `spec`, at its dims.
     Launch,
 }
 

@@ -1,11 +1,109 @@
-//! Expression output: a run's outputs as `.vexpr` text.
+//! Emit verified kernel reports and write `.vexpr`/`.lean` files.
 
-use std::path::Path;
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
-use revolta_expr::SymbolicOutputs;
+use revolta_pipeline::{
+    AnalyzedKernel, CanonicalSolution, KernelVerification, LeanSolution, ListedChecks,
+    OutputsRendering,
+};
 
-pub(crate) fn write_exprs(path: &Path, exprs: &SymbolicOutputs) -> std::io::Result<()> {
-    let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
-    revolta_expr::text::write_text(&mut out, exprs)?;
-    std::io::Write::flush(&mut out)
+use crate::cli::KernelArgs;
+use crate::error::emit_error;
+
+pub(crate) fn report_race_verified(
+    out: &mut dyn Write,
+    args: &KernelArgs,
+    kernel: &AnalyzedKernel,
+) -> io::Result<ExitCode> {
+    report_verified(out, args, kernel, "GRAPH VERIFICATION: VERIFIED")
+}
+
+pub(crate) fn report_canonical_verified(
+    out: &mut dyn Write,
+    args: &KernelArgs,
+    verified: &KernelVerification<CanonicalSolution>,
+) -> io::Result<ExitCode> {
+    let footer = format!(
+        "{}\nVERIFIED: every graph check passed and the outputs equal the spec",
+        verified.report()
+    );
+    report_verified(out, args, &verified.kernel, &footer)
+}
+
+pub(crate) fn report_lean_extracted(
+    out: &mut dyn Write,
+    args: &KernelArgs,
+    output_override: Option<&Path>,
+    verified: KernelVerification<LeanSolution>,
+) -> io::Result<ExitCode> {
+    if let Some(code) = report_kernel(out, args, &verified.kernel)? {
+        return Ok(code);
+    }
+
+    let challenge = verified.solution.challenge;
+    let path = output_override.map_or_else(
+        || PathBuf::from(args.file.file_stem().unwrap_or_default()).with_extension("lean"),
+        Path::to_path_buf,
+    );
+
+    if let Err(err) = std::fs::write(&path, &challenge.module) {
+        return emit_error(out, &format!("failed to write {}: {err}", path.display()));
+    }
+
+    writeln!(
+        out,
+        "Wrote {} Lean proof obligation(s) to {} (proofs still required)",
+        challenge.statements,
+        path.display()
+    )?;
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) fn report_kernel(
+    out: &mut dyn Write,
+    args: &KernelArgs,
+    kernel: &AnalyzedKernel,
+) -> io::Result<Option<ExitCode>> {
+    let run = &kernel.run;
+
+    let times = &run.times;
+    let frontend_secs = (times.parse + times.execute + times.graph + times.lift).as_secs_f64();
+    let outputs = OutputsRendering::new(&run.outputs, args.print_outputs);
+
+    writeln!(out, "{}: {} kernel", args.file.display(), kernel.isa)?;
+    writeln!(out, "  time: {frontend_secs:.3}s")?;
+    writeln!(out, "{outputs}")?;
+    writeln!(out, "{}", kernel.graph(ListedChecks::Every))?;
+
+    if let (Some(path), Ok(exprs)) = (&args.emit_exprs_path, &run.outputs) {
+        let written = File::create(path).and_then(|file| {
+            let mut writer = BufWriter::new(file);
+            revolta_expr::text::write_text(&mut writer, exprs)?;
+            writer.flush()
+        });
+        if let Err(err) = written {
+            let code = emit_error(out, &format!("failed to write {}: {err}", path.display()))?;
+            return Ok(Some(code));
+        }
+        writeln!(out, "Wrote output expressions to {}", path.display())?;
+    }
+
+    Ok(None)
+}
+
+fn report_verified(
+    out: &mut dyn Write,
+    args: &KernelArgs,
+    kernel: &AnalyzedKernel,
+    footer: &str,
+) -> io::Result<ExitCode> {
+    if let Some(code) = report_kernel(out, args, kernel)? {
+        return Ok(code);
+    }
+
+    writeln!(out, "{footer}")?;
+    Ok(ExitCode::SUCCESS)
 }
