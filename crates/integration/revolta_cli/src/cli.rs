@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
-use crate::commands::{ExtractLeanArgs, SolveArgs};
+use crate::commands::{VerifyKernelArgs, VerifyRaceArgs};
 
 /// Log level for controlling output verbosity
 #[cfg(feature = "logging")]
@@ -61,19 +61,10 @@ pub(crate) struct Cli {
 #[derive(Subcommand)]
 pub(crate) enum Commands {
     /// Run a kernel through the interpreter its extension names (`.ptx` NVIDIA PTX, `.s` AMD
-    /// gfx950 assembly, `.py` Trainium NKI) and, given a spec, check its outputs against it with
-    /// the canonical solver.
-    Solve(SolveArgs),
+    /// gfx950 assembly, `.py` Trainium NKI) and check its event graph for races and deadlocks.
+    VerifyRace(VerifyRaceArgs),
 
-    /// Extract proof obligations after checking the kernel's event graph
-    Extract {
-        #[command(subcommand)]
-        format: ExtractFormat,
-    },
-}
-
-#[derive(Subcommand)]
-pub(crate) enum ExtractFormat {
-    /// Write Lean 4 proof obligations; fail on detected races, deadlocks or incomplete checks
-    Lean(ExtractLeanArgs),
+    /// Verify a kernel's race freedom, then check its outputs against a spec: decided by the
+    /// canonical solver, or stated as Lean 4 proof obligations (`--lean`).
+    VerifyKernel(VerifyKernelArgs),
 }

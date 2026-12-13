@@ -585,7 +585,6 @@ fn against_spec(name: &str, kernel: &Kernel, spec: &str) -> revolta_pipeline::Eq
         &["out".to_string()],
         &revolta_equivalence::check::EquivCheckOptions::default(),
     )
-    .0
 }
 
 /// libdevice's `expf` without fast math, `ex2(x * (H + L) - n) * 2^n`, is `exp(x)`.
@@ -597,10 +596,10 @@ fn test_cuda_accurate_expf_is_exp() {
     };
     assert_eq!(
         against_exp_spec("cuda_accurate_expf_is_exp", &kernel),
-        revolta_pipeline::EquivalenceVerdict::Equivalent {
+        Ok(revolta_pipeline::Equivalent {
             checked: 1,
             total: 1
-        }
+        })
     );
 }
 
@@ -614,10 +613,7 @@ fn test_cuda_expf_without_split_low_half_is_not_exp() {
     };
     let verdict = against_exp_spec("cuda_expf_without_split_low_half", &kernel);
     assert!(
-        !matches!(
-            verdict,
-            revolta_pipeline::EquivalenceVerdict::Equivalent { .. }
-        ),
+        verdict.is_err(),
         "SOUNDNESS BUG: a 1e-8-off exponential was proved exp: {verdict:?}"
     );
 }
@@ -632,10 +628,10 @@ fn test_cuda_accurate_expf_of_a_scaled_argument() {
     let spec = "dim N; array in[N]; array out[N]; out[i] = exp(2 * in[i]);";
     assert_eq!(
         against_spec("cuda_accurate_expf_of_a_scaled_argument", &kernel, spec),
-        revolta_pipeline::EquivalenceVerdict::Equivalent {
+        Ok(revolta_pipeline::Equivalent {
             checked: 1,
             total: 1
-        }
+        })
     );
 }
 
@@ -650,10 +646,10 @@ fn test_ex2_product_is_not_accurate_expf() {
                 out[i] = exp(in[i] * 8388608 / 12102203) * exp(in[i] * 8388608 / 12102203);";
     assert_eq!(
         against_spec("ex2_product_is_not_accurate_expf", &kernel, spec),
-        revolta_pipeline::EquivalenceVerdict::Equivalent {
+        Ok(revolta_pipeline::Equivalent {
             checked: 1,
             total: 1
-        }
+        })
     );
 }
 
@@ -672,9 +668,9 @@ fn test_masked_logit_bits_are_minus_infinity() {
     let spec = "dim N; array in[N]; array out[N]; out[i] = max(z in 0..0, in[z]);";
     assert_eq!(
         against_spec("masked_logit_bits_are_minus_infinity", &kernel, spec),
-        revolta_pipeline::EquivalenceVerdict::Equivalent {
+        Ok(revolta_pipeline::Equivalent {
             checked: 1,
             total: 1
-        }
+        })
     );
 }

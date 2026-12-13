@@ -6,51 +6,48 @@ use revolta_common::timing::timed;
 use revolta_ptx_analysis::frontend::ascii::AsAscii;
 use revolta_ptx_analysis::frontend::parse::Parser;
 use revolta_ptx_analysis::{PtxAnalysisConfig, analyze};
+use serde_json::{Map, Value};
 
-use super::Frontend;
-use crate::types::{FrontendError, KernelExecution, PtxFrontend};
+use super::{FrontendError, KernelExecution};
 
-impl Frontend for PtxFrontend {
-    type Config = PtxAnalysisConfig;
+/// The default kernel is the module's first entry.
+pub(super) fn execute(
+    source: &str,
+    kernel: Option<&str>,
+    launch: &Map<String, Value>,
+) -> Result<KernelExecution, FrontendError> {
+    let config = PtxAnalysisConfig::from_launch(launch).map_err(FrontendError::Launch)?;
 
-    /// The default kernel is the module's first entry.
-    fn execute(
-        &self,
-        source: &str,
-        kernel: Option<&str>,
-        config: PtxAnalysisConfig,
-    ) -> Result<KernelExecution, FrontendError> {
-        let ascii = source
-            .as_bytes()
-            .as_ascii_slice()
-            .ok_or_else(|| FrontendError::Parse {
-                title: "PTX source contains a non-ASCII character".into(),
-                message: None,
-                span: None,
-            })?;
-
-        let (module, parse) = timed(|| Parser::new(ascii).parse_module());
-        let module = module.map_err(|e| FrontendError::Parse {
-            title: e.error.title().into(),
-            message: e.error.message(),
-            span: e.span,
+    let ascii = source
+        .as_bytes()
+        .as_ascii_slice()
+        .ok_or_else(|| FrontendError::Parse {
+            title: "PTX source contains a non-ASCII character".into(),
+            message: None,
+            span: None,
         })?;
 
-        info!(
-            "[analysis] kernel '{}': computing the candidate execution and extracting its event graph",
-            kernel.unwrap_or("(first entry)")
-        );
+    let (module, parse) = timed(|| Parser::new(ascii).parse_module());
+    let module = module.map_err(|e| FrontendError::Parse {
+        title: e.error.title().into(),
+        message: e.error.message(),
+        span: e.span,
+    })?;
 
-        let (analysis, execute) = timed(|| analyze(&module, kernel, config));
-        let analysis = analysis.map_err(|e| FrontendError::Analysis(e.to_string()))?;
+    info!(
+        "[analysis] kernel '{}': computing the candidate execution and extracting its event graph",
+        kernel.unwrap_or("(first entry)")
+    );
 
-        let parts = analysis.into_parts();
+    let (analysis, execute) = timed(|| analyze(&module, kernel, config));
+    let analysis = analysis.map_err(|e| FrontendError::Analysis(e.to_string()))?;
 
-        Ok(KernelExecution {
-            outputs: parts.outputs.map_err(|why| why.to_string()),
-            graph: parts.graph,
-            parse,
-            execute,
-        })
-    }
+    let parts = analysis.into_parts();
+
+    Ok(KernelExecution {
+        outputs: parts.outputs.map_err(|why| why.to_string()),
+        graph: parts.graph,
+        parse,
+        execute,
+    })
 }

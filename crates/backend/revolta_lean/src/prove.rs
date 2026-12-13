@@ -1,3 +1,4 @@
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -27,6 +28,39 @@ pub struct LeanProof {
     pub preparation: Duration,
     /// The final check, which reruns what the agent's last `check_proof` did.
     pub final_check: Duration,
+}
+
+impl fmt::Display for LeanProof {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let outcome = match self.check.proved {
+            true => "proved",
+            false => "NOT proved",
+        };
+        let cost = self.agent.cost_usd.map_or("unknown".to_string(), |usd| {
+            format!("${usd:.2} (Claude Code's estimate at API prices)")
+        });
+
+        write!(
+            f,
+            "{outcome}: {} of {} statements; the agent took {} turns and {}; cost {cost}",
+            self.check.proved_statements,
+            self.check.statements,
+            self.agent.turns,
+            spoken(self.duration),
+        )
+    }
+}
+
+/// `42s`, `5m07s` or `1h02m07s`.
+fn spoken(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+
+    match (hours, minutes) {
+        (0, 0) => format!("{seconds}s"),
+        (0, _) => format!("{minutes}m{seconds:02}s"),
+        _ => format!("{hours}h{minutes:02}m{seconds:02}s"),
+    }
 }
 
 /// Writes `challenge` as `directory/challenge.lean`, then has `agent` write `proof.lean`, the

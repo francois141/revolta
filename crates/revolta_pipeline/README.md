@@ -1,48 +1,71 @@
 # revolta_pipeline
 
-The integration point. This is the only crate that composes the analysis stage
-with its two branches and combines their results into a verdict.
+The integration point: the only crate that composes the frontends, the graph checks and the
+solvers. Its two entry points call the stages in order, and its modules read in that order:
 
 ```
-analysis (revolta_ptx_analysis::analyze) ──► AnalysisResult { symbolic outputs, event graph, provenance }
-   ├─ equivalence branch: symbolic outputs only  ──► EquivalenceVerdict    (equivalence.rs)
-   └─ graph branch: event graph only, ten checks ──► GraphReport           (frontend/)
-                                    aggregation (decide) ──► ACCEPT / REJECT / UNKNOWN   (aggregate.rs)
+verify_race(kernel)                                                        verify.rs
+  input     the kernel file and its launch file, loaded                    input.rs
+  frontend  the kernel executed by its ISA's interpreter (PTX, AMD, NKI)   frontend/
+              ──► KernelExecution { outputs, event graph }
+  verify    the ten graph checks on that graph, the outputs lowered        verify.rs
+              ──► AnalyzedKernel, or Err(GraphCheck)
+
+verify_kernel(kernel, spec, backend)                                       verify.rs
+  the same stages, the spec loaded before the kernel runs                  spec.rs
+  backend   the outputs against the spec (canonical, or Lean)              backend/
+              ──► KernelVerification { kernel, solution }, or Err(Equivalence)
 ```
 
-The analysis stage runs neither branch. The branches share only the stage's
-artifacts and never call each other or the stage.
+A frontend runs no check, and a backend sees symbolic outputs only, never a graph.
 
 ## API
 
-- **`Frontend`** (`frontend/`), one per `Isa` (`Isa::frontend()`): a frontend implements only
-  `execute`, which runs a kernel into a `KernelExecution` (its outputs and its unchecked event
-  graph). `analyze` and `solve` are defined once, on `dyn Frontend`, so every ISA goes through
-  the same steps: the graph checks over that graph and the lowering of the outputs give a
-  `KernelRun` (`outputs`, `graph`, `report`, `times`), which `solve` checks against a spec.
-- **`check_equivalence(...) -> (EquivalenceVerdict, report, rewrite time)`**
-  (`equivalence.rs`): runs `revolta_equivalence` over the two sides' symbolic outputs. A
-  claimed difference counts as a refutation only once the numeric oracle separates it
-  (`confirm_differences`); otherwise it is `Unproven`.
-- **`decide(&equivalence, &[KernelEvidence]) -> Decision`** (`aggregate.rs`):
-  - **ACCEPT** requires every compared element proved equivalent and every
-    kernel's graph conclusion `Verified`; a sampled check compares a prefix of
-    each array only, and its evidence says how many elements that is;
-  - **REJECT** on any refutation, failed graph check, or deadlock;
-  - **UNKNOWN** otherwise (unresolved obligations, aborted run or
-    unproven difference).
+- **Entry points** (`verify.rs`): `verify_race(&KernelInput) -> Result<AnalyzedKernel,
+  PipelineError>` and `verify_kernel(&KernelInput, &SpecInput, &impl Backend) ->
+  Result<KernelVerification<Solution>, PipelineError>`. Each reads the kernel file, its launch
+  file and its spec itself. Both go through `execute_and_check`: the frontend, the graph
+  checks and the lowering into an `AnalyzedKernel { isa, source, run }`, `run` a `KernelRun {
+  outputs, graph, report, times }`; unless the report concludes `Verified` the kernel comes
+  back inside `PipelineError::GraphCheck`.
+- **Inputs** (`input.rs`): `KernelInput` is a kernel file (its extension names the `Isa`),
+  which kernel of it, and a `LaunchSource` (none, a launch file, or its JSON text).
+  `SpecInput` is a `SpecSource` (spec text, a path or text, or the launch file's `spec`) and
+  dim values over the launch file's. Path-or-text input loads a file when it exists;
+  missing or invalid filenames (including long inline formulas) are parsed as spec text.
+- **Frontends** (`frontend/`): `Isa::execute` dispatches to one `execute` function per ISA
+  (`ptx.rs`, `amd.rs`, `nki.rs`), each reading its own analysis config from the launch file's
+  keys and returning a `KernelExecution`, or a `FrontendError`.
+- **Specs** (`spec.rs`): `Spec`, a parsed spec at concrete dims: `unfold` gives its elements,
+  `same_indices` requires a kernel to write exactly them.
+- **Backends** (`backend/`): the `Backend` trait (`Solution`, `LOWERING`, `solve`).
+  `CanonicalBackend` (`canonical.rs`) decides each element with `revolta_equivalence` into a
+  `CanonicalSolution`; `LeanBackend` (`lean.rs`) states each element in Lean, and proves the
+  statements when given a `LeanProver`, into a `LeanSolution`. A backend that does not solve
+  returns a `NotProved` (`verdict.rs`): `Refuted` (only once the numeric oracle separates a
+  claimed difference, else `Unproven`), `Failed`, or `IndexSetMismatch`.
+  `check_equivalence(reference, optimized, arrays, options) -> EquivalenceVerdict`
+  (`Result<Equivalent, NotProved>`) is the canonical check of two outputs outside a kernel
+  run: two kernels, or a kernel against a spec's unfolding.
+- **Errors** (`error.rs`): `PipelineError`, from an unreadable file to `GraphCheck` and
+  `Equivalence`, both carrying the `AnalyzedKernel`; a parse error is a `Located` with its
+  line, column and source line.
+- **Renderings** (`render/`): the text a wrapper shows of a result. `AnalyzedKernel::graph`
+  (`GraphRendering`, every check or the failing ones, their findings' events by source
+  line), `OutputsRendering`, `KernelVerification::report` (`CanonicalReport`).
+- **Stage timings**: `KernelRun::times` is a `StageTimes`: parse, execute (IR lowering and
+  symbolic execution, recording the event graph), graph (the graph checks) and lift (lowering
+  the outputs to the simplified expressions), timed alike for all three ISAs.
+  `CanonicalSolution::times` is a `SpecCheckTimes`: the spec's unfolding and the activation
+  rewriting. With the report's `pair_time`, `group_time` and `check_time()` they are the
+  `stages:` line of a `CanonicalReport`.
 
-  Each `KernelEvidence` is a label and the kernel's `GraphReport`: every ISA records a graph.
-  The `Decision` carries the verdict and its evidence.
-- **Types** (`types.rs`, private): every type of the crate, re-exported from the root; each
-  one's behavior lives in the stage that owns it. Verdicts, ISAs and errors render through
-  `Display`.
-- **Stage timings**: every `KernelRun` carries `FrontendTimes`, the wall time of
-  its frontend's parse, execute (IR lowering and symbolic execution, recording the event
-  graph), graph (the graph checks) and lift (lowering the outputs to the simplified
-  expressions), timed alike for all three ISAs; `Solution::Canonical` carries
-  `SpecCheckTimes`, the spec's unfolding and the activation rewriting. With the report's
-  `pair_time`, `group_time` and `check_time()` they are the stages `revolta solve` prints.
+Where a new piece goes:
+
+- a type lives in the file of its behavior, with its constructor and its one-line `Display`;
+- a multi-line rendering that needs context (the kernel's source, the timings) goes in
+  `render/`;
+- each file reads top to bottom: module docs, types, the main function, then its helpers.
 
 ## Tests
 
@@ -55,7 +78,6 @@ Each ISA is one test target, `tests/<isa>/main.rs`, its suites modules beside it
 module filter such as `-- equivalence_tests::` to run one suite. The analysis crates keep
 only inline unit tests of their internals.
 
-- `ptx/aggregation_tests.rs`: real kernels through both branches and `decide`.
 - `amd/accepted_tests.rs`: AMD fixtures expected to complete and verify, their symbolic
   outputs matching their `.out` files once the graph concludes `Verified`, and the launch
   and grid behavior around them;
@@ -108,8 +130,8 @@ only inline unit tests of their internals.
   `check_failure/out_of_band_dma_reload` and `out_of_band_dma_buffer_reuse` race under
   `BASELINE` and verify once `OutOfBandDmas::Ordered`.
 - `trainium/equivalence_tests.rs`: an NKI kernel proved equal to its spec whose graph
-  verifies is ACCEPT through `solve` and `decide`, and
-  `check_failure/back_to_back_dmas.py` is rejected through the frontend. The NKI `matmul`, `gemm_relu` and `softmax`
+  verifies passes `verify_kernel`, and `check_failure/back_to_back_dmas.py` fails
+  `verify_race` with `GraphCheck`. The NKI `matmul`, `gemm_relu` and `softmax`
   fixtures against their `.spec` files beside them in `tests/trainium/success/`,
   with `gemm_relu` against the unclamped product and `softmax` against the softmax
   of `-x` (a reversed `subtract`) as negative tests. Also the NKI samples' own

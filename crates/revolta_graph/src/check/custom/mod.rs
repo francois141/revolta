@@ -21,6 +21,8 @@ pub(crate) mod prefix;
 mod scope;
 pub(crate) mod through;
 
+use std::fmt;
+
 use crate::{BeforeKeys, BetweenKeys, Builtin, CheckId, EventId, OrderedKeys, ThroughKeys};
 
 use crate::check::result::PropertyResult;
@@ -35,6 +37,12 @@ pub struct RuleViolation {
     pub name: String,
     pub first: EventId,
     pub second: Option<EventId>,
+}
+
+impl fmt::Display for RuleViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "check `{}` broken", self.name)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

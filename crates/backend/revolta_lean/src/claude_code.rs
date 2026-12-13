@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 use std::env;
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
 use revolta_common::logging::warn;
+use serde_json::{Value, json};
 
 use crate::process::TIMEOUT;
 use crate::progress::report;
@@ -55,6 +56,19 @@ pub struct Usage {
     pub output_tokens: u64,
     pub cache_creation_input_tokens: u64,
     pub cache_read_input_tokens: u64,
+}
+
+impl fmt::Display for Usage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} input, {} output, {} cache read, {} cache written",
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_input_tokens,
+            self.cache_creation_input_tokens,
+        )
+    }
 }
 
 /// What the session reported when it ended. `cost_usd` is Claude Code's own estimate at API
@@ -139,6 +153,22 @@ fn is_executable(path: &Path) -> bool {
 }
 
 impl ClaudeCode {
+    /// A session of `model` at `effort` taking at most `max_turns`, run by `claude`, else by the
+    /// binary `find_claude` finds.
+    pub fn new(
+        claude: Option<&Path>,
+        model: &str,
+        effort: &str,
+        max_turns: u32,
+    ) -> Result<ClaudeCode, Error> {
+        Ok(ClaudeCode {
+            executable: find_claude(claude)?,
+            model: model.to_string(),
+            effort: effort.to_string(),
+            max_turns,
+        })
+    }
+
     /// Runs `claude -p` on `task` with no built-in tools, only `Tool::ALL` through `server`,
     /// writing every event of the session to `transcript`.
     pub(crate) fn run(

@@ -513,7 +513,6 @@ dependencies = [
  "revolta_graph",
  "revolta_pipeline",
  "revolta_ptx_analysis",
- "revolta_spec",
 ]
 
 [[package]]
@@ -613,11 +612,8 @@ dependencies = [
  "revolta_common",
  "revolta_equivalence",
  "revolta_expr",
- "revolta_graph",
  "revolta_lean",
  "revolta_pipeline",
- "revolta_spec",
- "revolta_trainium_analysis",
 ]
 
 [[package]]

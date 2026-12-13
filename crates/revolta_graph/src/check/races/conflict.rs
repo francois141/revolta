@@ -16,6 +16,7 @@
 //! graph's edges, and what is not checked, comes from the producer's declarations.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 
 use crate::{
     AccessMode, EventGraph, EventId, EventKind, ExecContext, Footprint, MemAccess, OrderingKind,
@@ -87,6 +88,30 @@ pub struct Race {
     pub location: Location,
     pub earlier: EventId,
     pub later: EventId,
+}
+
+impl fmt::Display for Race {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self.kind {
+            ConflictKind::WriteRead => "write-read",
+            ConflictKind::WriteWrite => "write-write",
+            ConflictKind::ReadWrite => "read-write",
+        };
+
+        match self.location {
+            Location::Byte(ByteLocation { space, addr }) => {
+                let space = match space {
+                    Space::Global => "global",
+                    Space::Shared => "shared",
+                    Space::Tensor => "tensor memory",
+                };
+                write!(f, "{kind} race on {space} byte {addr:#x}")
+            }
+            Location::Cell(TmemCell { lane, col }) => {
+                write!(f, "{kind} race on tensor memory lane {lane}, column {col}")
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

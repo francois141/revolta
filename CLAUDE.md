@@ -44,7 +44,7 @@ crates/
 ├── backend/          # The two solvers
 │   ├── revolta_equivalence/ # Equivalence checking of expressions (decision procedure, VC dumps)
 │   └── revolta_lean/   # Lean proofs of extracted obligations (acceptance check, agent tools over MCP, Claude Code prover)
-├── revolta_pipeline/   # Analysis -> {equivalence, graph} branches -> ACCEPT/REJECT/UNKNOWN; every Rust end-to-end kernel test
+├── revolta_pipeline/   # verify_race / verify_kernel: frontend -> graph checks -> backend against a spec; every Rust end-to-end kernel test
 ├── integration/      # The entry points over the pipeline
 │   ├── revolta_cli/    # Command-line interface
 │   └── revolta_py/     # Python bindings (the `revolta` module)
@@ -60,7 +60,7 @@ pipeline_tests       → revolta_py (Python workspace dependency)
 revolta_cli          → revolta_pipeline, revolta_equivalence, revolta_ptx_analysis, revolta_graph, revolta_spec, revolta_expr, revolta_common
 revolta_py           → revolta_pipeline, revolta_lean, revolta_equivalence, revolta_ptx_analysis, revolta_trainium_analysis, revolta_graph, revolta_spec, revolta_expr, revolta_common
 revolta_lean         → revolta_common
-revolta_pipeline     → revolta_ptx_analysis, revolta_amd_analysis, revolta_trainium_analysis, revolta_equivalence, revolta_graph, revolta_spec, revolta_expr, revolta_common
+revolta_pipeline     → revolta_ptx_analysis, revolta_amd_analysis, revolta_trainium_analysis, revolta_equivalence, revolta_lean, revolta_graph, revolta_spec, revolta_expr, revolta_common
 revolta_equivalence  → revolta_expr, revolta_common (+ dev: revolta_spec)
 revolta_spec         → revolta_expr, revolta_common
 revolta_ptx_analysis → revolta_graph, revolta_expr, revolta_common
@@ -1166,30 +1166,40 @@ none turns an unsupported case into `Pass`. Reads only the rest of `revolta_grap
 
 **Path**: `crates/revolta_pipeline/`
 
-The integration point: each `Isa`'s `Frontend` (`frontend/`: a frontend only `execute`s a kernel into a
-`KernelExecution`, its outputs and unchecked event graph; `analyze` and `solve`, on
-`dyn Frontend` and so the same for every ISA, check that graph and lower the outputs into a
-`KernelRun { outputs, graph, report, times }`),
-`FrontendTimes` and `SpecCheckTimes` (each run's stage timings, on `KernelRun::times`
-and `Solution::Canonical`, printed by `revolta solve` as its `stages:` line),
-`check_equivalence` (the equivalence branch over symbolic outputs only, returning its
-verdict, report and activation-rewriting time; a
-claimed difference is a refutation only once the numeric oracle separates it,
-else `Unproven`), and `decide(equivalence, kernels) -> Decision { verdict,
-evidence }`: ACCEPT needs every compared element proved equivalent
-(a sampled check compares a prefix of each array, and its evidence says how many
-elements) and every kernel's `GraphReport` `Verified` (every ISA records a graph, so
-`KernelEvidence` always carries one); any refutation, failed check or
-deadlock is REJECT; anything else is UNKNOWN. Every type of the crate is defined in the
-private `types.rs` and re-exported from the root, its behavior in the stage that owns it;
-verdicts, ISAs and errors render through `Display`. Tests:
-`ptx/aggregation_tests.rs` (real kernels through both branches),
+`SpecSource::PathOrText` loads existing files; missing or invalid filenames (including
+long inline formulas) are parsed as spec text.
+
+The integration point, its modules in the order a kernel flows through them: `input.rs`
+(`KernelInput`, `LaunchSource`, `SpecInput`, `SpecSource` and their loading), `frontend/`
+(`Isa`, whose `execute` dispatches to one `execute` function per ISA in `ptx.rs`, `amd.rs`
+and `nki.rs`, each reading its own analysis config from the launch file's keys into a
+`KernelExecution`, its outputs and unchecked event graph; `FrontendError`),
+`spec.rs` (`Spec`, a spec at concrete dims: `unfold`, `same_indices`) and `backend/` (the
+`Backend` trait; `canonical.rs`'s `CanonicalBackend`, `CanonicalSolution` and
+`SpecCheckTimes`; `lean.rs`'s `LeanBackend`, `LeanProver`, `LeanSolution`; `verdict.rs`'s
+`NotProved`, why a backend did not solve: a claimed difference is `Refuted` only once the
+numeric oracle separates it, else `Unproven`). `verify.rs` holds the two entry points
+and the kernel they return, both through `execute_and_check` (the frontend, `check_graph` and
+the outputs' lowering into an `AnalyzedKernel { isa, source, run }`, `run` a `KernelRun {
+outputs, graph, report, times }`, `times` a `StageTimes`; `PipelineError::GraphCheck` unless
+the report is `Verified`):
+`verify_race(&KernelInput)` returns the `AnalyzedKernel`, and `verify_kernel(&KernelInput,
+&SpecInput, &backend)` a `KernelVerification { kernel, solution, solve_time }`, failing with
+`PipelineError::Equivalence` unless the backend solves. `check_equivalence` is the canonical
+check of two outputs outside a kernel run, returning an `EquivalenceVerdict`
+(`Result<Equivalent, NotProved>`; a sampled check compares a prefix of each array, and
+`Equivalent` says how many elements). `error.rs` holds `PipelineError` and `Located` (a parse
+error's line, column and source line); `render/` the text a wrapper shows (`graph.rs`'s
+`GraphRendering` and `ListedChecks`, `outputs.rs`'s `OutputsRendering`, `solution.rs`'s
+`CanonicalReport`, whose `stages:` line prints the timings). A type lives in the file of its
+behavior, with its constructor and one-line `Display`; a multi-line rendering needing context
+goes in `render/`; each file reads module docs, types, main function, helpers. Tests:
 `amd/equivalence_tests.rs` (compiled AMD matmul, MFMA matmul, bf16 MFMA matmul and softmax
 against their formulas, softmax at several workgroup sizes; negative tests swap matmul inputs
 or change the softmax row width).
 `trainium/equivalence_tests.rs` checks that an NKI kernel proved equal to its spec whose
-graph verifies is ACCEPT through `solve` and `decide`, and
-that `check_failure/back_to_back_dmas.py` is rejected through the frontend; it checks the NKI `matmul`, 
+graph verifies passes `verify_kernel`, and
+that `check_failure/back_to_back_dmas.py` fails `verify_race` with `GraphCheck`; it checks the NKI `matmul`, 
 `gemm_relu` and `softmax` fixtures against the `.spec` files beside them, with `gemm_relu` 
 against the unclamped product and `softmax` against the softmax of `-x` as negative tests,
 and the NKI samples' `attn_fwd_v1` and `attn_fwd_v2` against `attention.spec` and each
@@ -1436,6 +1446,19 @@ Commands:
 Every run writes a `revolta_common::run_log` file (`--log-dir`/
 `--no-log-file`).
 
+## Crate: revolta_py
+
+**Path**: `crates/integration/revolta_py/`
+
+`verify_race` and `verify_kernel` expose the pipeline to Python. `verify_kernel` takes
+`spec` as a file-path string or inline text through `SpecSource::PathOrText`; relative
+paths start at the current working directory. Launch `config` is a dict or file path.
+Results expose `race_verdict` from the graph report and `spec_verdict` from the canonical
+comparison (full or sampled equivalence) or the final Lean check. Lean extraction without
+a prover is `NOT_CHECKED`; failed graph and canonical checks still raise exceptions.
+`print(result)` renders an indented JSON summary; `result.report` renders the detailed
+text report with outputs, graph checks and the backend result.
+
 ## Package: pipeline_tests
 
 **Path**: `crates/pipeline_tests/`
@@ -1443,6 +1466,9 @@ Every run writes a `revolta_common::run_log` file (`--log-dir`/
 Pure-Python `pytest` suite (`just test-python`, included in `just test`) exercising `revolta_py`
 end to end over committed `ptx/*.ptx` fixtures compiled from `cuda/*.cu` + `cuda/cuda_shim.h`
 with LLVM Clang (`just compile-cuda`) and checked against `specs/*.spec`.
+The vector-add test covers spec-file paths, inline specs and long inline specs, and the
+reported verdicts for full equivalence, sampled equivalence and unproved Lean extraction.
+The equivalence and synchronization tests check JSON printing and the detailed report.
 
 ## Data Flow
 
@@ -1476,7 +1502,7 @@ revolta_equivalence (canon/)     revolta_graph::check (check_graph)
                                  mbarrier release order), in order
     └──────────────┬───────────────┘
                    ▼
-revolta_pipeline::decide ──► ACCEPT / REJECT / UNKNOWN (+ evidence)
+revolta_pipeline::verify_kernel ──► KernelVerification / Err(GraphCheck | Equivalence)
 ```
 
 ## Key Design Decisions

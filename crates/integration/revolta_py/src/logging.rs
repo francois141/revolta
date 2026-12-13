@@ -13,7 +13,7 @@ struct PythonLogger;
 static LOGGER: PythonLogger = PythonLogger;
 
 /// While set, every record also goes to `sys.stderr`, stamped with the clock time and the time
-/// since this instant: `prove_lean(verbose=True)`'s output, which needs no Python handler.
+/// since this instant: `verify_kernel(verbose=True)`'s output, which needs no Python handler.
 static ECHO_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn echo_since() -> MutexGuard<'static, Option<Instant>> {

@@ -9,47 +9,43 @@ use revolta_trainium_analysis::frontend::parse::jit_functions;
 use revolta_trainium_analysis::{
     Execution, TrainiumAnalysisConfig, evaluate, lower_kernel, record_graph,
 };
+use serde_json::{Map, Value};
 
-use super::{Frontend, kernel_name};
-use crate::types::{FrontendError, KernelExecution, NkiFrontend};
+use super::{FrontendError, KernelExecution, kernel_name};
 
-impl Frontend for NkiFrontend {
-    type Config = TrainiumAnalysisConfig;
+/// The default kernel is the source's only `@nki.jit` function.
+pub(super) fn execute(
+    source: &str,
+    kernel: Option<&str>,
+    launch: &Map<String, Value>,
+) -> Result<KernelExecution, FrontendError> {
+    let config = TrainiumAnalysisConfig::from_launch(launch).map_err(FrontendError::Launch)?;
+    let name = kernel_name(kernel, || jit_functions(source))?;
 
-    /// The default kernel is the source's only `@nki.jit` function.
-    fn execute(
-        &self,
-        source: &str,
-        kernel: Option<&str>,
-        config: TrainiumAnalysisConfig,
-    ) -> Result<KernelExecution, FrontendError> {
-        let name = kernel_name(kernel, || jit_functions(source))?;
+    let parse_error = |e: ParseError| FrontendError::Parse {
+        title: "NKI parse error".into(),
+        message: Some(e.to_string()),
+        span: None,
+    };
 
-        let parse_error = |e: ParseError| FrontendError::Parse {
-            title: "NKI parse error".into(),
-            message: Some(e.to_string()),
-            span: None,
-        };
+    let (parsed, parse) = timed(|| config.parse(source, &name));
+    let parsed = parsed.map_err(parse_error)?;
 
-        let (parsed, parse) = timed(|| config.parse(source, &name));
-        let parsed = parsed.map_err(parse_error)?;
+    let (executed, execute) = timed(|| -> Result<_, FrontendError> {
+        let lowered = lower_kernel(&parsed)
+            .map_err(|e| FrontendError::Analysis(format!("lowering failed: {e}")))?;
 
-        let (executed, execute) = timed(|| -> Result<_, FrontendError> {
-            let lowered = lower_kernel(&parsed)
-                .map_err(|e| FrontendError::Analysis(format!("lowering failed: {e}")))?;
+        let outputs = evaluate(&lowered);
+        let graph = record_graph(&lowered, config.policy, &Execution::of(&outputs));
 
-            let outputs = evaluate(&lowered);
-            let graph = record_graph(&lowered, config.policy, &Execution::of(&outputs));
+        Ok((outputs, graph))
+    });
+    let (outputs, graph) = executed?;
 
-            Ok((outputs, graph))
-        });
-        let (outputs, graph) = executed?;
-
-        Ok(KernelExecution {
-            outputs: outputs.map_err(|e| e.to_string()),
-            graph,
-            parse,
-            execute,
-        })
-    }
+    Ok(KernelExecution {
+        outputs: outputs.map_err(|e| e.to_string()),
+        graph,
+        parse,
+        execute,
+    })
 }

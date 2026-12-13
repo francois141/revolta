@@ -103,8 +103,8 @@ impl fmt::Display for PropertySummary {
     }
 }
 
-/// A stage's violation type: the events its witness names.
-trait Witness: fmt::Debug {
+/// A stage's violation type: the events its witness names, and its text.
+trait Witness: fmt::Display {
     fn events(&self) -> Vec<EventId>;
 }
 
@@ -155,7 +155,7 @@ fn summarize<E: fmt::Debug, V: Witness>(
         PropertyResult::Fail(v) => (
             None,
             v.iter()
-                .map(|v| finding(format!("{v:?}"), v.events()))
+                .map(|v| finding(v.to_string(), v.events()))
                 .collect(),
         ),
         PropertyResult::Unknown(u) => (

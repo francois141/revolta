@@ -5,64 +5,60 @@ use revolta_amd_analysis::frontend::parse::parse_kernel;
 use revolta_amd_analysis::{AmdAnalysisConfig, Terminal, analyze};
 use revolta_common::logging::info;
 use revolta_common::timing::timed;
+use serde_json::{Map, Value};
 
-use super::{Frontend, kernel_name};
-use crate::types::{AmdFrontend, FrontendError, KernelExecution};
+use super::{FrontendError, KernelExecution, kernel_name};
 
-impl Frontend for AmdFrontend {
-    type Config = AmdAnalysisConfig;
+/// The default kernel is the source's only `.amdhsa_kernel` descriptor.
+pub(super) fn execute(
+    source: &str,
+    kernel: Option<&str>,
+    launch: &Map<String, Value>,
+) -> Result<KernelExecution, FrontendError> {
+    let config = AmdAnalysisConfig::from_launch(launch).map_err(FrontendError::Launch)?;
+    let name = kernel_name(kernel, || descriptors(source))?;
 
-    /// The default kernel is the source's only `.amdhsa_kernel` descriptor.
-    fn execute(
-        &self,
-        source: &str,
-        kernel: Option<&str>,
-        config: AmdAnalysisConfig,
-    ) -> Result<KernelExecution, FrontendError> {
-        let name = kernel_name(kernel, || descriptors(source))?;
+    let (parsed, parse) = timed(|| parse_kernel(source, &name));
+    let parsed = parsed.map_err(|message| FrontendError::Parse {
+        title: "AMD assembly parse error".into(),
+        message: Some(message),
+        span: None,
+    })?;
 
-        let (parsed, parse) = timed(|| parse_kernel(source, &name));
-        let parsed = parsed.map_err(|message| FrontendError::Parse {
-            title: "AMD assembly parse error".into(),
-            message: Some(message),
-            span: None,
-        })?;
+    let (x, y, z) = config.launch.workgroup_size;
 
-        let (x, y, z) = config.launch.workgroup_size;
+    info!(
+        "[analysis] AMD kernel '{name}': running workgroup 0 ({x}x{y}x{z} work-items) and \
+         extracting its event graph"
+    );
 
-        info!(
-            "[analysis] AMD kernel '{name}': running workgroup 0 ({x}x{y}x{z} work-items) and \
-             extracting its event graph"
-        );
+    let (result, execute) =
+        timed(|| analyze(&parsed, &config.launch, &config.kernarg, &config.arrays));
+    let result = result.map_err(|e| FrontendError::Analysis(e.to_string()))?;
 
-        let (result, execute) =
-            timed(|| analyze(&parsed, &config.launch, &config.kernarg, &config.arrays));
-        let result = result.map_err(|e| FrontendError::Analysis(e.to_string()))?;
+    let written = result
+        .symbolic_outputs
+        .ok_or_else(|| match &result.terminal {
+            Terminal::Aborted { wave, pc, error } => {
+                let opcode = parsed
+                    .instructions
+                    .get(pc.0 as usize)
+                    .map_or("?", |instruction| instruction.opcode.as_str());
 
-        let written = result
-            .symbolic_outputs
-            .ok_or_else(|| match &result.terminal {
-                Terminal::Aborted { wave, pc, error } => {
-                    let opcode = parsed
-                        .instructions
-                        .get(pc.0 as usize)
-                        .map_or("?", |instruction| instruction.opcode.as_str());
+                format!(
+                    "wave {} aborted at instruction {} ({opcode}): {error}",
+                    wave.0, pc.0
+                )
+            }
+            Terminal::Completed => "the run completed without outputs".into(),
+        });
 
-                    format!(
-                        "wave {} aborted at instruction {} ({opcode}): {error}",
-                        wave.0, pc.0
-                    )
-                }
-                Terminal::Completed => "the run completed without outputs".into(),
-            });
-
-        Ok(KernelExecution {
-            outputs: written,
-            graph: result.graph,
-            parse,
-            execute,
-        })
-    }
+    Ok(KernelExecution {
+        outputs: written,
+        graph: result.graph,
+        parse,
+        execute,
+    })
 }
 
 /// The kernels `source`'s `.amdhsa_kernel` descriptors name.

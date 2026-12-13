@@ -23,6 +23,7 @@
 //! generation must not complete on any ideal, unless the trace aborted before it could.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use crate::{Builtin, EventId, GenerationId, Scope, Terminal, Update};
 
@@ -48,6 +49,39 @@ pub enum PrefixViolation {
         pending: Option<EventId>,
         potential: i128,
     },
+}
+
+impl fmt::Display for PrefixViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PrefixViolation::Unbalanced {
+                generation,
+                remaining,
+            } => write!(
+                f,
+                "generation {} completed with potential {remaining} left",
+                generation.0
+            ),
+            PrefixViolation::Premature {
+                generation,
+                applied,
+                pending,
+                potential,
+            } => {
+                let updates = applied.len();
+                write!(
+                    f,
+                    "generation {} can complete early: {updates} update(s) bring its potential \
+                     to {potential}",
+                    generation.0
+                )?;
+                match pending {
+                    Some(pending) => write!(f, " before e{}", pending.0),
+                    None => Ok(()),
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

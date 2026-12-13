@@ -3,6 +3,31 @@
 The `revolta` Python module: Python bindings for the Revolta engine, written with PyO3 and
 built with maturin.
 
+## Specification files
+
+`verify_kernel(path, spec, config=None, ...)` accepts the spec as a string containing a
+file path or inline spec text. For example, pass `spec="examples/quickstart/add.spec"`
+and `dims={"N": 128}`. Relative paths start at the current working directory. The
+[quick-start scripts](../../../examples/quickstart) use this form with literal sizes.
+
+## Verification verdicts
+
+`verify_race` and `verify_kernel` return `race_verdict`, read from the graph checks'
+overall verdict (`"PASS"` on returned results; failures raise `GraphCheckError`).
+`verify_kernel` also returns `spec_verdict`, derived from its backend's result:
+
+- `"EQUIVALENT"`: the canonical solver proved every output element equivalent.
+- `"SAMPLED_EQUIVALENT"`: it proved only the sampled elements equivalent.
+- `"PROVED"` or `"UNPROVEN"`: Revolta's final Lean proof check accepted or did not accept the proof.
+- `"NOT_CHECKED"`: Lean obligations were extracted without running a prover.
+
+Canonical comparisons that fail raise `EquivalenceError`.
+
+`print(result)` prints an indented JSON summary of these verdicts. Lean results also
+include the number of statements and, when a prover ran, its verdict, proved statement
+count and proof path. `result.report` contains the detailed text report with the outputs,
+graph checks and backend result.
+
 ## What you can call
 
 | Function           | Input                          | What it does                                                              |

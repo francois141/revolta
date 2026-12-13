@@ -20,16 +20,16 @@ def add_launch(threads: int) -> dict:
 
 
 # NVIDIA PTX: 128 threads in one block.
-result = revolta.solve("examples/quickstart/add.ptx", add_launch(128), spec=add_spec, dims={"N": 128})
-print("PTX add:", result.verdict)
+result = revolta.verify_kernel("examples/quickstart/add.ptx", add_spec, add_launch(128), dims={"N": 128})
+print("PTX add:", result.isa, "verified")
 
 # AMD gfx950: one wave of 64 work-items.
-result = revolta.solve("crates/revolta_pipeline/tests/amd/success/add.s", add_launch(64), spec=add_spec, dims={"N": 64})
-print("AMD add:", result.verdict)
+result = revolta.verify_kernel("crates/revolta_pipeline/tests/amd/success/add.s", add_spec, add_launch(64), dims={"N": 64})
+print("AMD add:", result.isa, "verified")
 
 # AWS Trainium NKI: the kernel's asserts give its 16 x 16 shapes, so it needs no config.
-result = revolta.solve("crates/revolta_pipeline/tests/trainium/success/add.py", spec=add_spec, dims={"N": 256})
-print("NKI add:", result.verdict)
+result = revolta.verify_kernel("crates/revolta_pipeline/tests/trainium/success/add.py", spec=add_spec, dims={"N": 256})
+print("NKI add:", result.isa, "verified")
 
 # AMD sigmoid: each output within 1/1000 of the formula, as Lean propositions to prove.
 sigmoid_spec = "dim N; array a[N]; array out[N]; out[i] = 1 / (1 + exp(-a[i]));"
@@ -43,11 +43,12 @@ sigmoid = {
     "params": [{"ptr": "a"}, {"ptr": "out"}],
 }
 
-result = revolta.extract_lean(
+result = revolta.verify_kernel(
     "crates/revolta_pipeline/tests/amd/success/sigmoid.s",
+    sigmoid_spec,
     sigmoid,
-    spec=sigmoid_spec,
     dims={"N": 64},
+    backend="lean",
     tolerance="1/1000",
 )
 lean_file = Path("sigmoid.lean")

@@ -8,11 +8,11 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use common::amd::array;
-use rug::Rational;
 use revolta_amd_analysis::OutputType::F32;
 use revolta_amd_analysis::{ArrayDef, ArrayKind};
 use revolta_lean::{Claim, Domain, LeanModule, to_lean};
 use revolta_spec::extract_expressions_from_spec;
+use rug::Rational;
 
 /// Within 1/1000 rather than equal: past `a > 87.34` the kernel rescales by f32(e^-64), not e^-64.
 /// Every element states the same proposition of its own input, so one definition states them all.

@@ -1,5 +1,5 @@
 //! `TrainiumAnalysisConfig`: the call `@nki.jit` specializes a kernel to and the ordering policy its
-//! event graph is recorded under, read from the NKI keys of a JSON launch file (`revolta solve
+//! event graph is recorded under, read from the NKI keys of a JSON launch file (`revolta verify-race
 //! --config FILE`) after `revolta_common::launch::LaunchFile` took the keys every ISA shares.
 //!
 //! ```json
