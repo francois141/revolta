@@ -23,9 +23,9 @@ use crate::{
     Space,
 };
 
-use crate::check::races::declared::InOrderPairs;
-use crate::check::result::PropertyResult;
-use crate::check::synchronization::order::{HappensBefore, View};
+use crate::happens_before::{HappensBefore, View};
+use crate::race_check::declared::InOrderPairs;
+use crate::result::PropertyResult;
 
 /// Races beyond which no more are collected.
 const RACE_CAP: usize = 4096;

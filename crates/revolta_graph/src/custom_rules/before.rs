@@ -13,9 +13,9 @@
 
 use crate::{BeforeKeys, CustomCheck};
 
-use crate::check::custom::Outcome;
-use crate::check::custom::scope::{InScope, by_actor};
-use crate::check::synchronization::order::HappensBefore;
+use crate::custom_rules::Outcome;
+use crate::custom_rules::scope::{InScope, by_actor};
+use crate::happens_before::HappensBefore;
 
 pub(crate) fn check(order: &HappensBefore<'_>, check: &CustomCheck, keys: BeforeKeys) -> Outcome {
     let graph = order.graph();

@@ -27,9 +27,9 @@ use std::fmt;
 
 use crate::{Builtin, EventId, GenerationId, Scope, Terminal, Update};
 
-use crate::check::custom::flow::WeightedOrder;
-use crate::check::result::{PropertyResult, Unresolved};
-use crate::check::synchronization::order::HappensBefore;
+use crate::custom_rules::flow::WeightedOrder;
+use crate::happens_before::HappensBefore;
+use crate::result::{PropertyResult, Unresolved};
 
 /// Updates beyond which the quadratic order of one generation is not built.
 const UPDATE_CAP: usize = 4096;
@@ -147,6 +147,7 @@ pub fn check_prefixes(order: &HappensBefore<'_>) -> PrefixResult {
     let mut violations = Vec::new();
     let mut unresolved = Vec::new();
     let aborted = matches!(graph.terminal(), Terminal::Aborted { .. });
+
     for (_, check) in graph.checks().iter() {
         let (Builtin::Prefix { arrivals }, Scope::Generation(object)) =
             (&check.builtin, check.scope)

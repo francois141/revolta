@@ -23,10 +23,9 @@ pub(crate) mod through;
 
 use std::fmt;
 
-use crate::{BeforeKeys, BetweenKeys, Builtin, CheckId, EventId, OrderedKeys, ThroughKeys};
+use revolta_common::logging::info;
 
-use crate::check::result::PropertyResult;
-use crate::check::synchronization::order::HappensBefore;
+use crate::{CheckId, CustomCheck, EventId, PropertyResult};
 
 /// A registered check that does not hold: `first` and `second` are the events its builtin
 /// requires ordered (or, for `THROUGH`, connected through its via keys). `second` is `None`
@@ -71,33 +70,11 @@ impl Outcome {
     }
 }
 
-/// Every registered check but `PREFIX`, over the memory order `order`.
-pub fn check_custom(order: &HappensBefore<'_>) -> RuleResult {
-    let graph = order.graph();
-    let mut evidence = RuleEvidence {
-        checks: 0,
-        pairs: 0,
-    };
-    let mut violations = Vec::new();
-    for (id, check) in graph.checks().iter() {
-        let outcome = match &check.builtin {
-            Builtin::Ordered => ordered::check(order, check, OrderedKeys::of(id)),
-            Builtin::Before => before::check(order, check, BeforeKeys::of(id)),
-            Builtin::Between { end } => between::check(order, check, BetweenKeys::of(id), *end),
-            Builtin::Through { via } => {
-                through::check(order, check, &ThroughKeys::of(id, via.len()), via)
-            }
-            Builtin::Prefix { .. } => continue,
-        };
-        evidence.checks += 1;
-        evidence.pairs += outcome.shown;
-        let broken = outcome.broken.into_iter();
-        violations.extend(broken.map(|(first, second)| RuleViolation {
-            check: id,
-            name: check.name.clone(),
-            first,
-            second,
-        }));
-    }
-    PropertyResult::from_findings(evidence, violations, Vec::new())
+pub(super) fn log_check(id: CheckId, check: &CustomCheck) {
+    info!(
+        "[graph] check {}: {} ({})",
+        id.0,
+        check.name,
+        check.builtin.name()
+    );
 }

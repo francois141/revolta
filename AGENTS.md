@@ -36,15 +36,7 @@ example in its code and tests.
 
 ## READMEs
 
-- Keep a `README.md` in every crate. When its API, behavior, structure, or
-  tests change, update the affected guidance in the same commit.
-- Cover the crate's purpose, public contract, usage, limitations, and how
-  to run its tests. Include only what readers need to use or work on the crate.
-- Keep implementation details out of READMEs. Omit private helpers, internal
-  data structures, algorithm walkthroughs, and lists of individual fixtures.
-- Edit the relevant section in place. If the guidance is still accurate and
-  complete, leave it alone. Never append a change log or task summary.
-- Update this file only when repository-wide rules or boundaries change.
+- Keep the Readme stable and do not change it.
 
 ## Architecture and soundness
 

@@ -1,13 +1,17 @@
 //! The event graph on its own: hand-built graphs, their representation invariants, the
 //! deterministic dump, and footprint overlap. No producer and no property checker involved.
 
+#[path = "support/validate.rs"]
+mod validate;
+
 use revolta_expr::symbolic_full::{ExprArena, ExprId};
 use revolta_graph::{
     AbortCause, AccessMode, ArrivalOrdering, AsyncOpKind, BarrierArrivals, ContributionKind,
     EventKind, ExecContext, Footprint, GenerationEvidence, GenerationKind, GraphBuilder,
     InstructionInfo, MemAccess, OperandRole, OrderingKind, ProgramPoint, Provenance, Proxy, Space,
-    StoredValue, SyncObjectKind, Terminal, ThreadIx, ThreadUnit,
+    StoredValue, SyncObjectKind, Terminal, ThreadIx, ThreadUnit, ValueId,
 };
+use validate::{GraphDefect, validate_graph};
 
 fn provenance(threads: u32, instructions: usize) -> Provenance {
     Provenance {
@@ -77,7 +81,7 @@ fn barrier_exchange() -> revolta_graph::EventGraph {
 #[test]
 fn a_well_formed_graph_validates_and_indexes_program_order() {
     let graph = barrier_exchange();
-    assert_eq!(graph.validate(), Ok(()));
+    assert_eq!(validate_graph(&graph), Ok(()));
     let order: Vec<EventKind> = graph
         .program_order(ThreadIx(0))
         .iter()
@@ -126,7 +130,7 @@ fn async_effects_stay_out_of_program_order() {
     b.resume(ThreadIx(0), PC, g);
     b.exit(ThreadIx(0), PC);
     let graph = b.finish(Terminal::Completed);
-    assert_eq!(graph.validate(), Ok(()));
+    assert_eq!(validate_graph(&graph), Ok(()));
     let a = graph.async_op(op);
     assert_eq!(a.tracking, vec![g]);
     assert!(graph.program_order(ThreadIx(0)).iter().all(|&e| {
@@ -145,8 +149,7 @@ fn async_effects_stay_out_of_program_order() {
 }
 
 fn defects(graph: &revolta_graph::EventGraph) -> Vec<String> {
-    graph
-        .validate()
+    validate_graph(graph)
         .err()
         .unwrap_or_default()
         .into_iter()
@@ -276,6 +279,23 @@ fn terminal_states_must_agree_with_the_threads() {
     assert!(
         found.iter().any(|m| m.contains("listed as blocked")),
         "{found:?}"
+    );
+}
+
+#[test]
+fn a_write_must_reference_an_existing_value() {
+    let mut b = GraphBuilder::new(provenance(1, 1));
+    let mut write = shared(0, AccessMode::Write, 0, &mut b);
+    write.value = Some(ValueId(u32::MAX));
+    let event = b.thread_access(ThreadIx(0), PC, write);
+    b.exit(ThreadIx(0), PC);
+
+    assert_eq!(
+        validate_graph(&b.finish(Terminal::Completed)),
+        Err(vec![GraphDefect {
+            event: Some(event),
+            message: "unknown stored value".to_string(),
+        }])
     );
 }
 

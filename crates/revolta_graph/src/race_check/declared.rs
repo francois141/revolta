@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::check::synchronization::order::HappensBefore;
+use crate::happens_before::HappensBefore;
 use crate::{
     Agreement, EventGraph, EventId, ExecContext, Pairing, Path, Pattern, Placement, Step, ThreadIx,
     Value,

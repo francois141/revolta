@@ -59,6 +59,10 @@ impl EventGraph {
         &self.accesses[id]
     }
 
+    pub fn values(&self) -> &IdVec<ValueId, StoredValue> {
+        &self.values
+    }
+
     pub fn value(&self, id: ValueId) -> StoredValue {
         self.values[id]
     }

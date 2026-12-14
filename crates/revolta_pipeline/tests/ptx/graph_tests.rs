@@ -2,6 +2,9 @@
 //! records, built and inspected without any property checker, and the symbolic outputs
 //! consumed without graph verification.
 
+#[path = "../../../revolta_graph/tests/support/validate.rs"]
+mod validate;
+
 use crate::common;
 
 use revolta_equivalence::EquivOutcome;
@@ -13,10 +16,16 @@ use revolta_graph::{
 use revolta_ptx_analysis::{AnalysisResult, OutputsUnavailable, PtxAnalysisConfig};
 
 use common::*;
+use validate::validate_graph;
 
 fn run(module: &Ptx, config: PtxAnalysisConfig) -> AnalysisResult {
     let result = analyze_only(module, None, config).expect("the execution starts");
-    assert_eq!(result.graph.validate(), Ok(()), "{}", result.graph.dump());
+    assert_eq!(
+        validate_graph(&result.graph),
+        Ok(()),
+        "{}",
+        result.graph.dump()
+    );
     result
 }
 

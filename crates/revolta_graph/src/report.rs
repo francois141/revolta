@@ -1,23 +1,13 @@
-//! The four stages over one graph, in [`Property::ALL`]'s order: separation and the `PREFIX`
-//! checks over the execution order, then data races and the other custom checks over the memory
-//! order of the separated objects. A refused object contributes no edge to either order, so
-//! every stage runs whatever an earlier one found.
-//!
-//! The trace generator, not a stage, reports a deadlock or an abort: a stuck trace is a
-//! diagnostic, an aborted one inconclusive, and the stages still run on the partial graph.
-
 use std::fmt;
-use std::time::Instant;
 
-use crate::{BlockedThread, EventGraph, EventId, Terminal};
-use revolta_common::logging::info;
-
-use crate::check::custom::prefix::{PrefixResult, PrefixViolation, check_prefixes};
-use crate::check::custom::{RuleResult, RuleViolation, check_custom};
-use crate::check::races::conflict::{Race, RaceResult, check_conflicts};
-use crate::check::result::{Property, PropertyResult, Unresolved, Verdict};
-use crate::check::synchronization::order::{HappensBefore, Refused, Relation};
-use crate::check::synchronization::separation::{SeparationResult, Unseparated, separate};
+use crate::custom_rules::RuleResult;
+use crate::custom_rules::prefix::PrefixResult;
+use crate::race_check::conflict::{Race, RaceResult};
+use crate::synchronization_check::separation::SeparationResult;
+use crate::{
+    BlockedThread, EventId, PrefixViolation, Property, PropertyResult, RuleViolation, Terminal,
+    Unresolved, Unseparated, Verdict,
+};
 
 /// Every stage's result for one graph, and how the trace ended.
 #[derive(Debug, Clone)]
@@ -263,72 +253,5 @@ impl GraphReport {
         } else {
             Verdict::Pass
         }
-    }
-}
-
-/// One stage's progress log: announced when it starts, its verdict and duration when done.
-struct StageLog {
-    property: Property,
-    start: Instant,
-}
-
-impl StageLog {
-    fn start(property: Property) -> Self {
-        info!(
-            "[graph] stage {}/{}: {} ({})",
-            Self::position(property),
-            Property::ALL.len(),
-            property.name(),
-            property.algorithm()
-        );
-        StageLog {
-            property,
-            start: Instant::now(),
-        }
-    }
-
-    fn finish<E, V>(self, result: &PropertyResult<E, V>) {
-        info!(
-            "[graph] stage {}/{}: {} in {:.3}s",
-            Self::position(self.property),
-            Property::ALL.len(),
-            result.verdict().name(),
-            self.start.elapsed().as_secs_f64()
-        );
-    }
-
-    fn position(property: Property) -> usize {
-        Property::ALL.iter().position(|&p| p == property).unwrap() + 1
-    }
-}
-
-/// Run every stage on `graph`.
-pub fn check_graph(graph: &EventGraph) -> GraphReport {
-    let log = StageLog::start(Property::Separation);
-    let candidate = HappensBefore::extract(graph, Refused::default(), Relation::Execution);
-    let (separation, refused) = separate(&candidate);
-    log.finish(&separation);
-    let log = StageLog::start(Property::Prefixes);
-    let execution = if refused.0.is_empty() {
-        candidate
-    } else {
-        HappensBefore::extract(graph, refused.clone(), Relation::Execution)
-    };
-    let prefixes = check_prefixes(&execution);
-    log.finish(&prefixes);
-    drop(execution);
-    let memory = HappensBefore::extract(graph, refused, Relation::Memory);
-    let log = StageLog::start(Property::Conflicts);
-    let conflicts = check_conflicts(&memory);
-    log.finish(&conflicts);
-    let log = StageLog::start(Property::Rules);
-    let rules = check_custom(&memory);
-    log.finish(&rules);
-    GraphReport {
-        terminal: graph.terminal().clone(),
-        separation,
-        prefixes,
-        conflicts,
-        rules,
     }
 }
