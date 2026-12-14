@@ -86,7 +86,6 @@ pub fn verify_kernel<B: Backend>(
     spec: &SpecInput,
     backend: &B,
 ) -> Result<KernelVerification<B::Solution>, PipelineError> {
-    
     let launch = input.launch.load()?;
     let spec = spec.load(&launch)?;
     let mut kernel = execute_and_check(input, &launch, B::LOWERING)?;

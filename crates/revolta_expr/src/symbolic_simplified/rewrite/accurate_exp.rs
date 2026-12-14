@@ -110,7 +110,7 @@ impl Linear {
     /// Add `scale * id`; `None` when a product of two non-constants appears.
     fn add(&mut self, m: Matcher, id: ExprId, scale: &Rational) -> Option<()> {
         if let Some(k) = m.constant(id) {
-            self.constant += Rational::from(scale * k);
+            self.constant += scale * k;
             return Some(());
         }
         match *m.node(id) {
@@ -124,8 +124,8 @@ impl Linear {
             }
             ExprNode::Neg(a) => self.add(m, a, &Rational::from(-scale)),
             ExprNode::Mul(a, b) => match (m.constant(a), m.constant(b)) {
-                (Some(k), _) => self.add(m, b, &Rational::from(scale * k)),
-                (_, Some(k)) => self.add(m, a, &Rational::from(scale * k)),
+                (Some(k), _) => self.add(m, b, &(scale * k)),
+                (_, Some(k)) => self.add(m, a, &(scale * k)),
                 (None, None) => None,
             },
             _ => {

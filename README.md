@@ -2,7 +2,7 @@
   <img src="revolta-logo.png" alt="Revolta architecture: NVIDIA PTX, AMD Assembly, and AWS Trainium NKI frontends feed a shared Race Detector &amp; Extractor, which branches to independent Fast Canonical Solver and Powerful Lean Solver backends." width="60%">
 </p>
 
-<h1 align="center">Prove race freedom. Extract Lean expressions.</h1>
+<h1 align="center">Verify NVIDIA, AMD and Trainium kernels</h1>
 
 <p align="center">
   <strong>Multi-ISA · Multi-Solver · Assembly to Lean</strong><br>
@@ -11,52 +11,86 @@
 
 <p align="center">
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-2024-f97316?style=flat-square" alt="Rust edition 2024"></a>
-  <a href="#prove-sigmoid-in-lean"><img src="https://img.shields.io/badge/Lean-4-2563eb?style=flat-square" alt="Lean 4"></a>
+  <a href="#sigmoid-example-with-lean"><img src="https://img.shields.io/badge/Lean-4-2563eb?style=flat-square" alt="Lean 4"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-65a30d?style=flat-square" alt="MIT license"></a>
 </p>
 
 <p align="center">
-  <a href="#quick-start">Python quick start</a> ·
-  <a href="#prove-sigmoid-in-lean">Prove sigmoid in Lean</a> ·
-  <a href="#frontends">Frontends</a>
+  <a href="#hello-revolta">Hello Revolta</a> ·
+  <a href="#nvidia-ptx-example">PTX</a> ·
+  <a href="#amd-assembly-example">AMD</a> ·
+  <a href="#aws-trainium-nki-example">Trainium</a> ·
+  <a href="#sigmoid-example-with-lean">Prove sigmoid in Lean</a> ·
+  <a href="#documentation">Docs</a>
 </p>
 
 ---
 
-> [!WARNING]
-> **Under active development.** We are actively building Revolta, and not everything is ready yet. Features, instruction support, and solver workflows may change.
+## Hello Revolta
 
-## Quick start
+With [Rust](https://rustup.rs/), [uv](https://docs.astral.sh/uv/) and [just](https://github.com/casey/just) installed, you can verify NVIDIA PTX, AMD and AWS Trainium vector addition kernels on your CPU.
+The [quickstart](examples/quickstart/example.py) compares their symbolic outputs, then shows how Revolta catches a wrong sum and a data race in PTX.
 
-### Install
-
-Rust and [uv](https://docs.astral.sh/uv/) are all the examples below need. The rest is only for [proving in Lean](#prove-sigmoid-in-lean): Lean, a Mathlib project in `~/mathlib-project` (`lake exe cache get` downloads Mathlib's prebuilt files, a few GB, instead of building it for hours) and Claude Code.
+From the repository root, install Revolta once and run the examples.
+The first installation downloads several GB of prebuilt Mathlib files.
 
 ```bash
-# Rust and uv
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh && . "$HOME/.cargo/env"
-curl -LsSf https://astral.sh/uv/install.sh | sh && . "$HOME/.local/bin/env"
+# Build the CLI and Python bindings and set up Trainium tracing, Lean, Mathlib and Claude Code.
+just install
 
-# Lean solver only: Lean (elan), a Mathlib project, and Claude Code
-curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh && . "$HOME/.elan/env"
-(cd ~ && lake +leanprover-community/mathlib4:lean-toolchain new mathlib-project math)
-(cd ~/mathlib-project && lake exe cache get)
-curl -fsSL https://claude.ai/install.sh | bash
-claude  # Log in once, then exit.
+# Verify three addition kernels and see Revolta catch a wrong sum and a data race.
+just quickstart
 ```
 
-Run each example from the repository root. No accelerator is needed.
+<details>
+<summary><strong>Expected output</strong></summary>
 
-Each example checks `out[i] = a[i] + b[i]` for one kernel using [add.spec](examples/quickstart/add.spec). Pass the spec's path directly as `spec="examples/quickstart/add.spec"`; paths are relative to the directory you run Python from. `revolta.verify_kernel` returns only for a kernel that is race free and equal to its spec; anything else raises an exception.
+```text
+Revolta  ·  Vector addition
 
-The examples print the result directly with `print(result)`, which produces an indented JSON summary. `result.race_verdict` comes from the graph checks, and `result.spec_verdict` comes from the solver's result. A failed graph or canonical check raises an exception before the summary is printed. In the launch configuration, each array is listed explicitly: `"kind": "in"` marks an input and `"kind": "out"` marks an output.
+── Specification (add.spec) ─────────────────────────────────────────────
 
-### NVIDIA PTX
+dim N;
+array a[N];
+array b[N];
+array out[N];
 
-This [PTX example](examples/quickstart/verify_add_ptx.py) checks 128 elements with 128 threads.
+out[i] = a[i] + b[i];
+
+── Correct results ──────────────────────────────────────────────────────
+
+Kernel   Target              N  Races  Spec        First output
+───────  ────────────────  ───  ─────  ──────────  ──────────────────────
+add.ptx  NVIDIA PTX        128  PASS   EQUIVALENT  out[0] = (a[0] + b[0])
+add.s    AMD gfx950         64  PASS   EQUIVALENT  out[0] = (a[0] + b[0])
+add.py   AWS Trainium NKI  256  PASS   EQUIVALENT  out[0] = (a[0] + b[0])
+
+── Expected errors ──────────────────────────────────────────────────────
+
+add_wrong.ptx  ·  EquivalenceError
+the outputs are not proved equal to the spec: 128 element(s) refuted by a numeric counterexample, first out[0]
+out[0] = (a[0] - b[0])
+
+add_race.ptx  ·  GraphCheckError
+the graph checks rejected the kernel
+  data races (happens-before closure)                     FAIL
+      write-write race on global byte 0x30000
+        e2     t0           line 26: st.global.f32 [%out_i], %sum;
+        e7     t1           line 30: @%thread_one st.global.f32 [%out], %sum;
+
+─────────────────────────────────────────────────────────────────────────
+3 verified  ·  2 rejected as expected
+```
+
+</details>
+
+## NVIDIA PTX example
+
+The [PTX script](examples/quickstart/verify_add_ptx.py) checks 128 elements
+with 128 threads.
 
 ```bash
-uv run --package revolta python examples/quickstart/verify_add_ptx.py
+just ptx_example
 ```
 
 ```python
@@ -82,23 +116,14 @@ result = revolta.verify_kernel(
 print(result)
 ```
 
-Expected output:
 
-```json
-{
-  "isa": "NVIDIA PTX",
-  "backend": "canonical",
-  "race_verdict": "PASS",
-  "spec_verdict": "EQUIVALENT"
-}
-```
+## AMD assembly example
 
-### AMD gfx950
-
-This [AMD example](examples/quickstart/verify_add_amd.py) checks 64 elements with one wave of 64 work-items.
+This [AMD example](examples/quickstart/verify_add_amd.py) checks 64 elements
+with one wave of 64 work-items. Use the lowercase `.s` extension for AMD assembly.
 
 ```bash
-uv run --package revolta python examples/quickstart/verify_add_amd.py
+just amd_example
 ```
 
 ```python
@@ -115,7 +140,7 @@ config = {
 }
 
 result = revolta.verify_kernel(
-    "crates/revolta_pipeline/tests/amd/success/add.s",
+    "examples/quickstart/add.s",
     spec="examples/quickstart/add.spec",
     config=config,
     dims={"N": 64},
@@ -124,23 +149,13 @@ result = revolta.verify_kernel(
 print(result)
 ```
 
-Expected output:
 
-```json
-{
-  "isa": "AMD gfx950",
-  "backend": "canonical",
-  "race_verdict": "PASS",
-  "spec_verdict": "EQUIVALENT"
-}
-```
-
-### AWS Trainium NKI
+## AWS Trainium NKI example
 
 This [Trainium example](examples/quickstart/verify_add_nki.py) checks a 16×16 tensor. The kernel declares its tensor shapes, so no launch configuration is needed.
 
 ```bash
-uv run --package revolta python examples/quickstart/verify_add_nki.py
+just trainium_example
 ```
 
 ```python
@@ -148,7 +163,7 @@ import revolta
 
 # Trainium reads the 16 x 16 tensor shapes from the kernel, so no config is needed.
 result = revolta.verify_kernel(
-    "crates/revolta_pipeline/tests/trainium/success/add.py",
+    "examples/quickstart/add.py",
     spec="examples/quickstart/add.spec",
     dims={"N": 256},
 )
@@ -156,24 +171,23 @@ result = revolta.verify_kernel(
 print(result)
 ```
 
-Expected output:
 
-```json
-{
-  "isa": "AWS Trainium NKI",
-  "backend": "canonical",
-  "race_verdict": "PASS",
-  "spec_verdict": "EQUIVALENT"
-}
+
+## Sigmoid example with lean
+
+The [AMD sigmoid kernel](examples/lean/sigmoid_4096.cl) computes **4096 outputs**
+in one workgroup of 1024 work-items. Revolta checks the [assembly](examples/lean/sigmoid_4096.s)
+for races and compares its outputs with [sigmoid.spec](examples/lean/sigmoid.spec).
+All 4096 elements share the same formula, so one Lean proposition covers them all.
+With `output_dir` set, Revolta asks [Claude Code](https://claude.com/claude-code)
+to write a proof and checks the result in Lean.
+
+`just install` sets up Lean for this repository. Run the
+[proof example](examples/lean/prove_sigmoid_amd.py) from the repository root.
+
+```bash
+just lean_example
 ```
-
-`revolta.verify_kernel` selects the frontend by file extension and uses the Fast Canonical Solver by default. It first checks the kernel's event graph, then its outputs against the spec. A race, a deadlock or a check that cannot decide raises `revolta.GraphCheckError`; outputs not proved equal to the spec raise `revolta.EquivalenceError`; a kernel, launch or spec that cannot be read or run raises `revolta.RevoltaError`, the base class of the other two. On the result, `result.outputs` contains the extracted expressions, and `print(result.report)` shows them with every graph check. `revolta.verify_race(path, config)` runs the graph checks alone, without a spec. Race checks run for every frontend: for AMD over one workgroup's LDS accesses and barriers, and for Trainium over one core's instructions, ordered where the Neuron compiler is assumed to order them (read after write and write after read, tracked by address, with `nc_matmul` accumulations commuting).
-
-## Prove sigmoid in Lean
-
-`revolta.verify_kernel(..., backend="lean")` turns a kernel and its expected formula into Lean propositions, one per output, and, given an `output_dir`, has [Claude Code](https://claude.com/claude-code) prove them. This [script](examples/lean/prove_sigmoid_amd.py) proves the [AMD sigmoid kernel](examples/lean/sigmoid_4096.cl) against [sigmoid.spec](examples/lean/sigmoid.spec) over **4096 elements**: one workgroup of 1024 work-items, each computing four outputs. Revolta runs the kernel's [gfx950 assembly](examples/lean/sigmoid_4096.s), checks its event graph, and writes 4096 propositions to `challenge.lean`. Claude Code then writes `proof.lean` until Revolta's own check accepts it.
-
-It needs the Lean part of [Install](#install): the Mathlib project, passed as `REVOLTA_LEAN_PROJECT` (or `lean_project=`), and Claude Code, logged in. Claude Code runs on your login, so no API key is needed.
 
 ```python
 import revolta
@@ -201,80 +215,20 @@ result = revolta.verify_kernel(
 print(result)
 ```
 
-Run it from the repository root:
-
-```bash
-REVOLTA_LEAN_PROJECT=~/mathlib-project uv run --package revolta python examples/lean/prove_sigmoid_amd.py
-```
-
-The tolerance is required. For inputs above 87.34, the compiled kernel computes `exp(64 - a)` and scales it by the f32 rounding of `e^-64`, so over the reals its output is close to `1 / (1 + exp(-a))` but not equal to it. Each proposition states exactly that:
+The compiled kernel uses rounded constants to compute the exponential.
+`tolerance="1/1000"` asks Lean to bound the absolute error by 0.001 for every
+input. The generated statement in `challenge.lean` is quantified over a single
+real variable `v0`, which stands for the corresponding input at each index.
 
 ```lean
 def out_0 : Prop :=
-  ∀ (a_0 : ℝ),
-    let x0 := Real.exp (if (87.3365478515625 : ℝ) < a_0 then (64 : ℝ) - a_0 else -a_0)
-    |((1 : ℝ) + (if (87.3365478515625 : ℝ) < a_0 then (3330985 / 2 ^ 114 : ℝ) * x0 else x0))⁻¹ - ((1 : ℝ) / ((1 : ℝ) + Real.exp (-a_0)))| ≤ (0.001 : ℝ)
+  ∀ (v0 : ℝ),
+    let x0 := Real.exp (((12102203 / 2 ^ 23 : ℝ) * (if (87.3365478515625 : ℝ) < v0 then (64 : ℝ) - v0 else -v0)) * Real.log (2 : ℝ))
+    |((1 : ℝ) / ((1 : ℝ) + (if (87.3365478515625 : ℝ) < v0 then (3330985 / 2 ^ 114 : ℝ) * x0 else x0))) - ((1 : ℝ) / ((1 : ℝ) + Real.exp (-v0)))| ≤ (0.001 : ℝ)
 ```
 
-`result.proof.proved` comes from Revolta's final check, never from Claude. The check requires the proof to compile, to give each `RevoltaChallenge.out_i` a theorem of exactly that type, to use no axioms beyond `propext`, `Classical.choice` and `Quot.sound`, and to pass `leanchecker`'s replay in Lean's kernel. See [revolta_lean](crates/backend/revolta_lean) for details. A race or a deadlock in the kernel raises `revolta.GraphCheckError` before any proof starts.
-
-With `verbose=True`, each step is printed as it happens, with the clock time and the time elapsed: the analysis and each of the ten graph checks, the challenge generated and compiled, Claude Code starting the proof, every proof it writes and checks, and the final verdict. A last summary gives the total time, the agent's turns and time, the cost (Claude Code's estimate at API prices) and the tokens used. The same figures are on `result.proof`: `duration_seconds`, `turns`, `cost_usd` and `usage`.
-
-The script writes `challenge.lean`, `proof.lean` and Claude's `transcript.jsonl` to `target/lean/sigmoid_amd_4096`. A previous run took about six minutes, most of it spent importing Mathlib and checking the proof. To write the propositions without proving them, leave out `output_dir`: `result.lean` is the module and `result.proof` is `None`, as in this [script](examples/lean/extract_sigmoid.py).
-
 <details>
-<summary><strong>Open the challenge.lean Revolta writes</strong></summary>
-
-One definition per output, `out_0` to `out_4095`, each over its own input `a_i`. Claude must prove every one of them, and may not edit this file.
-
-```lean
-import Mathlib
-
-/-!
-Generated by Revolta: each definition states that one output element of the candidate
-is within 0.001 of the same element of the baseline. Each input element `a[i]` is the real `a_i`.
-Prove `theorem <name> : RevoltaChallenge.<name>` in another module without editing this file.
--/
-
-noncomputable section
-
-namespace RevoltaChallenge
-
-/-- `out[0]` -/
-def out_0 : Prop :=
-  ∀ (a_0 : ℝ),
-    let x0 := Real.exp (if (87.3365478515625 : ℝ) < a_0 then (64 : ℝ) - a_0 else -a_0)
-    |((1 : ℝ) + (if (87.3365478515625 : ℝ) < a_0 then (3330985 / 2 ^ 114 : ℝ) * x0 else x0))⁻¹ - ((1 : ℝ) / ((1 : ℝ) + Real.exp (-a_0)))| ≤ (0.001 : ℝ)
-
-/-- `out[1]` -/
-def out_1 : Prop :=
-  ∀ (a_1 : ℝ),
-    let x0 := Real.exp (if (87.3365478515625 : ℝ) < a_1 then (64 : ℝ) - a_1 else -a_1)
-    |((1 : ℝ) + (if (87.3365478515625 : ℝ) < a_1 then (3330985 / 2 ^ 114 : ℝ) * x0 else x0))⁻¹ - ((1 : ℝ) / ((1 : ℝ) + Real.exp (-a_1)))| ≤ (0.001 : ℝ)
-
-/-- `out[2]` -/
-def out_2 : Prop :=
-  ∀ (a_2 : ℝ),
-    let x0 := Real.exp (if (87.3365478515625 : ℝ) < a_2 then (64 : ℝ) - a_2 else -a_2)
-    |((1 : ℝ) + (if (87.3365478515625 : ℝ) < a_2 then (3330985 / 2 ^ 114 : ℝ) * x0 else x0))⁻¹ - ((1 : ℝ) / ((1 : ℝ) + Real.exp (-a_2)))| ≤ (0.001 : ℝ)
-
--- ... out_3 to out_4094, the same statement over a_3 to a_4094 ...
-
-/-- `out[4095]` -/
-def out_4095 : Prop :=
-  ∀ (a_4095 : ℝ),
-    let x0 := Real.exp (if (87.3365478515625 : ℝ) < a_4095 then (64 : ℝ) - a_4095 else -a_4095)
-    |((1 : ℝ) + (if (87.3365478515625 : ℝ) < a_4095 then (3330985 / 2 ^ 114 : ℝ) * x0 else x0))⁻¹ - ((1 : ℝ) / ((1 : ℝ) + Real.exp (-a_4095)))| ≤ (0.001 : ℝ)
-
-end RevoltaChallenge
-
-end
-```
-
-</details>
-
-<details>
-<summary><strong>Open a proof.lean written by Claude Code</strong></summary>
+<summary><strong>Claude Code's proof for a simplified sigmoid formula</strong></summary>
 
 Claude proves one general lemma, `key`, and states every output as an instance of it.
 
@@ -330,40 +284,9 @@ end RevoltaProofs
 
 </details>
 
-## Frontends
+## Documentation
 
-Give Revolta a kernel file. It automatically chooses how to read it from the file extension:
-
-| Your file | Revolta reads it as | What you provide |
-| --- | --- | --- |
-| `kernel.ptx` | [NVIDIA PTX](crates/frontend/revolta_ptx_analysis) | Thread layout, arrays, and kernel arguments |
-| `kernel.s` | [AMD gfx950 assembly](crates/frontend/revolta_amd_analysis) | Workgroup size, arrays, and kernel arguments |
-| `kernel.py` | [AWS Trainium NKI](crates/frontend/revolta_trainium_analysis) | Tensor shapes in the kernel itself |
-
-The calls stay the same for every target: use `revolta.verify_kernel(...)` to check the expected formula (with `backend="lean"` to generate Lean proof obligations instead), or `revolta.verify_race(...)` for the race checks alone. On the CLI, use `revolta verify-kernel` or `revolta verify-race` followed by the file path.
-
-For PTX and AMD, the **launch configuration** tells Revolta how the kernel runs: how many threads it has, where its arrays are, and which arguments it receives. The **specification** describes what it should compute. For example, `"block": 128` launches 128 threads in a block, while `dims={"N": 128}` gives the mathematical spec a value for `N`. Trainium gets its tensor shapes from the kernel, so it needs no launch configuration.
-
-The launch configuration is a set of JSON keys: a `dict` passed as `config` in Python, or a JSON file passed as `--config FILE` on the CLI (Python's `config` also takes that file's path).
-
-| What you want to set | Launch key |
-| --- | --- |
-| Threads per block / workgroup | `"block": 128` |
-| An array's name, direction, element type, and shape | `"arrays": [{"name": "a", "kind": "in", "dtype": "f32", "shape": [128]}]` |
-| An array pointer argument | `"params": [{"ptr": "a"}]` |
-
-The rest is set on the call:
-
-| What you want to set | Python | CLI |
-| --- | --- | --- |
-| A specific kernel in the file | `kernel="name"` | `--kernel name` |
-| The expected formula | `spec="examples/quickstart/add.spec"` | `--spec examples/quickstart/add.spec` |
-| A dimension used by the formula | `dims={"N": 128}` | `--dim N=128` |
-| Lean proof obligations instead of the canonical solver | `backend="lean"` | `--lean` |
-| Maximum absolute error for Lean extraction | `tolerance="1/1000"` | `--tolerance 1/1000` |
-| Where to save the Lean module | `Path("challenge.lean").write_text(result.lean)` | `--output challenge.lean` |
-
-Pass `config` to `verify_kernel` with `config=config`, or to `verify_race` after the kernel path, as in the quickstart. List one entry per array, and the kernel arguments in their declaration order; arrays are laid out in memory automatically unless one gives a `base`. A [JSON launch file](examples/lean/sigmoid_amd.json) can also name the kernel, the spec path, and its dimensions, so the CLI needs no `--spec` or `--dim` then. `verify_kernel` always requires a specification; both Python and the CLI also accept inline spec text.
+> We plan to publish detailed documentation on how to use Revolta soon.
 
 ## Citation · BibTeX
 

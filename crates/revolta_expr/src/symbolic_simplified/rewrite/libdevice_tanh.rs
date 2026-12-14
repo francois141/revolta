@@ -2,8 +2,8 @@
 //! `x + x^3 P(x^2)`, above it `1 - 2 / (e^{2|x|} + 1)` with `x`'s sign, and 1 past `|x| = 9.01`.
 //! The rewrite recognizes it by its float32 coefficients and thresholds, exactly.
 
-use rug::Rational;
 use revolta_common::commutative::either;
+use rug::Rational;
 
 use super::patterns::Matcher;
 use crate::{ExprArena, ExprId, ExprNode};

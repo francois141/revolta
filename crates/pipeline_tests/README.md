@@ -1,31 +1,15 @@
 # pipeline_tests
 
-End-to-end Python integration tests over the `revolta` package (`revolta_py` -> `revolta_pipeline`).
+End-to-end Python tests for PTX parsing, synchronization and output
+equivalence through the [`revolta` bindings](../integration/revolta_py).
+The tests check that the three standalone scripts match the [README](../../README.md)
+snippets and run the [five quickstart examples](../../examples/quickstart/example.py)
+in isolation. They compare the output with the README preview and check that
+both PTX rejections print Revolta's full error messages.
 
-- `cuda/`: readable `.cu` sources and `cuda_shim.h` (standalone NVVM device declarations).
-- `ptx/`: committed `.ptx` fixtures compiled from `cuda/*.cu` + `cuda/cuda_shim.h` with Homebrew LLVM Clang 21.1.8 (`--cuda-gpu-arch=sm_90`, `+ptx86`).
-- `specs/`: mathematical `.spec` files paired with each fixture.
-- `pipeline_test_support/`: shared helpers (`config.py`, `fixtures.py`).
-- `tests/`: `pytest` suites (`test_ptx_parsing.py`, `test_ptx_equivalence.py`, `test_ptx_synchronization.py`).
+## Tests
 
-The vector-add equivalence test covers inline specs, spec-file paths, and inline text
-longer than a filesystem filename limit. It checks the graph verdict and distinguishes
-full equivalence, sampled equivalence and Lean extraction without a proof.
-The equivalence and synchronization tests also check JSON printing and access to the
-detailed text report for both verification entry points.
-
-## Running the tests
-
-`just test-python` (also included in `just test`) syncs the locked `uv` workspace environment, rebuilds `revolta_py` in release, and runs `pytest`:
-
-```sh
-just test-python
-```
-
-## Regenerating `ptx/*.ptx` fixtures
-
-After editing any file under `cuda/`, regenerate `ptx/*.ptx` with LLVM Clang (defaults to `/opt/homebrew/opt/llvm@21/bin/clang`; override with `REVOLTA_CLANG=/path/to/clang`):
-
-```sh
-just compile-cuda
-```
+Run `./scripts/test-python.sh` from the repository root. It rebuilds the
+bindings and runs pytest against the committed PTX files. The tests for
+the full workspace installer and Clang setup use local stand-ins for external
+tools. They require no Clang, Lean, Mathlib download or Claude Code login.

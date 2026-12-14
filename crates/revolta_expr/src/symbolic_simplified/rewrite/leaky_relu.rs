@@ -3,8 +3,8 @@
 //! 1 : negative_slope)` clang selects instead (CK's `LeakyRelu`). Both pieces are 0 at 0, so the
 //! two forms agree for every slope.
 
-use rug::Rational;
 use revolta_common::commutative::either;
+use rug::Rational;
 
 use super::node::scaled_node;
 use super::patterns::Matcher;

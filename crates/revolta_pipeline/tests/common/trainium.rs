@@ -200,9 +200,6 @@ pub fn parse_kernel_for_call(
     Ok(parsed)
 }
 
-/// The tracer of every suite: `$REVOLTA_PYTHON`, else `just python-env`'s
-/// `target/revolta-python` when it exists (so plain `cargo test` finds it), else `python3`.
-/// Panics, saying how to fix it, if that interpreter cannot import numpy.
 pub fn tracer() -> Tracer {
     static PYTHON: OnceLock<PathBuf> = OnceLock::new();
     Tracer::new(PYTHON.get_or_init(|| {
@@ -218,8 +215,8 @@ pub fn tracer() -> Tracer {
         assert!(
             numpy.is_ok_and(|output| output.status.success()),
             "NKI kernels are traced under CPython with numpy, but `{}` cannot import numpy. \
-             Run `just python-env` once (or any `just` test recipe), or set REVOLTA_PYTHON to \
-             a Python that has numpy.",
+             Run `./scripts/python-env.sh` from the repository root or set REVOLTA_PYTHON \
+             to a Python interpreter with NumPy.",
             python.display()
         );
         python

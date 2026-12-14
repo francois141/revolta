@@ -5,8 +5,8 @@
 //! of CK's `FastGelu`. A kernel spells the constants rounded, so the rewrite equates reals within
 //! `RELATIVE_TOLERANCE`.
 
-use rug::Rational;
 use revolta_common::commutative::either;
+use rug::Rational;
 
 use super::patterns::Matcher;
 use crate::{ExprArena, ExprId, ExprNode};

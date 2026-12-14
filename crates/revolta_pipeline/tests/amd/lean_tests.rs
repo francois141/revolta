@@ -1,6 +1,6 @@
 //! Each fixture kernel's symbolic outputs stated against the formula in
 //! `amd/success/<name>.spec`, as a Lean challenge written to `target/lean/<name>.lean`
-//! (`just extract-lean`).
+//! (`./scripts/extract-lean.sh`).
 
 use crate::common;
 

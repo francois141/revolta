@@ -1235,7 +1235,7 @@ impl<'a> Interpreter<'a> {
         let registers = &mut self.waves[wave].registers;
         let mut moves = Vec::with_capacity(64);
         for lane in 0..64 {
-            if lane / width % 2 == 0 {
+            if (lane / width).is_multiple_of(2) {
                 moves.push((lane, src, registers.read_vgpr_word(lane + width, dst)?));
             } else {
                 moves.push((lane, dst, registers.read_vgpr_word(lane - width, src)?));

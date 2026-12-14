@@ -4,9 +4,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rug::Rational;
 use revolta_common::commutative::either;
 use revolta_common::monomial::Monomial;
+use rug::Rational;
 
 use crate::{ExprArena, ExprId, ExprNode, RealRepr};
 

@@ -4,8 +4,8 @@
 //! with `max` and `min`. Both pieces are 0 at 0, so the two agree everywhere. ELU, CELU
 //! (`input_scale = 1 / alpha`) and SELU (its `alpha` and `scale`) each compile to this select.
 
-use rug::Rational;
 use revolta_common::commutative::either;
+use rug::Rational;
 
 use super::node::{constant_node, scaled_node};
 use super::patterns::Matcher;

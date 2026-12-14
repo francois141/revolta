@@ -151,7 +151,10 @@ mod tests {
         };
 
         let dir = std::env::temp_dir();
-        let path = dir.join(format!("revolta_vc_dump_test_{}.vcdump", std::process::id()));
+        let path = dir.join(format!(
+            "revolta_vc_dump_test_{}.vcdump",
+            std::process::id()
+        ));
         let path2 = dir.join(format!(
             "revolta_vc_dump_test_rt_{}.vcdump",
             std::process::id()
@@ -186,8 +189,11 @@ mod tests {
     /// error containing `needle` - never `Ok`, never a panic. (`VcDump`
     /// isn't `Debug`, so we can't use `expect_err`.)
     fn assert_load_rejects(bytes: &[u8], tag: &str, needle: &str) {
-        let path =
-            std::env::temp_dir().join(format!("revolta_vc_dump_{}_{}.bin", tag, std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "revolta_vc_dump_{}_{}.bin",
+            tag,
+            std::process::id()
+        ));
         std::fs::write(&path, bytes).unwrap();
         let result = read_vc_dump(&path);
         let _ = std::fs::remove_file(&path);

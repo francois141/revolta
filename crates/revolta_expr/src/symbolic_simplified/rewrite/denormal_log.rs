@@ -5,8 +5,8 @@
 //! the two pieces cancel; `ln 2` is a float32 constant, which lowering's `log2(v) ln 2` reads as
 //! the exact `log(v)` too.
 
-use rug::Rational;
 use revolta_common::commutative::either;
+use rug::Rational;
 
 use super::patterns::Matcher;
 use crate::{ExprArena, ExprId, ExprNode};

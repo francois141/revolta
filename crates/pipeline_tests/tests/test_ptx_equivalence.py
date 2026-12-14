@@ -21,7 +21,9 @@ from pipeline_test_support import build_config, load_fixture
         ("lean", 0, "NOT_CHECKED"),
     ],
 )
-def test_vector_add_matches_addition_spec(spec_source, backend, sample, verdict, tmp_path, capsys):
+def test_vector_add_matches_addition_spec(
+    spec_source, backend, sample, verdict, tmp_path, capsys
+):
     fixture = load_fixture("vector_add")
 
     spec = fixture.spec

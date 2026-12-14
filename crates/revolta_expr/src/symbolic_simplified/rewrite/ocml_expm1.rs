@@ -3,8 +3,8 @@
 //! `n` clamped to 127 and `z` doubled at 128, and -1 below -17. The rewrite recognizes it by its
 //! float32 coefficients and constants, exactly.
 
-use rug::Rational;
 use revolta_common::commutative::either;
+use rug::Rational;
 
 use super::libdevice_tanh::{float, floats};
 use super::patterns::Matcher;
