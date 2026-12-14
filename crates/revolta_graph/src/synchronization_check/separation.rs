@@ -24,9 +24,9 @@ use std::fmt;
 
 use crate::{ContributionKind, EventGraph, EventId, EventKind, GenerationId, SyncObjectId};
 
-use crate::check::result::{PropertyResult, Unresolved};
-use crate::check::synchronization::counter::{sequences, updates};
-use crate::check::synchronization::order::{HappensBefore, Refused};
+use crate::happens_before::{HappensBefore, Refused};
+use crate::result::{PropertyResult, Unresolved};
+use crate::synchronization_check::counter::{sequences, updates};
 
 /// A generation pair of `object`, `previous` = k and `next` = k + 1, not shown separated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

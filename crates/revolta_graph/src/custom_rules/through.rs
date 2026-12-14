@@ -21,9 +21,9 @@ use std::collections::BTreeMap;
 
 use crate::{CustomCheck, EventGraph, EventId, Placement, Scope, ThreadIx, ThroughKeys};
 
-use crate::check::custom::Outcome;
-use crate::check::custom::scope::{InScope, by_actor, fences};
-use crate::check::synchronization::order::HappensBefore;
+use crate::custom_rules::Outcome;
+use crate::custom_rules::scope::{InScope, by_actor, fences};
+use crate::happens_before::HappensBefore;
 
 /// One via key: where its event must run, and its thread events per thread in program order.
 struct Step {

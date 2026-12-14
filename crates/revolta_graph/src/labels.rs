@@ -2,8 +2,8 @@
 //!
 //! A producer registers a builtin check over a scope with [`crate::GraphBuilder::add_check`],
 //! receives the [`Label`]s bound to the check's roles, and binds the events it records to them
-//! with [`crate::GraphBuilder::label`]. The graph only stores checks and labels; `crate::check`
-//! holds one algorithm per builtin and no knowledge of the ISA that labeled the events.
+//! with [`crate::GraphBuilder::label`]. The graph stores the checks and labels.
+//! `crate::custom_rules` implements each builtin independently of the ISA.
 //!
 //! | Builtin     | Keys                    | Requirement over the labeled events in scope          |
 //! |-------------|-------------------------|-------------------------------------------------------|
