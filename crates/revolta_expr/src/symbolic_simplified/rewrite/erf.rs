@@ -4,8 +4,8 @@
 //! `1 - e^p`) and Abramowitz and Stegun's 7.1.26 (`1 - t P(t) e^{-z^2}`, `t = 1 / (1 + p|z|)`).
 //! `z` scaled by `1/sqrt 2` in float32 is read as scaled by its f64.
 
-use rug::Rational;
 use revolta_common::commutative::either;
+use rug::Rational;
 
 use super::libdevice_tanh::{float, floats};
 use super::patterns::{Assume, Matcher};

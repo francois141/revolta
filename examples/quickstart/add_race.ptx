@@ -1,0 +1,32 @@
+.version 8.6
+.target sm_100a
+.address_size 64
+
+.visible .entry add(.param .u64 a, .param .u64 b, .param .u64 out)
+{
+    .reg .u32 %i;
+    .reg .u64 %a, %b, %out, %offset;
+    .reg .u64 %a_i, %b_i, %out_i;
+    .reg .f32 %x, %y, %sum;
+    .reg .pred %thread_one;
+
+    ld.param.u64 %a, [a];
+    ld.param.u64 %b, [b];
+    ld.param.u64 %out, [out];
+
+    mov.u32 %i, %tid.x;
+    mul.wide.u32 %offset, %i, 4;
+    add.u64 %a_i, %a, %offset;
+    add.u64 %b_i, %b, %offset;
+    add.u64 %out_i, %out, %offset;
+
+    ld.global.f32 %x, [%a_i];
+    ld.global.f32 %y, [%b_i];
+    add.f32 %sum, %x, %y;
+    st.global.f32 [%out_i], %sum;
+
+    // Thread 1 also writes out[0], racing with thread 0's store above.
+    setp.eq.u32 %thread_one, %i, 1;
+    @%thread_one st.global.f32 [%out], %sum;
+    ret;
+}

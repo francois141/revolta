@@ -3,8 +3,8 @@
 //! `f = w 2^-k - 1`, then `(k + adj) ln2 + f + f^2 P(f)`, `-inf` at 0 and `+inf` below it.
 //! The rewrite recognizes it by its float32 coefficients and constants, exactly.
 
-use rug::Rational;
 use revolta_common::commutative::either;
+use rug::Rational;
 
 use super::libdevice_tanh::{float, floats};
 use super::patterns::Matcher;

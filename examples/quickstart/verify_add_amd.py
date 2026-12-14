@@ -11,7 +11,7 @@ config = {
 }
 
 result = revolta.verify_kernel(
-    "crates/revolta_pipeline/tests/amd/success/add.s",
+    "examples/quickstart/add.s",
     spec="examples/quickstart/add.spec",
     config=config,
     dims={"N": 64},

@@ -84,8 +84,8 @@ fn same_parsed_spec_reinstantiates_at_a_different_size() {
 #[test]
 fn missing_dim_value_is_a_clean_error() {
     let parsed = revolta_spec::parse_spec(MATMUL_SPEC).expect("spec should parse");
-    let err =
-        revolta_spec::instantiate(&parsed, &dims(2, 2, 3).into_iter().take(0).collect()).unwrap_err();
+    let err = revolta_spec::instantiate(&parsed, &dims(2, 2, 3).into_iter().take(0).collect())
+        .unwrap_err();
     assert!(matches!(
         err,
         revolta_spec::InstantiateErrorKind::MissingDimValue(_)
