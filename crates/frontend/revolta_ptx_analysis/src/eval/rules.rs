@@ -21,11 +21,15 @@
 use std::collections::HashMap;
 
 use revolta_graph::{
-    AccessMode, AsyncOpKind, Before, BeforeKeys, Between, BetweenKeys, Delta, End, EventId,
-    FenceKind, GenerationId, GraphBuilder, Ordered, OrderedKeys, Placement, Prefix, PrefixKeys,
-    Proxy, Scope, Space, SyncObjectId, Through, ThroughKeys,
+    AccessMode, Before, BeforeKeys, Between, BetweenKeys, CommutingGroupId, Delta, End, EventId,
+    GenerationId, GraphBuilder, Ordered, OrderedKeys, Placement, Prefix, PrefixKeys, Region, Scope,
+    Space, SyncObjectId, Through, ThroughKeys,
 };
 
+use crate::eval::async_op::AsyncOpKind;
+use crate::eval::fence::FenceKind;
+use crate::eval::record::Proxy;
+use crate::eval::tensor_map_table::TENSOR_MAP_BYTES;
 use crate::eval::value::MbarrierId;
 
 const PROXY_FENCE: &str = "proxy fence";
@@ -40,10 +44,16 @@ const BARRIER_PREFIX: &str = "barrier prefix";
 /// Whether the observed completion of an async op is a proxy fence for its effects (the bulk
 /// copies, TMA loads and CLC responses of PTX ISA 9.7.9.25.2): its writes need no other.
 pub(in crate::eval) fn implies_proxy_fence(kind: AsyncOpKind) -> bool {
-    matches!(
-        kind,
-        AsyncOpKind::BulkCopy | AsyncOpKind::TensorCopy | AsyncOpKind::ClcResponse
-    )
+    match kind {
+        AsyncOpKind::BulkCopy | AsyncOpKind::TensorCopy | AsyncOpKind::ClcResponse => true,
+        AsyncOpKind::CpAsync
+        | AsyncOpKind::TensorStoreRead
+        | AsyncOpKind::TensorStoreWrite
+        | AsyncOpKind::Tcgen05Mma
+        | AsyncOpKind::Tcgen05Cp
+        | AsyncOpKind::Tcgen05Ld
+        | AsyncOpKind::Tcgen05St => false,
+    }
 }
 
 /// One byte space's proxy-fence checks (PTX ISA 9.7.14.4): a write read through the other
@@ -97,6 +107,7 @@ struct Barrier {
 /// The checks of one PTX run and the keys the recorder's events are labeled with.
 #[derive(Debug)]
 pub(in crate::eval) struct Rules {
+    pub(in crate::eval) mbarrier_writes: CommutingGroupId,
     global: ProxyFences,
     shared: ProxyFences,
     tensor_map: ThroughKeys,
@@ -114,11 +125,12 @@ impl Rules {
             via: vec![Placement::OnFirst, Placement::OnSecond],
         };
         Rules {
+            mbarrier_writes: graph.commuting_group("mbarrier", "mbarrier"),
             global: ProxyFences::declare(graph),
             shared: ProxyFences::declare(graph),
             tensor_map: graph.add_check(TENSOR_MAP_FENCE, release_then_acquire, Scope::Address),
-            allocation_order: graph.add_check(TMEM_ALLOCATION_ORDER, Ordered, Scope::Cta),
-            allocation_permit: graph.add_check(TMEM_ALLOCATION_PERMIT, Before, Scope::Cta),
+            allocation_order: graph.add_check(TMEM_ALLOCATION_ORDER, Ordered, Scope::Block),
+            allocation_permit: graph.add_check(TMEM_ALLOCATION_PERMIT, Before, Scope::Block),
             allocations: Vec::new(),
             barriers: HashMap::new(),
         }
@@ -128,7 +140,7 @@ impl Rules {
         match space {
             Space::Global => Some(&self.global),
             Space::Shared => Some(&self.shared),
-            Space::Tensor => None,
+            Space::Grid(_) => None,
         }
     }
 
@@ -179,8 +191,11 @@ impl Rules {
                 }
             }
             FenceKind::TensormapRelease => graph.label(event, self.tensor_map.via[0]),
-            FenceKind::TensormapAcquire { .. } => graph.label(event, self.tensor_map.via[1]),
-            FenceKind::Tcgen05BeforeThreadSync | FenceKind::Tcgen05AfterThreadSync => {}
+            FenceKind::TensormapAcquire { addr } => {
+                let region = Region::bytes(Space::Global, addr, TENSOR_MAP_BYTES as u32);
+                graph.label_region(event, self.tensor_map.via[1], region);
+            }
+            FenceKind::Tcgen05(_) => {}
         }
     }
 
@@ -216,7 +231,7 @@ impl Rules {
         graph.label(event, self.allocation_order.member);
         graph.label(event, self.allocation_permit.first);
         let (col, cols) = columns;
-        let scope = Scope::Allocation { col, cols };
+        let scope = Scope::Resource(event);
         let reused = self.latest_allocations(columns).into_iter();
         for freed in reused.filter_map(|index| self.allocations[index].freed) {
             let reallocation = graph.add_check(TMEM_REALLOCATION, Before, scope);
@@ -319,7 +334,7 @@ impl Rules {
         phase: GenerationId,
         delta: Delta,
     ) {
-        if delta.arrivals != 0 || delta.bytes != 0 {
+        if !delta.is_zero() {
             graph.label_update(event, self.barriers[&id].prefix.update, phase, delta);
         }
     }

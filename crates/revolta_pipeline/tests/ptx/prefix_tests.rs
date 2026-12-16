@@ -6,7 +6,7 @@ use crate::common;
 
 use revolta_graph::PrefixViolation;
 use revolta_graph::{
-    ArrivalOrdering, AsyncOpKind, ContributionKind, EventGraph, EventId, EventKind, ThreadIx,
+    ArrivalOrdering, ContributionKind, Delta, EventGraph, EventId, EventKind, ThreadIdx,
 };
 use revolta_graph::{GraphConclusion, Property};
 use revolta_ptx_analysis::{ArrayDef, ArrayKind, ParamValue, PtxAnalysisConfig};
@@ -84,16 +84,25 @@ fn test_announcements_unordered_before_another_threads_arrival_are_rejected() {
             g.event(*pending)
         );
     };
-    assert_eq!(g.async_op(copy).kind, AsyncOpKind::BulkCopy);
+    assert_eq!(g.async_op(copy).kind, "cp.async.bulk");
+    let announcements: Vec<_> = g.counter_updates().filter(|u| u.delta.bytes > 0).collect();
+    assert_eq!(announcements.len(), 2);
+    for update in announcements {
+        assert_eq!(update.delta, Delta::bytes(16));
+        assert_eq!(
+            contribution(g, update.event),
+            ContributionKind::CounterUpdate
+        );
+    }
+
     let [arrival] = applied[..] else {
         panic!("expected the arrival alone, got {applied:?}");
     };
-    assert_eq!(g.thread_of(arrival), Some(ThreadIx(1)));
+    assert_eq!(g.thread_of(arrival), Some(ThreadIdx(1)));
     assert_eq!(
         contribution(g, arrival),
         ContributionKind::Arrival {
             count: 1,
-            expect_tx: 0,
             ordering: ArrivalOrdering::Release,
         }
     );

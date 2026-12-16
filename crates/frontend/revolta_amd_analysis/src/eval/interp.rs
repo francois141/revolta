@@ -8,7 +8,7 @@ use revolta_expr::FullOutputs;
 use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 use revolta_graph::{EventGraph, GraphBuilder, Provenance};
 
-use super::declarations::graph_builder;
+use super::declarations::declare_orders;
 
 use crate::ir::{
     Addend64, BranchCondition, BufferLoadDst, CarryOp, DppBound, DppControl, DppOp, DsReadDst,
@@ -113,13 +113,17 @@ impl<'a> Interpreter<'a> {
                           total at most 160 KiB"
                     .into(),
             })?;
+
+        let mut graph = GraphBuilder::new(provenance, waves.len() as u32);
+        declare_orders(&mut graph);
+
         Ok(Self {
             arena,
             kernarg,
             global,
             lds: Lds::new(lds_size, workgroups),
             waves,
-            graph: graph_builder(provenance),
+            graph,
             workgroups,
         })
     }

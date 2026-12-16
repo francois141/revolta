@@ -1,31 +1,35 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use id_collections::IdVec;
 
 use crate::ids::{
-    AccessId, AsyncOpId, CheckId, EventId, GenerationId, SyncObjectId, ThreadIx, ValueId,
+    AccessId, AsyncOpId, CheckId, CommutingGroupId, EventId, GenerationId, SyncObjectId, ThreadIdx,
+    ValueId,
 };
-use crate::labels::CustomCheck;
+use crate::labels::{CustomCheck, Update};
 use crate::model::{
-    AsyncOp, Event, ExecContext, Generation, MemAccess, Provenance, StoredValue, SyncObject,
-    Terminal,
+    AsyncOp, CommutingGroup, Event, ExecContext, Generation, MemAccess, Provenance, StoredValue,
+    SyncObject, Terminal,
 };
-use crate::properties::{InOrder, Key, Value};
+use crate::properties::{Annotations, InOrder};
 
 /// A finished candidate-execution graph. Immutable: built only by [`crate::GraphBuilder`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventGraph {
     pub(crate) provenance: Provenance,
     pub(crate) events: IdVec<EventId, Event>,
+    pub(crate) custom_descriptions: BTreeMap<EventId, Cow<'static, str>>,
     pub(crate) accesses: IdVec<AccessId, MemAccess>,
+    pub(crate) commuting_groups: IdVec<CommutingGroupId, CommutingGroup>,
     pub(crate) values: IdVec<ValueId, StoredValue>,
     pub(crate) objects: IdVec<SyncObjectId, SyncObject>,
     pub(crate) generations: IdVec<GenerationId, Generation>,
     pub(crate) async_ops: IdVec<AsyncOpId, AsyncOp>,
     /// Each thread's events in program order (an index over `events`).
-    pub(crate) program_order: IdVec<ThreadIx, Vec<EventId>>,
+    pub(crate) program_order: IdVec<ThreadIdx, Vec<EventId>>,
     pub(crate) terminal: Terminal,
-    pub(crate) annotations: BTreeMap<EventId, Vec<(Key, Value)>>,
+    pub(crate) annotations: BTreeMap<EventId, Annotations>,
     pub(crate) in_order: Vec<InOrder>,
     pub(crate) checks: IdVec<CheckId, CustomCheck>,
 }
@@ -100,13 +104,17 @@ impl EventGraph {
         &self.checks[id]
     }
 
+    pub fn counter_updates(&self) -> impl Iterator<Item = &Update> {
+        self.checks.values().flat_map(CustomCheck::updates)
+    }
+
     /// `thread`'s events in program order.
-    pub fn program_order(&self, thread: ThreadIx) -> &[EventId] {
+    pub fn program_order(&self, thread: ThreadIdx) -> &[EventId] {
         &self.program_order[thread]
     }
 
     /// The thread whose program order `event` belongs to, if any.
-    pub fn thread_of(&self, event: EventId) -> Option<ThreadIx> {
+    pub fn thread_of(&self, event: EventId) -> Option<ThreadIdx> {
         match self.events[event].ctx {
             ExecContext::Thread(t) => Some(t),
             ExecContext::Async(_) | ExecContext::Generation(_) => None,
@@ -115,7 +123,7 @@ impl EventGraph {
 
     /// The thread an event acts for: its own thread, an async effect's attributed lane, or
     /// an async completion's issuer. `None` for generation completions.
-    pub fn acting_thread(&self, event: EventId) -> Option<ThreadIx> {
+    pub fn acting_thread(&self, event: EventId) -> Option<ThreadIdx> {
         let ev = &self.events[event];
         match ev.ctx {
             ExecContext::Thread(t) => Some(t),

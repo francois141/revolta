@@ -6,28 +6,27 @@ mod validate;
 
 use revolta_expr::symbolic_full::{ExprArena, ExprId};
 use revolta_graph::{
-    AbortCause, AccessMode, ArrivalOrdering, AsyncOpKind, BarrierArrivals, ContributionKind,
-    EventKind, ExecContext, Footprint, GenerationEvidence, GenerationKind, GraphBuilder,
-    InstructionInfo, MemAccess, OperandRole, OrderingKind, ProgramPoint, Provenance, Proxy, Space,
-    StoredValue, SyncObjectKind, Terminal, ThreadIx, ThreadUnit, ValueId,
+    AbortCause, AccessMode, ArrivalOrdering, BarrierArrivals, BarrierWait, Column,
+    ContributionKind, EventKind, ExecContext, Footprint, GenerationCounter, GenerationEvidence,
+    GenerationKind, GraphBuilder, Grid, GroupWait, InstructionInfo, Key, MemAccess, OrderingKind,
+    ProgramPoint, Provenance, Rectangle, Row, Space, StoredValue, SyncObjectKind, Terminal,
+    ThreadIdx, Value, ValueId,
 };
 use validate::{GraphDefect, validate_graph};
 
-fn provenance(threads: u32, instructions: usize) -> Provenance {
-    Provenance {
+fn builder(threads: u32) -> GraphBuilder {
+    let provenance = Provenance {
         kernel: "k".to_string(),
         block_dim: (threads, 1, 1),
-        unit: ThreadUnit::CtaThread,
         grid_dim: (1, 1, 1),
+        thread_description: None,
         targets: vec!["Sm100a".to_string()],
-        instructions: vec![
-            InstructionInfo {
-                kind: "test",
-                span: None,
-            };
-            instructions
-        ],
-    }
+        instructions: vec![InstructionInfo {
+            kind: "test",
+            span: None,
+        }],
+    };
+    GraphBuilder::new(provenance, threads)
 }
 
 fn expr() -> ExprId {
@@ -40,42 +39,57 @@ fn shared(thread: u32, mode: AccessMode, addr: u64, b: &mut GraphBuilder) -> Mem
         space: Space::Shared,
         mode,
         ordering: OrderingKind::Ordinary,
-        proxy: Proxy::Generic,
         footprint: Footprint::Bytes { addr, width: 4 },
-        role: OperandRole::Plain,
-        attributed: ThreadIx(thread),
+        attributed: ThreadIdx(thread),
         value,
     }
 }
 
 const PC: ProgramPoint = ProgramPoint(0);
+const PHASED_BARRIER: SyncObjectKind = SyncObjectKind::PhasedBarrier {
+    name: "gate",
+    phase_name: "round",
+};
 
-/// Two threads exchange through shared memory around one full-CTA barrier.
+/// Two threads exchange through shared memory around a barrier for all threads.
 fn barrier_exchange() -> revolta_graph::EventGraph {
-    let mut b = GraphBuilder::new(provenance(2, 1));
-    let bar = b.sync_object(SyncObjectKind::NamedBarrier { id: 0 });
+    let mut b = builder(2);
+    let bar = b.sync_object(
+        SyncObjectKind::NamedBarrier { id: 0 },
+        GenerationCounter::Reusable,
+    );
     let g = b.open_generation(
         bar,
         0,
         GenerationKind::Barrier {
-            arrivals: BarrierArrivals::FullCta,
+            arrivals: BarrierArrivals::AllThreads,
         },
     );
     for t in 0..2 {
         let w = shared(t, AccessMode::Write, 4 * u64::from(t), &mut b);
-        b.thread_access(ThreadIx(t), PC, w);
-        b.contribute(ThreadIx(t), PC, g, ContributionKind::Blocking);
+        b.thread_access(ThreadIdx(t), PC, w);
+        b.contribute(ThreadIdx(t), PC, g, ContributionKind::Blocking);
     }
     b.complete_generation(g, GenerationEvidence::default());
     for t in 0..2 {
-        b.resume(ThreadIx(t), PC, g);
+        b.resume(ThreadIdx(t), PC, g);
     }
     for t in 0..2 {
         let r = shared(t, AccessMode::Read, 4 * u64::from(1 - t), &mut b);
-        b.thread_access(ThreadIx(t), PC, r);
-        b.exit(ThreadIx(t), PC);
+        b.thread_access(ThreadIdx(t), PC, r);
+        b.exit(ThreadIdx(t), PC);
     }
     b.finish(Terminal::Completed)
+}
+
+#[test]
+#[should_panic(expected = "only writes can commute")]
+fn a_read_cannot_join_a_commuting_group() {
+    let mut b = builder(1);
+    let group = b.commuting_group("merge", "merge");
+    let mut read = shared(0, AccessMode::Read, 0, &mut b);
+    read.ordering = OrderingKind::Commuting(group);
+    b.thread_access(ThreadIdx(0), PC, read);
 }
 
 #[test]
@@ -83,7 +97,7 @@ fn a_well_formed_graph_validates_and_indexes_program_order() {
     let graph = barrier_exchange();
     assert_eq!(validate_graph(&graph), Ok(()));
     let order: Vec<EventKind> = graph
-        .program_order(ThreadIx(0))
+        .program_order(ThreadIdx(0))
         .iter()
         .map(|&e| graph.event(e).kind)
         .collect();
@@ -107,45 +121,164 @@ fn the_dump_is_deterministic_and_names_every_edge() {
     let a = barrier_exchange().dump();
     let b = barrier_exchange().dump();
     assert_eq!(a, b);
-    assert!(a.starts_with("revolta-graph 1\n"));
+    assert!(a.starts_with("revolta-graph 5\n"));
     assert!(a.contains("generation g0 o0#0 barrier full-cta complete=e4"));
     assert!(a.contains("  contrib e1 blocking"));
     assert!(a.contains("  release e5 e6"));
-    assert!(a.contains("e0 t0 pc0 write ordinary generic shared Plain by t0 [0x0,+4) = n0"));
+    assert!(a.contains("e0 t0 pc0 write ordinary shared by t0 [0x0,+4) = n0\n"));
     assert!(a.ends_with("terminal completed\n"));
 }
 
 #[test]
-fn async_effects_stay_out_of_program_order() {
-    let mut b = GraphBuilder::new(provenance(1, 1));
-    let waits = b.sync_object(SyncObjectKind::AsyncGroupWait {
-        thread: ThreadIx(0),
+fn the_dump_lists_only_each_events_annotations_in_insertion_order() {
+    let mut b = builder(1);
+    let access = shared(0, AccessMode::Read, 0, &mut b);
+    let first = b.thread_access(ThreadIdx(0), PC, access);
+    b.annotate(first, Key::of("port"), Value::Int(2));
+    b.annotate(first, Key::of("label"), Value::text("a \"word\"\nb"));
+
+    b.thread_access(ThreadIdx(0), PC, access);
+    let marker = b.custom_event(ThreadIdx(0), PC, "marker", "begin");
+    b.annotate(marker, Key::of("phase"), Value::text("2"));
+    b.exit(ThreadIdx(0), PC);
+
+    let graph = b.finish(Terminal::Completed);
+    let dump = graph.dump();
+    let events: Vec<_> = dump.lines().filter(|line| line.starts_with('e')).collect();
+    assert_eq!(
+        events,
+        [
+            r#"e0 t0 pc0 read ordinary shared by t0 [0x0,+4) port=2 label="a \"word\"\nb""#,
+            "e1 t0 pc0 read ordinary shared by t0 [0x0,+4)",
+            r#"e2 t0 pc0 begin phase="2""#,
+            "e3 t0 pc0 exit",
+        ]
+    );
+}
+
+#[test]
+#[should_panic(expected = "invalid custom event kind")]
+fn custom_kinds_cannot_shadow_memory_accesses() {
+    builder(1).custom_event(ThreadIdx(0), PC, "access", "marker");
+}
+
+#[test]
+#[should_panic(expected = "invalid custom event kind")]
+fn custom_kinds_cannot_be_empty() {
+    builder(1).custom_event(ThreadIdx(0), PC, "", "marker");
+}
+
+#[test]
+#[should_panic(expected = "empty async operation kind")]
+fn async_kinds_cannot_be_empty() {
+    builder(1).async_issue(ThreadIdx(0), PC, "", "dma-copy");
+}
+
+#[test]
+#[should_panic(expected = "inconsistent counter declaration")]
+fn arrivals_at_one_barrier_must_agree_on_counter_reuse() {
+    let mut b = builder(2);
+    let arrivals = BarrierArrivals::AllThreads;
+    let wait = BarrierWait::Blocking;
+    b.barrier_arrive(
+        ThreadIdx(0),
+        PC,
+        0,
+        GenerationCounter::Reusable,
+        arrivals,
+        wait,
+    );
+    b.barrier_arrive(ThreadIdx(1), PC, 0, GenerationCounter::None, arrivals, wait);
+}
+
+#[test]
+#[should_panic(expected = "inconsistent counter declaration")]
+fn counter_reuse_cannot_change_between_wait_generations() {
+    let mut b = builder(1);
+    let thread = ThreadIdx(0);
+    for counter in [GenerationCounter::None, GenerationCounter::Reusable] {
+        let op = b.async_issue(thread, PC, "dma", "dma");
+        let wait = GroupWait {
+            family: "dma",
+            counter,
+            keep_pending: 0,
+        };
+        b.group_wait(thread, PC, wait, &[op]);
+    }
+}
+
+#[test]
+fn wait_families_number_their_generations_independently() {
+    let mut b = builder(1);
+    let thread = ThreadIdx(0);
+    let queue = Key::of("queue");
+    let waits = ["input", "output", "input"].map(|family| {
+        let op = b.async_issue(thread, PC, "dma", "dma");
+        let wait = GroupWait {
+            family,
+            counter: GenerationCounter::None,
+            keep_pending: 0,
+        };
+        b.group_wait(thread, PC, wait, &[op]).unwrap()
     });
-    let op = b.async_issue(ThreadIx(0), PC, AsyncOpKind::CpAsync);
+    b.annotate_generation(waits[1], queue, Value::text("a \"word\""));
+    b.exit(thread, PC);
+    let graph = b.finish(Terminal::Completed);
+    assert_eq!(validate_graph(&graph), Ok(()));
+
+    let [first, other, next] = waits.map(|id| graph.generation(id));
+    assert_eq!(first.object, next.object);
+    assert_ne!(first.object, other.object);
+    assert_eq!([first.index, other.index, next.index], [0, 0, 1]);
+
+    assert_eq!(
+        other.annotations.get(queue),
+        Some(Value::text("a \"word\""))
+    );
+    assert_eq!(first.annotations.get(queue), None);
+    assert_eq!(graph.property(other.releases[0], &queue), None);
+    assert!(graph.dump().contains(r#" queue="a \"word\"""#));
+}
+
+#[test]
+fn async_effects_stay_out_of_program_order() {
+    let mut b = builder(1);
+    let waits = b.sync_object(
+        SyncObjectKind::AsyncGroupWait {
+            thread: ThreadIdx(0),
+            family: "dma",
+        },
+        GenerationCounter::None,
+    );
+    let op = b.async_issue(ThreadIdx(0), PC, "dma.copy", "dma-copy");
     let w = shared(0, AccessMode::Write, 0, &mut b);
-    b.async_effect(op, w);
+    let effect = b.async_effect(op, w);
     let g = b.open_generation(waits, 0, GenerationKind::AsyncGroupWait { keep_pending: 0 });
-    b.track(op, g, 0);
+    b.track(op, g);
     b.complete_generation(g, GenerationEvidence::default());
-    b.resume(ThreadIx(0), PC, g);
-    b.exit(ThreadIx(0), PC);
+    let resume = b.resume(ThreadIdx(0), PC, g);
+    b.exit(ThreadIdx(0), PC);
     let graph = b.finish(Terminal::Completed);
     assert_eq!(validate_graph(&graph), Ok(()));
     let a = graph.async_op(op);
     assert_eq!(a.tracking, vec![g]);
-    assert!(graph.program_order(ThreadIx(0)).iter().all(|&e| {
+    assert!(graph.program_order(ThreadIdx(0)).iter().all(|&e| {
         !matches!(
             graph.event(e).kind,
             EventKind::Access(_) | EventKind::AsyncComplete(_)
         )
     }));
-    let effect = graph
-        .events()
-        .iter()
-        .find(|(_, e)| matches!(e.kind, EventKind::Access(_)))
-        .unwrap();
-    assert_eq!(effect.1.ctx, ExecContext::Async(op));
-    assert_eq!(graph.acting_thread(effect.0), Some(ThreadIx(0)));
+    assert_eq!(graph.event(effect).ctx, ExecContext::Async(op));
+    assert_eq!(graph.acting_thread(effect), Some(ThreadIdx(0)));
+
+    for event in [a.issue, effect, a.completion.unwrap()] {
+        assert_eq!(
+            graph.property(event, &Key::ASYNC),
+            Some(Value::text("dma.copy"))
+        );
+    }
+    assert_eq!(graph.property(resume, &Key::ASYNC), None);
+    assert!(graph.dump().contains("op a0 dma-copy issuer=t0"));
 }
 
 fn defects(graph: &revolta_graph::EventGraph) -> Vec<String> {
@@ -159,8 +292,11 @@ fn defects(graph: &revolta_graph::EventGraph) -> Vec<String> {
 
 #[test]
 fn a_release_without_completion_is_a_defect() {
-    let mut b = GraphBuilder::new(provenance(1, 1));
-    let bar = b.sync_object(SyncObjectKind::NamedBarrier { id: 0 });
+    let mut b = builder(1);
+    let bar = b.sync_object(
+        SyncObjectKind::NamedBarrier { id: 0 },
+        GenerationCounter::Reusable,
+    );
     let g = b.open_generation(
         bar,
         0,
@@ -168,7 +304,7 @@ fn a_release_without_completion_is_a_defect() {
             arrivals: BarrierArrivals::Count(32),
         },
     );
-    b.resume(ThreadIx(0), PC, g);
+    b.resume(ThreadIdx(0), PC, g);
     let found = defects(&b.finish(Terminal::Aborted {
         thread: None,
         pc: None,
@@ -182,26 +318,40 @@ fn a_release_without_completion_is_a_defect() {
 }
 
 #[test]
+fn pre_init_requires_an_object_init() {
+    let mut b = builder(1);
+    let barrier = b.sync_object(PHASED_BARRIER, GenerationCounter::Reusable);
+    let pre_init = b.open_generation(barrier, 0, GenerationKind::PreInit);
+    b.complete_generation(pre_init, GenerationEvidence::default());
+    b.exit(ThreadIdx(0), PC);
+
+    let graph = b.finish(Terminal::Completed);
+    assert_eq!(
+        defects(&graph),
+        [format!(
+            "pre-init generation {} has no object init",
+            pre_init.0
+        )]
+    );
+}
+
+#[test]
 fn a_contributed_pre_init_phase_is_a_defect() {
-    let mut b = GraphBuilder::new(provenance(1, 1));
-    let m = b.sync_object(SyncObjectKind::Mbarrier {
-        addr: 0,
-        expected_arrivals: 1,
-    });
-    b.object_init(ThreadIx(0), PC, m);
-    let pre_init = b.open_generation(m, 0, GenerationKind::MbarrierPreInit);
+    let mut b = builder(1);
+    let barrier = b.sync_object(PHASED_BARRIER, GenerationCounter::Reusable);
+    b.object_init(ThreadIdx(0), PC, barrier);
+    let pre_init = b.open_generation(barrier, 0, GenerationKind::PreInit);
     b.contribute(
-        ThreadIx(0),
+        ThreadIdx(0),
         PC,
         pre_init,
         ContributionKind::Arrival {
             count: 1,
-            expect_tx: 0,
             ordering: ArrivalOrdering::Release,
         },
     );
     b.complete_generation(pre_init, GenerationEvidence::default());
-    b.open_generation(m, 0, GenerationKind::MbarrierPhase);
+    b.open_generation(barrier, 0, GenerationKind::Phase);
     let found = defects(&b.finish(Terminal::Aborted {
         thread: None,
         pc: None,
@@ -219,17 +369,20 @@ fn a_contributed_pre_init_phase_is_a_defect() {
 
 #[test]
 fn a_contribution_after_completion_is_a_defect() {
-    let mut b = GraphBuilder::new(provenance(1, 1));
-    let bar = b.sync_object(SyncObjectKind::NamedBarrier { id: 0 });
+    let mut b = builder(1);
+    let bar = b.sync_object(
+        SyncObjectKind::NamedBarrier { id: 0 },
+        GenerationCounter::Reusable,
+    );
     let g = b.open_generation(
         bar,
         0,
         GenerationKind::Barrier {
-            arrivals: BarrierArrivals::FullCta,
+            arrivals: BarrierArrivals::AllThreads,
         },
     );
     b.complete_generation(g, GenerationEvidence::default());
-    b.contribute(ThreadIx(0), PC, g, ContributionKind::Blocking);
+    b.contribute(ThreadIdx(0), PC, g, ContributionKind::Blocking);
     let found = defects(&b.finish(Terminal::Aborted {
         thread: None,
         pc: None,
@@ -244,10 +397,10 @@ fn a_contribution_after_completion_is_a_defect() {
 
 #[test]
 fn an_event_after_exit_is_a_defect() {
-    let mut b = GraphBuilder::new(provenance(1, 1));
-    b.exit(ThreadIx(0), PC);
+    let mut b = builder(1);
+    b.exit(ThreadIdx(0), PC);
     let r = shared(0, AccessMode::Read, 0, &mut b);
-    b.thread_access(ThreadIx(0), PC, r);
+    b.thread_access(ThreadIdx(0), PC, r);
     let found = defects(&b.finish(Terminal::Completed));
     assert!(
         found.iter().any(|m| m.contains("after its exit")),
@@ -257,19 +410,19 @@ fn an_event_after_exit_is_a_defect() {
 
 #[test]
 fn terminal_states_must_agree_with_the_threads() {
-    let mut b = GraphBuilder::new(provenance(2, 1));
-    b.exit(ThreadIx(0), PC);
+    let mut b = builder(2);
+    b.exit(ThreadIdx(0), PC);
     let found = defects(&b.finish(Terminal::Completed));
     assert!(
         found.iter().any(|m| m.contains("never exited")),
         "{found:?}"
     );
 
-    let mut b = GraphBuilder::new(provenance(1, 1));
-    b.exit(ThreadIx(0), PC);
+    let mut b = builder(1);
+    b.exit(ThreadIdx(0), PC);
     let found = defects(&b.finish(Terminal::Stuck {
         blocked: vec![revolta_graph::BlockedThread {
-            thread: ThreadIx(0),
+            thread: ThreadIdx(0),
             pc: PC,
             on: revolta_graph::BlockedOn::Barrier {
                 generation: revolta_graph::GenerationId(0),
@@ -284,11 +437,11 @@ fn terminal_states_must_agree_with_the_threads() {
 
 #[test]
 fn a_write_must_reference_an_existing_value() {
-    let mut b = GraphBuilder::new(provenance(1, 1));
+    let mut b = builder(1);
     let mut write = shared(0, AccessMode::Write, 0, &mut b);
     write.value = Some(ValueId(u32::MAX));
-    let event = b.thread_access(ThreadIx(0), PC, write);
-    b.exit(ThreadIx(0), PC);
+    let event = b.thread_access(ThreadIdx(0), PC, write);
+    b.exit(ThreadIdx(0), PC);
 
     assert_eq!(
         validate_graph(&b.finish(Terminal::Completed)),
@@ -301,17 +454,17 @@ fn a_write_must_reference_an_existing_value() {
 
 #[test]
 fn malformed_effects_are_defects() {
-    let mut b = GraphBuilder::new(provenance(1, 1));
+    let mut b = builder(1);
     let mut w = shared(0, AccessMode::Write, 0, &mut b);
     w.value = None;
-    b.thread_access(ThreadIx(0), PC, w);
+    b.thread_access(ThreadIdx(0), PC, w);
     let mut r = shared(0, AccessMode::Read, 0, &mut b);
     r.footprint = Footprint::Bytes { addr: 0, width: 0 };
-    b.thread_access(ThreadIx(0), PC, r);
+    b.thread_access(ThreadIdx(0), PC, r);
     let mut other = shared(0, AccessMode::Read, 0, &mut b);
-    other.attributed = ThreadIx(1);
-    b.thread_access(ThreadIx(0), PC, other);
-    b.exit(ThreadIx(0), PC);
+    other.attributed = ThreadIdx(1);
+    b.thread_access(ThreadIdx(0), PC, other);
+    b.exit(ThreadIdx(0), PC);
     let found = defects(&b.finish(Terminal::Completed));
     assert!(
         found.iter().any(|m| m.contains("without a stored value")),
@@ -335,14 +488,72 @@ fn footprints_overlap_only_on_shared_locations() {
     assert!(bytes(0x10, 4).overlaps(&bytes(0x12, 4)));
     assert!(!bytes(0x10, 4).overlaps(&bytes(0x14, 4)));
     assert!(bytes(u64::MAX - 3, 4).overlaps(&bytes(u64::MAX, 1)));
-    let tmem = |lane, lanes, col, cols| Footprint::Tensor {
-        lane,
-        lanes,
-        col,
-        cols,
+
+    let rect = |row, rows, col, cols| {
+        Footprint::Rectangle(Rectangle {
+            row: Row(row),
+            rows,
+            col: Column(col),
+            cols,
+        })
     };
-    assert!(tmem(0, 128, 0, 8).overlaps(&tmem(32, 1, 7, 1)));
-    assert!(!tmem(0, 32, 0, 8).overlaps(&tmem(32, 32, 0, 8)));
-    assert!(!tmem(0, 128, 0, 8).overlaps(&tmem(0, 128, 8, 8)));
-    assert!(!bytes(0, 4).overlaps(&tmem(0, 1, 0, 1)));
+    assert!(rect(0, 500, 0, 8).overlaps(&rect(499, 1, 7, 1)));
+    assert!(!rect(0, 500, 0, 8).overlaps(&rect(500, 1, 0, 8)));
+    assert!(!rect(0, 500, 0, 8).overlaps(&rect(0, 500, 8, 8)));
+    assert!(!bytes(0, 4).overlaps(&rect(0, 1, 0, 1)));
+}
+
+static TILE: Grid = Grid {
+    name: "tile",
+    row_name: "row",
+    rows: 300,
+    cols: 700,
+};
+
+#[test]
+fn rectangles_must_fit_both_grid_dimensions_without_wrapping() {
+    let edge = Rectangle {
+        row: Row(298),
+        rows: 2,
+        col: Column(697),
+        cols: 3,
+    };
+    assert!(edge.fits(&TILE));
+    assert!(!Rectangle { rows: 0, ..edge }.fits(&TILE));
+    assert!(!Rectangle { cols: 0, ..edge }.fits(&TILE));
+    assert!(!Rectangle { rows: 3, ..edge }.fits(&TILE));
+    assert!(!Rectangle { cols: 4, ..edge }.fits(&TILE));
+    assert!(
+        !Rectangle {
+            rows: u32::MAX,
+            ..edge
+        }
+        .fits(&TILE)
+    );
+    assert!(
+        !Rectangle {
+            cols: u32::MAX,
+            ..edge
+        }
+        .fits(&TILE)
+    );
+}
+
+#[test]
+#[should_panic(expected = "conflicting grid definitions")]
+fn one_space_name_cannot_denote_two_grids() {
+    static OTHER: Grid = Grid { cols: 701, ..TILE };
+    let mut b = builder(1);
+    let mut read = shared(0, AccessMode::Read, 0, &mut b);
+    read.footprint = Footprint::Rectangle(Rectangle {
+        row: Row(0),
+        rows: 1,
+        col: Column(0),
+        cols: 1,
+    });
+
+    for grid in [&TILE, &OTHER] {
+        read.space = Space::Grid(grid);
+        b.thread_access(ThreadIdx(0), PC, read);
+    }
 }

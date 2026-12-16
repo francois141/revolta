@@ -1,21 +1,24 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use id_collections::IdVec;
 
 use crate::graph::EventGraph;
 use crate::ids::{
-    AccessId, AsyncOpId, CheckId, EventId, GenerationId, ProgramPoint, SyncObjectId, ThreadIx,
-    ValueId,
+    AccessId, AsyncOpId, CheckId, CommutingGroupId, EventId, GenerationId, ProgramPoint,
+    SyncObjectId, ThreadIdx, ValueId,
 };
-use crate::labels::{Check, CustomCheck, Delta, Label, Scope, Update, UpdateLabel};
+use crate::labels::{
+    Check, CustomCheck, Delta, Label, Region, Scope, Update, UpdateLabel, ViaLabel,
+};
 use crate::model::{
-    AbortCause, AccessMode, ArrivalOrdering, AsyncOp, AsyncOpKind, BarrierArrivals, BulkWaitScope,
-    Contribution, ContributionKind, Event, EventKind, ExecContext, FenceKind, Footprint,
-    Generation, GenerationEvidence, GenerationKind, GroupFamily, MemAccess, OperandRole,
-    OrderingKind, Parity, Provenance, Proxy, ReductionOp, Space, StoredValue, SyncObject,
-    SyncObjectKind, Terminal,
+    AbortCause, AccessMode, ArrivalOrdering, AsyncOp, BarrierArrivals, CommutingGroup,
+    Contribution, ContributionKind, Event, EventKind, ExecContext, Footprint, Generation,
+    GenerationCounter, GenerationEvidence, GenerationKind, MemAccess, OrderingKind, Provenance,
+    Space, StoredValue, SyncObject, SyncObjectKind, Terminal,
 };
-use crate::properties::{InOrder, Key, Value};
+use crate::properties::{InOrder, Key, Value, is_builtin_kind};
+use crate::rectangle::Grid;
 
 /// Append-only construction of an [`EventGraph`] in trace order. It records what the producer
 /// reports and keeps the graph's indexes consistent, including the generations of named
@@ -23,6 +26,7 @@ use crate::properties::{InOrder, Key, Value};
 #[derive(Debug)]
 pub struct GraphBuilder {
     graph: EventGraph,
+    grids: HashMap<&'static str, &'static Grid>,
     /// The objects whose generations the builder numbers, with the index the next one takes.
     numbered: HashMap<SyncObjectKind, (SyncObjectId, u32)>,
     /// The generation each named barrier's arrivals form until it fires.
@@ -34,10 +38,7 @@ pub struct GraphBuilder {
 pub enum Effect {
     Read,
     Write(StoredValue),
-    /// A reduction into the footprint (`OrderingKind::Reduction`), its result opaque.
-    Reduce(ReductionOp),
-    /// An mbarrier operation on the object at the footprint (`OrderingKind::Mbarrier`).
-    Mbarrier,
+    CommutingWrite(CommutingGroupId),
 }
 
 /// An ordinary memory effect as the producer performs it: a [`MemAccess`] whose written value
@@ -46,21 +47,15 @@ pub enum Effect {
 pub struct OrdinaryAccess {
     pub space: Space,
     pub footprint: Footprint,
-    pub proxy: Proxy,
-    pub role: OperandRole,
     pub effect: Effect,
 }
 
 /// A thread's wait for its own asynchronous operations, past the `keep_pending` most recent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GroupWait {
-    /// `cp.async.wait_group n` (`wait_all`: `n = 0`); an AMD `s_waitcnt lgkmcnt(n)`.
-    Async { keep_pending: u32 },
-    /// `cp.async.bulk.wait_group{.read} n`.
-    Bulk {
-        keep_pending: u32,
-        scope: BulkWaitScope,
-    },
+pub struct GroupWait {
+    pub family: &'static str,
+    pub counter: GenerationCounter,
+    pub keep_pending: u32,
 }
 
 /// Whether a thread arriving at a named barrier waits there until the generation completes.
@@ -73,13 +68,14 @@ pub enum BarrierWait {
 }
 
 impl GraphBuilder {
-    pub fn new(provenance: Provenance) -> Self {
-        let threads = provenance.threads();
+    pub fn new(provenance: Provenance, threads: u32) -> Self {
         GraphBuilder {
             graph: EventGraph {
                 provenance,
                 events: IdVec::new(),
+                custom_descriptions: Default::default(),
                 accesses: IdVec::new(),
+                commuting_groups: IdVec::new(),
                 values: IdVec::new(),
                 objects: IdVec::new(),
                 generations: IdVec::new(),
@@ -95,6 +91,7 @@ impl GraphBuilder {
                 in_order: Vec::new(),
                 checks: IdVec::new(),
             },
+            grids: HashMap::new(),
             numbered: HashMap::new(),
             forming_barriers: HashMap::new(),
         }
@@ -103,21 +100,38 @@ impl GraphBuilder {
     /// Give `event` the property `key = value`. Panics on an intrinsic key, which the graph
     /// derives itself.
     pub fn annotate(&mut self, event: EventId, key: Key, value: Value) {
-        assert!(
-            !key.is_intrinsic(),
-            "{} is an intrinsic property",
-            key.name()
-        );
         self.graph
             .annotations
             .entry(event)
             .or_default()
-            .push((key, value));
+            .add(key, value);
+    }
+
+    pub fn annotate_generation(&mut self, generation: GenerationId, key: Key, value: Value) {
+        self.graph.generations[generation]
+            .annotations
+            .add(key, value);
     }
 
     /// Declare pairs the producer's hardware performs in order.
     pub fn declare(&mut self, in_order: InOrder) {
         self.graph.in_order.push(in_order);
+    }
+
+    pub fn commuting_group(
+        &mut self,
+        ordering: &'static str,
+        dump_name: &'static str,
+    ) -> CommutingGroupId {
+        assert!(
+            !ordering.is_empty() && ordering != "ordinary",
+            "a commuting group needs a distinct ordering name from ordinary writes"
+        );
+        assert!(!dump_name.is_empty(), "empty commuting group name");
+        self.graph.commuting_groups.push(CommutingGroup {
+            ordering,
+            dump_name,
+        })
     }
 
     /// Register the builtin `check` over `scope`; returns the keys bound to its roles. The
@@ -136,8 +150,22 @@ impl GraphBuilder {
     }
 
     /// Bind `event` to `label`, a key of a registered check.
-    pub fn label(&mut self, event: EventId, label: Label) {
-        self.graph.checks[label.check()].label(event, label);
+    pub fn label(&mut self, event: EventId, label: impl Into<Label>) {
+        let label = label.into();
+        self.graph.checks[label.check()].label(event, label, None);
+    }
+
+    /// Restrict a `Through` step to targets overlapping `region`.
+    pub fn label_region(&mut self, event: EventId, via: ViaLabel, region: Region) {
+        self.register_footprint(region.space, region.locations);
+        let label = Label::from(via);
+        let check = &mut self.graph.checks[label.check()];
+        assert_eq!(
+            check.scope,
+            Scope::Address,
+            "a region requires address scope"
+        );
+        check.label(event, label, Some(region));
     }
 
     /// Bind `event` to a `PREFIX` check's key: it moves `generation`'s counter by `delta`.
@@ -148,12 +176,19 @@ impl GraphBuilder {
         generation: GenerationId,
         delta: Delta,
     ) {
-        let update = Update {
+        let check = &mut self.graph.checks[label.check()];
+        let object = self.graph.generations[generation].object;
+        assert_eq!(
+            check.scope,
+            Scope::Generation(object),
+            "counter update outside its scope"
+        );
+
+        check.update(Update {
             event,
             generation,
             delta,
-        };
-        self.graph.checks[label.check()].update(update);
+        });
     }
 
     /// Events recorded so far: the position the next event will take.
@@ -177,21 +212,51 @@ impl GraphBuilder {
         self.graph.values.push(value)
     }
 
+    fn register_footprint(&mut self, space: Space, footprint: Footprint) {
+        let (grid, rect) = match (space, footprint) {
+            (Space::Global | Space::Shared, Footprint::Bytes { .. }) => return,
+            (Space::Grid(grid), Footprint::Rectangle(rect)) => (grid, rect),
+            (Space::Grid(_), Footprint::Bytes { .. }) => panic!("a grid requires a rectangle"),
+            (Space::Global | Space::Shared, Footprint::Rectangle(_)) => {
+                panic!("a rectangle requires a grid")
+            }
+        };
+        assert!(rect.fits(grid), "rectangle outside its grid");
+
+        let reserved = ["", Space::Global.name(), Space::Shared.name()];
+        assert!(!reserved.contains(&grid.name), "invalid grid name");
+        let registered = self.grids.entry(grid.name).or_insert(grid);
+        assert_eq!(*registered, grid, "conflicting grid definitions");
+    }
+
+    fn push_access(&mut self, access: MemAccess) -> AccessId {
+        if let OrderingKind::Commuting(group) = access.ordering {
+            assert_eq!(access.mode, AccessMode::Write, "only writes can commute");
+            assert!(
+                self.graph.commuting_groups.get(group).is_some(),
+                "unknown commuting group"
+            );
+        }
+
+        self.register_footprint(access.space, access.footprint);
+        self.graph.accesses.push(access)
+    }
+
     /// A synchronous memory effect of `thread` (its own access, `access.attributed == thread`).
     pub fn thread_access(
         &mut self,
-        thread: ThreadIx,
+        thread: ThreadIdx,
         pc: ProgramPoint,
         access: MemAccess,
     ) -> EventId {
-        let id = self.graph.accesses.push(access);
+        let id = self.push_access(access);
         self.push(ExecContext::Thread(thread), EventKind::Access(id), Some(pc))
     }
 
     /// `thread`'s own ordinary access at `pc`.
     pub fn ordinary_thread_access(
         &mut self,
-        thread: ThreadIx,
+        thread: ThreadIdx,
         pc: ProgramPoint,
         access: OrdinaryAccess,
     ) -> EventId {
@@ -203,7 +268,7 @@ impl GraphBuilder {
     pub fn ordinary_async_effect(
         &mut self,
         op: AsyncOpId,
-        attributed: ThreadIx,
+        attributed: ThreadIdx,
         access: OrdinaryAccess,
     ) -> EventId {
         let access = self.mem_access(attributed, access);
@@ -211,7 +276,7 @@ impl GraphBuilder {
     }
 
     /// The [`MemAccess`] of `access`, storing the value it writes.
-    fn mem_access(&mut self, attributed: ThreadIx, access: OrdinaryAccess) -> MemAccess {
+    fn mem_access(&mut self, attributed: ThreadIdx, access: OrdinaryAccess) -> MemAccess {
         let (mode, ordering, value) = match access.effect {
             Effect::Read => (AccessMode::Read, OrderingKind::Ordinary, None),
             Effect::Write(stored) => (
@@ -219,14 +284,9 @@ impl GraphBuilder {
                 OrderingKind::Ordinary,
                 Some(self.value(stored)),
             ),
-            Effect::Reduce(op) => (
+            Effect::CommutingWrite(group) => (
                 AccessMode::Write,
-                OrderingKind::Reduction(op),
-                Some(self.value(StoredValue::Opaque)),
-            ),
-            Effect::Mbarrier => (
-                AccessMode::Write,
-                OrderingKind::Mbarrier,
+                OrderingKind::Commuting(group),
                 Some(self.value(StoredValue::Opaque)),
             ),
         };
@@ -234,9 +294,7 @@ impl GraphBuilder {
             space: access.space,
             mode,
             ordering,
-            proxy: access.proxy,
             footprint: access.footprint,
-            role: access.role,
             attributed,
             value,
         }
@@ -245,10 +303,13 @@ impl GraphBuilder {
     /// `issuer` issues an asynchronous operation at `pc`.
     pub fn async_issue(
         &mut self,
-        issuer: ThreadIx,
+        issuer: ThreadIdx,
         pc: ProgramPoint,
-        kind: AsyncOpKind,
+        kind: &'static str,
+        dump_name: &'static str,
     ) -> AsyncOpId {
+        assert!(!kind.is_empty(), "empty async operation kind");
+
         let op = AsyncOpId(self.graph.async_ops.len() as u32);
         let issue = self.push(
             ExecContext::Thread(issuer),
@@ -257,6 +318,7 @@ impl GraphBuilder {
         );
         self.graph.async_ops.push(AsyncOp {
             kind,
+            dump_name,
             issuer,
             pc,
             issue,
@@ -268,7 +330,7 @@ impl GraphBuilder {
 
     /// One memory effect of `op`.
     pub fn async_effect(&mut self, op: AsyncOpId, access: MemAccess) -> EventId {
-        let id = self.graph.accesses.push(access);
+        let id = self.push_access(access);
         let pc = self.graph.async_ops[op].pc;
         self.graph.async_ops[op].effects.push(id);
         self.push(ExecContext::Async(op), EventKind::Access(id), Some(pc))
@@ -290,22 +352,23 @@ impl GraphBuilder {
     }
 
     /// `generation` waits for `op`'s completion (completing `op` now if it has not yet).
-    pub fn track(&mut self, op: AsyncOpId, generation: GenerationId, tx_bytes: u64) {
+    pub fn track(&mut self, op: AsyncOpId, generation: GenerationId) -> EventId {
         let done = self.async_complete(op);
         self.graph.async_ops[op].tracking.push(generation);
         self.graph.generations[generation]
             .contributions
             .push(Contribution {
                 event: done,
-                kind: ContributionKind::AsyncCompletion { op, tx_bytes },
+                kind: ContributionKind::AsyncCompletion { op },
             });
+        done
     }
 
     /// `thread`'s wait at `pc` completed `ops`: the next generation of its wait object tracks
     /// them, completes and releases `thread`. A wait that completed nothing records nothing.
     pub fn group_wait(
         &mut self,
-        thread: ThreadIx,
+        thread: ThreadIdx,
         pc: ProgramPoint,
         wait: GroupWait,
         ops: &[AsyncOpId],
@@ -313,34 +376,30 @@ impl GraphBuilder {
         if ops.is_empty() {
             return None;
         }
-        let (object, kind) = match wait {
-            GroupWait::Async { keep_pending } => (
-                SyncObjectKind::AsyncGroupWait { thread },
-                GenerationKind::AsyncGroupWait { keep_pending },
-            ),
-            GroupWait::Bulk {
-                keep_pending,
-                scope,
-            } => (
-                SyncObjectKind::BulkGroupWait { thread },
-                GenerationKind::BulkGroupWait {
-                    keep_pending,
-                    scope,
-                },
-            ),
-        };
-        let generation = self.next_generation(object, kind);
+        let GroupWait {
+            family,
+            counter,
+            keep_pending,
+        } = wait;
+        let object = SyncObjectKind::AsyncGroupWait { thread, family };
+        let kind = GenerationKind::AsyncGroupWait { keep_pending };
+        let generation = self.next_generation(object, counter, kind);
         for &op in ops {
-            self.track(op, generation, 0);
+            self.track(op, generation);
         }
         self.complete_generation(generation, GenerationEvidence::default());
         self.resume(thread, pc, generation);
         Some(generation)
     }
 
-    pub fn sync_object(&mut self, kind: SyncObjectKind) -> SyncObjectId {
+    pub fn sync_object(
+        &mut self,
+        kind: SyncObjectKind,
+        counter: GenerationCounter,
+    ) -> SyncObjectId {
         self.graph.objects.push(SyncObject {
             kind,
+            counter,
             init: None,
             inval: None,
         })
@@ -348,7 +407,7 @@ impl GraphBuilder {
 
     pub fn object_init(
         &mut self,
-        thread: ThreadIx,
+        thread: ThreadIdx,
         pc: ProgramPoint,
         object: SyncObjectId,
     ) -> EventId {
@@ -363,7 +422,7 @@ impl GraphBuilder {
 
     pub fn object_inval(
         &mut self,
-        thread: ThreadIx,
+        thread: ThreadIdx,
         pc: ProgramPoint,
         object: SyncObjectId,
     ) -> EventId {
@@ -390,13 +449,14 @@ impl GraphBuilder {
             releases: Vec::new(),
             completion: None,
             evidence: GenerationEvidence::default(),
+            annotations: Default::default(),
         })
     }
 
     /// `thread` contributes to `generation` at `pc`.
     pub fn contribute(
         &mut self,
-        thread: ThreadIx,
+        thread: ThreadIdx,
         pc: ProgramPoint,
         generation: GenerationId,
         kind: ContributionKind,
@@ -437,7 +497,7 @@ impl GraphBuilder {
     pub fn contribute_exited_threads(
         &mut self,
         generation: GenerationId,
-        threads: impl IntoIterator<Item = ThreadIx>,
+        threads: impl IntoIterator<Item = ThreadIdx>,
     ) {
         for thread in threads {
             if let Some(exit) = self.exit_event(thread) {
@@ -446,11 +506,26 @@ impl GraphBuilder {
         }
     }
 
-    /// The next generation of the object of kind `object`, which its first generation creates.
-    fn next_generation(&mut self, object: SyncObjectKind, kind: GenerationKind) -> GenerationId {
+    fn check_counter(&self, object: SyncObjectId, counter: GenerationCounter) {
+        assert_eq!(
+            self.graph.object(object).counter,
+            counter,
+            "inconsistent counter declaration for a synchronization object"
+        );
+    }
+
+    fn next_generation(
+        &mut self,
+        object: SyncObjectKind,
+        counter: GenerationCounter,
+        kind: GenerationKind,
+    ) -> GenerationId {
         let (id, index) = match self.numbered.get(&object) {
-            Some(&numbered) => numbered,
-            None => (self.sync_object(object.clone()), 0),
+            Some(&(id, index)) => {
+                self.check_counter(id, counter);
+                (id, index)
+            }
+            None => (self.sync_object(object.clone(), counter), 0),
         };
         self.numbered.insert(object, (id, index + 1));
         self.open_generation(id, index, kind)
@@ -458,12 +533,14 @@ impl GraphBuilder {
 
     /// `thread`, an NKI instruction, releases everything before it at `pc` to the instructions
     /// ordered after it: its `Dependency` generation, complete once it contributes.
-    pub fn signal(&mut self, thread: ThreadIx, pc: ProgramPoint) -> GenerationId {
-        let object = self.sync_object(SyncObjectKind::Dependency { producer: thread });
+    pub fn signal(&mut self, thread: ThreadIdx, pc: ProgramPoint) -> GenerationId {
+        let object = self.sync_object(
+            SyncObjectKind::Dependency { producer: thread },
+            GenerationCounter::None,
+        );
         let generation = self.open_generation(object, 0, GenerationKind::Dependency);
         let release = ContributionKind::Arrival {
             count: 1,
-            expect_tx: 0,
             ordering: ArrivalOrdering::Release,
         };
         self.contribute(thread, pc, generation, release);
@@ -475,18 +552,22 @@ impl GraphBuilder {
     /// The arrival that opens a generation gives the `arrivals` it fires on.
     pub fn barrier_arrive(
         &mut self,
-        thread: ThreadIx,
+        thread: ThreadIdx,
         pc: ProgramPoint,
         id: u8,
+        counter: GenerationCounter,
         arrivals: BarrierArrivals,
         wait: BarrierWait,
     ) -> EventId {
         let generation = match self.forming_barrier(id) {
-            Some(generation) => generation,
+            Some(generation) => {
+                self.check_counter(self.graph.generation(generation).object, counter);
+                generation
+            }
             None => {
                 let object = SyncObjectKind::NamedBarrier { id };
                 let kind = GenerationKind::Barrier { arrivals };
-                let generation = self.next_generation(object, kind);
+                let generation = self.next_generation(object, counter, kind);
                 self.forming_barriers.insert(id, generation);
                 generation
             }
@@ -495,7 +576,6 @@ impl GraphBuilder {
             BarrierWait::Blocking => ContributionKind::Blocking,
             BarrierWait::NonBlocking => ContributionKind::Arrival {
                 count: 1,
-                expect_tx: 0,
                 ordering: ArrivalOrdering::Release,
             },
         };
@@ -507,7 +587,7 @@ impl GraphBuilder {
         self.forming_barriers.get(&id).copied()
     }
 
-    /// Named barrier `id` fires: a full-CTA generation counts every exited thread as arrived
+    /// When named barrier `id` fires, `AllThreads` counts every exited thread as arrived
     /// (the Sync' rule), the generation completes, and its blocked threads resume in thread
     /// order. Panics unless a thread arrived at `id` since it last fired.
     pub fn barrier_fire(&mut self, id: u8) -> GenerationId {
@@ -517,10 +597,10 @@ impl GraphBuilder {
         let kind = self.graph.generations[generation].kind;
         if kind
             == (GenerationKind::Barrier {
-                arrivals: BarrierArrivals::FullCta,
+                arrivals: BarrierArrivals::AllThreads,
             })
         {
-            let threads = (0..self.graph.program_order.len() as u32).map(ThreadIx);
+            let threads = (0..self.graph.program_order.len() as u32).map(ThreadIdx);
             self.contribute_exited_threads(generation, threads);
         }
 
@@ -533,7 +613,7 @@ impl GraphBuilder {
     }
 
     /// Each thread blocking in `generation`, in thread order, with the pc it arrived at.
-    fn blocked_arrivals(&self, generation: GenerationId) -> Vec<(ThreadIx, ProgramPoint)> {
+    fn blocked_arrivals(&self, generation: GenerationId) -> Vec<(ThreadIdx, ProgramPoint)> {
         let mut blocked: Vec<_> = self.graph.generations[generation]
             .contributions
             .iter()
@@ -555,14 +635,13 @@ impl GraphBuilder {
 
     pub fn wait_start(
         &mut self,
-        thread: ThreadIx,
+        thread: ThreadIdx,
         pc: ProgramPoint,
         object: SyncObjectId,
-        parity: Parity,
     ) -> EventId {
         self.push(
             ExecContext::Thread(thread),
-            EventKind::WaitStart { object, parity },
+            EventKind::WaitStart { object },
             Some(pc),
         )
     }
@@ -586,7 +665,7 @@ impl GraphBuilder {
     /// `thread`, waiting at `pc`, is released by the completed `generation`.
     pub fn resume(
         &mut self,
-        thread: ThreadIx,
+        thread: ThreadIdx,
         pc: ProgramPoint,
         generation: GenerationId,
     ) -> EventId {
@@ -599,75 +678,35 @@ impl GraphBuilder {
         id
     }
 
-    pub fn group_commit(
+    pub fn custom_event(
         &mut self,
-        thread: ThreadIx,
+        thread: ThreadIdx,
         pc: ProgramPoint,
-        family: GroupFamily,
+        kind: &'static str,
+        description: impl Into<Cow<'static, str>>,
     ) -> EventId {
-        self.push(
+        assert!(
+            !kind.is_empty() && !is_builtin_kind(kind),
+            "invalid custom event kind {kind:?}"
+        );
+
+        let id = self.push(
             ExecContext::Thread(thread),
-            EventKind::GroupCommit(family),
+            EventKind::Custom(kind),
             Some(pc),
-        )
+        );
+        self.graph
+            .custom_descriptions
+            .insert(id, description.into());
+        id
     }
 
-    pub fn fence(&mut self, thread: ThreadIx, pc: ProgramPoint, kind: FenceKind) -> EventId {
-        self.push(
-            ExecContext::Thread(thread),
-            EventKind::Fence(kind),
-            Some(pc),
-        )
-    }
-
-    pub fn tmem_alloc(
-        &mut self,
-        thread: ThreadIx,
-        pc: ProgramPoint,
-        start_col: u16,
-        num_cols: u16,
-    ) -> EventId {
-        self.push(
-            ExecContext::Thread(thread),
-            EventKind::TmemAlloc {
-                start_col,
-                num_cols,
-            },
-            Some(pc),
-        )
-    }
-
-    pub fn tmem_dealloc(
-        &mut self,
-        thread: ThreadIx,
-        pc: ProgramPoint,
-        start_col: u16,
-        num_cols: u16,
-    ) -> EventId {
-        self.push(
-            ExecContext::Thread(thread),
-            EventKind::TmemDealloc {
-                start_col,
-                num_cols,
-            },
-            Some(pc),
-        )
-    }
-
-    pub fn tmem_relinquish(&mut self, thread: ThreadIx, pc: ProgramPoint) -> EventId {
-        self.push(
-            ExecContext::Thread(thread),
-            EventKind::TmemRelinquish,
-            Some(pc),
-        )
-    }
-
-    pub fn exit(&mut self, thread: ThreadIx, pc: ProgramPoint) -> EventId {
+    pub fn exit(&mut self, thread: ThreadIdx, pc: ProgramPoint) -> EventId {
         self.push(ExecContext::Thread(thread), EventKind::Exit, Some(pc))
     }
 
     /// The `Exit` event of `thread`, if it exited.
-    pub fn exit_event(&self, thread: ThreadIx) -> Option<EventId> {
+    pub fn exit_event(&self, thread: ThreadIdx) -> Option<EventId> {
         let last = *self.graph.program_order[thread].last()?;
         (self.graph.events[last].kind == EventKind::Exit).then_some(last)
     }

@@ -4,12 +4,14 @@
 
 mod arithm;
 mod async_bulk;
+mod async_op;
 mod branch;
 mod cluster_barrier;
 mod cluster_launch_control;
 mod cp_async;
 mod declarations;
 mod error;
+mod fence;
 mod float_bits;
 mod fragments;
 mod im2col;
@@ -47,3 +49,5 @@ pub const WARP_SIZE: u32 = 32;
 
 pub use error::{ClcMisuse, ClusterBarrierMisuse, EvalError, TmaMisuse};
 pub use interp::{Interpreter, OutputsUnavailable, RunArtifacts, Stats};
+pub use record::{CLUSTER_BARRIER, MBARRIER};
+pub use tensor_memory::TENSOR_MEMORY;

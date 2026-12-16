@@ -1,4 +1,4 @@
-//! The event graph of an NKI kernel: one graph thread per instruction (`ThreadUnit::Instruction`),
+//! The event graph of an NKI kernel: one graph thread per instruction,
 //! its accesses those of `footprints`, and a `Dependency` edge wherever the ordering policy
 //! says the Neuron compiler orders two instructions. `MemoryConflict` reports the rest.
 
@@ -7,9 +7,9 @@ use std::ops::Range;
 
 use id_collections::IdVec;
 use revolta_graph::{
-    AbortCause, Effect, EventGraph, Footprint, GenerationId, GraphBuilder, InstructionInfo,
-    OperandRole, OrdinaryAccess, ProgramPoint, Provenance, Proxy, ReductionOp, Space, StoredValue,
-    Terminal, ThreadIx, ThreadUnit,
+    AbortCause, CommutingGroupId, Effect, EventGraph, Footprint, GenerationId, GraphBuilder,
+    InstructionInfo, OrdinaryAccess, ProgramPoint, Provenance, Space, StoredValue, Terminal,
+    ThreadIdx,
 };
 
 use crate::ir::{
@@ -135,9 +135,9 @@ impl OrderingPolicy {
         match (mode, self.reductions) {
             (Mode::Read, _) => Touch::Read,
             (Mode::Write, _) => Touch::Write,
-            (Mode::Accumulate(Reducer::Matmul), _) => Touch::Reduce(ReductionOp::Add),
-            (Mode::Accumulate(Reducer::Elementwise(ArithOp::Add)), Reductions::MatmulAndAdd) => {
-                Touch::Reduce(ReductionOp::Add)
+            (Mode::Accumulate(Reducer::Matmul), _)
+            | (Mode::Accumulate(Reducer::Elementwise(ArithOp::Add)), Reductions::MatmulAndAdd) => {
+                Touch::AddReduction
             }
             (Mode::Accumulate(Reducer::Elementwise(_)), _) => Touch::ReadWrite,
         }
@@ -181,11 +181,11 @@ pub fn record_graph(
 ) -> EventGraph {
     let accesses = footprints(kernel);
     let instructions = kernel.instructions.len() as u32;
-    let mut graph = GraphBuilder::new(Provenance {
+    let provenance = Provenance {
         kernel: kernel.name.clone(),
         block_dim: (instructions, 1, 1),
-        unit: ThreadUnit::Instruction,
         grid_dim: (1, 1, 1),
+        thread_description: Some("instructions"),
         targets: vec!["nki".to_string()],
         instructions: kernel
             .instructions
@@ -195,14 +195,16 @@ pub fn record_graph(
                 span: None,
             })
             .collect(),
-    });
+    };
+    let mut graph = GraphBuilder::new(provenance, instructions);
+    let additions = graph.commuting_group("reduction", "reduction(add)");
 
     let mut locations = Locations::default();
     let mut hazards = Hazards::default();
     let mut signals: IdVec<InstrId, GenerationId> = IdVec::new();
     let mut block_tails: HashMap<NoReorderId, InstrId> = HashMap::new();
     for (instr, own) in accesses.iter() {
-        let thread = ThreadIx(instr.0);
+        let thread = ThreadIdx(instr.0);
         let pc = ProgramPoint(instr.0);
 
         let mut producers: Vec<InstrId> = Vec::new();
@@ -239,7 +241,7 @@ pub fn record_graph(
 
         for access in own {
             let (space, base) = locations.place(kernel, access.location);
-            for &effect in policy.touch(access.mode).effects() {
+            for effect in policy.touch(access.mode).effects(additions) {
                 for run in &access.runs {
                     let width = u32::try_from(run.end - run.start).expect("a run fits in u32");
                     let footprint = Footprint::Bytes {
@@ -249,8 +251,6 @@ pub fn record_graph(
                     let access = OrdinaryAccess {
                         space,
                         footprint,
-                        proxy: Proxy::Generic,
-                        role: OperandRole::Plain,
                         effect,
                     };
                     graph.ordinary_thread_access(thread, pc, access);
@@ -285,7 +285,7 @@ pub fn record_graph(
                             }
                         });
                     }
-                    Touch::Reduce(_) => {
+                    Touch::AddReduction => {
                         history
                             .writers
                             .update(run, |written| written.reductions.push(instr));
@@ -315,7 +315,7 @@ enum Touch {
     Read,
     Write,
     ReadWrite,
-    Reduce(ReductionOp),
+    AddReduction,
 }
 
 impl Touch {
@@ -328,16 +328,15 @@ impl Touch {
     }
 
     /// Its graph effects at each of its locations.
-    fn effects(self) -> &'static [Effect] {
-        const WRITE: Effect = Effect::Write(StoredValue::Opaque);
-        match self {
-            Touch::Read => &[Effect::Read],
-            Touch::Write => &[WRITE],
-            Touch::ReadWrite => &[Effect::Read, WRITE],
-            Touch::Reduce(ReductionOp::Add) => &[Effect::Reduce(ReductionOp::Add)],
-            Touch::Reduce(ReductionOp::Multiply) => &[Effect::Reduce(ReductionOp::Multiply)],
-            Touch::Reduce(ReductionOp::Maximum) => &[Effect::Reduce(ReductionOp::Maximum)],
-        }
+    fn effects(self, additions: CommutingGroupId) -> impl Iterator<Item = Effect> {
+        let write = Effect::Write(StoredValue::Opaque);
+        let (first, second) = match self {
+            Touch::Read => (Effect::Read, None),
+            Touch::Write => (write, None),
+            Touch::ReadWrite => (Effect::Read, Some(write)),
+            Touch::AddReduction => (Effect::CommutingWrite(additions), None),
+        };
+        std::iter::once(first).chain(second)
     }
 }
 

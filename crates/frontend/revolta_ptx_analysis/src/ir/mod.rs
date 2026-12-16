@@ -24,7 +24,6 @@ use crate::ir::tcgen05::{
 use crate::ir::tensor_map::{TensorLoadMode, TensormapFieldWrite};
 use crate::ir::types::RegCounts;
 pub use revolta_expr::symbolic_full::IntegerRounding;
-pub use revolta_graph::BulkWaitScope;
 
 /// Instruction index (program counter)
 #[id_type]
@@ -66,6 +65,12 @@ impl Operand {
             _ => None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BulkWaitScope {
+    SourceReads,
+    Complete,
 }
 
 /// The optional third data operand of `cp.async`.

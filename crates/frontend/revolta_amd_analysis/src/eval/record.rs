@@ -3,8 +3,8 @@
 //! it, and the workgroup barrier. Nothing here feeds back into execution.
 
 use revolta_graph::{
-    AsyncOpId, AsyncOpKind, BarrierArrivals, BarrierWait, Effect, Footprint, GroupWait,
-    OperandRole, OrdinaryAccess, ProgramPoint, Proxy, Space, StoredValue, ThreadIx,
+    AsyncOpId, BarrierArrivals, BarrierWait, Effect, Footprint, GenerationCounter, GroupWait,
+    OrdinaryAccess, ProgramPoint, Space, StoredValue, ThreadIdx,
 };
 
 use std::collections::BTreeMap;
@@ -12,12 +12,12 @@ use std::collections::BTreeMap;
 use crate::ir::{InstrId, LaneReg, LoweredInstr, WordHalf};
 
 use super::EvalError;
+use super::declarations::DS;
 use super::interp::Interpreter;
 use super::wave::{WaveId, active_lanes, same_value, same_word};
 
-/// Graph threads are waves (`ThreadUnit::Wave`).
-fn thread(wave: WaveId) -> ThreadIx {
-    ThreadIx(wave.0)
+fn thread(wave: WaveId) -> ThreadIdx {
+    ThreadIdx(wave.0)
 }
 
 fn point(pc: InstrId) -> ProgramPoint {
@@ -59,9 +59,7 @@ impl Interpreter<'_> {
             });
         self.waves[wave].registers.set_view(None);
         let accesses = accesses?;
-        let op = self
-            .graph
-            .async_issue(thread(wave), point(pc), AsyncOpKind::Ds);
+        let op = self.graph.async_issue(thread(wave), point(pc), DS, DS);
 
         for access in accesses {
             self.graph.ordinary_async_effect(op, thread(wave), access);
@@ -212,8 +210,6 @@ impl Interpreter<'_> {
                 addr: u64::from(word.address),
                 width: word.width,
             },
-            proxy: Proxy::Generic,
-            role: OperandRole::Plain,
             effect,
         })
     }
@@ -232,9 +228,9 @@ impl Interpreter<'_> {
         pc: InstrId,
         writes: Vec<(u32, StoredValue)>,
     ) -> AsyncOpId {
-        let op = self
-            .graph
-            .async_issue(thread(wave), point(pc), AsyncOpKind::LdsLoad);
+        let op =
+            self.graph
+                .async_issue(thread(wave), point(pc), "buffer_load (to LDS)", "lds_load");
         for (address, stored) in writes {
             let access = OrdinaryAccess {
                 space: Space::Shared,
@@ -242,8 +238,6 @@ impl Interpreter<'_> {
                     addr: u64::from(address),
                     width: 4,
                 },
-                proxy: Proxy::Generic,
-                role: OperandRole::Plain,
                 effect: Effect::Write(stored),
             };
             self.graph.ordinary_async_effect(op, thread(wave), access);
@@ -265,7 +259,9 @@ impl Interpreter<'_> {
         outstanding: usize,
         ops: &[AsyncOpId],
     ) {
-        let wait = GroupWait::Async {
+        let wait = GroupWait {
+            family: "s_waitcnt",
+            counter: GenerationCounter::None,
             keep_pending: outstanding as u32,
         };
         self.graph.group_wait(thread(wave), point(pc), wait, ops);
@@ -281,7 +277,9 @@ impl Interpreter<'_> {
         outstanding: usize,
         ops: &[AsyncOpId],
     ) {
-        let wait = GroupWait::Async {
+        let wait = GroupWait {
+            family: "s_waitcnt",
+            counter: GenerationCounter::None,
             keep_pending: outstanding as u32,
         };
         self.graph.group_wait(thread(wave), point(pc), wait, ops);
@@ -298,10 +296,16 @@ const WORKGROUP_BARRIER: u8 = 0;
 impl Interpreter<'_> {
     /// `wave` arrives at the workgroup barrier at `pc` and waits in its forming generation.
     pub(super) fn record_barrier_arrival(&mut self, wave: WaveId, pc: InstrId) {
-        let arrivals = BarrierArrivals::FullCta;
+        let arrivals = BarrierArrivals::AllThreads;
         let wait = BarrierWait::Blocking;
-        self.graph
-            .barrier_arrive(thread(wave), point(pc), WORKGROUP_BARRIER, arrivals, wait);
+        self.graph.barrier_arrive(
+            thread(wave),
+            point(pc),
+            WORKGROUP_BARRIER,
+            GenerationCounter::Reusable,
+            arrivals,
+            wait,
+        );
     }
 
     /// The barrier fires: every exited wave counts as arrived, the generation completes, and its

@@ -4,10 +4,8 @@ use id_collections::id_type;
 #[id_type]
 pub struct EventId(pub u32);
 
-/// A graph thread: a CTA thread by its linearized index (`tid.x + tid.y * ntid.x + ...`), or
-/// a wave by its index, as [`crate::Provenance::unit`] says.
 #[id_type]
-pub struct ThreadIx(pub u32);
+pub struct ThreadIdx(pub u32);
 
 /// A static instruction of the analyzed kernel (the producer's lowered pc).
 #[id_type]
@@ -16,6 +14,9 @@ pub struct ProgramPoint(pub u32);
 /// A memory effect.
 #[id_type]
 pub struct AccessId(pub u32);
+
+#[id_type]
+pub struct CommutingGroupId(u32);
 
 /// A value stored by a write effect.
 #[id_type]

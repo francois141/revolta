@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::{AsyncOpId, EventGraph, EventId, ExecContext, Footprint, Scope, Space, ThreadIx};
+use crate::{AsyncOpId, EventGraph, EventId, ExecContext, Footprint, Row, Scope, Space, ThreadIdx};
 
 /// Who performs an event: a thread's events are in its program order, an async op's share
 /// their predecessors (its issue's) and their successors (its completion's observers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) enum Actor {
-    Thread(ThreadIx),
+    Thread(ThreadIdx),
     Op(AsyncOpId),
 }
 
@@ -37,22 +37,29 @@ pub(super) fn by_actor(
     grouped
 }
 
-/// Granules of 64 bytes (or 64 Tensor Memory columns) a footprint touches.
-fn granules(space: Space, footprint: Footprint) -> Vec<(Space, u64)> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Granule {
+    Bytes(Space, u64),
+    Cells(Space, Row, u32),
+}
+
+fn granules(space: Space, footprint: Footprint) -> Vec<Granule> {
     match footprint {
         Footprint::Bytes { addr, width } => {
             let last = addr + u64::from(width).max(1) - 1;
-            (addr / 64..=last / 64).map(|g| (space, g)).collect()
+            (addr / 64..=last / 64)
+                .map(|g| Granule::Bytes(space, g))
+                .collect()
         }
-        Footprint::Tensor {
-            lane,
-            lanes,
-            col,
-            cols,
-        } => {
-            let columns = u64::from(col) / 64..=(u64::from(col) + u64::from(cols).max(1) - 1) / 64;
-            (u64::from(lane)..u64::from(lane) + u64::from(lanes))
-                .flat_map(|l| columns.clone().map(move |c| (space, l << 16 | c)))
+        Footprint::Rectangle(rect) => {
+            let cols = rect.column_range();
+            let groups = cols.start / 64..cols.end.div_ceil(64);
+            rect.row_range()
+                .flat_map(|row| {
+                    groups
+                        .clone()
+                        .map(move |g| Granule::Cells(space, Row(row), g))
+                })
                 .collect()
         }
     }
@@ -63,7 +70,7 @@ pub(super) enum InScope<'c> {
     /// One resource: every event relates to every other.
     Resource(&'c [EventId]),
     /// By the granules each event's footprint touches.
-    Address(HashMap<(Space, u64), Vec<EventId>>),
+    Address(HashMap<Granule, Vec<EventId>>),
 }
 
 impl<'c> InScope<'c> {
@@ -71,7 +78,7 @@ impl<'c> InScope<'c> {
         if scope != Scope::Address {
             return InScope::Resource(events);
         }
-        let mut index: HashMap<(Space, u64), Vec<EventId>> = HashMap::new();
+        let mut index: HashMap<Granule, Vec<EventId>> = HashMap::new();
         for &a in events {
             let Some((space, footprint)) = graph.footprint(a) else {
                 continue;
@@ -105,15 +112,5 @@ impl<'c> InScope<'c> {
         };
         related.retain(|&a| a != b);
         related
-    }
-}
-
-/// Whether via event `via` is in `scope` with `b`: a fence naming bytes fences only the events
-/// of an address scope that touch them.
-pub(super) fn fences(graph: &EventGraph, scope: Scope, via: EventId, b: EventId) -> bool {
-    match (scope, graph.fenced_bytes(via), graph.footprint(b)) {
-        (Scope::Address, Some(named), Some((_, touched))) => named.overlaps(&touched),
-        (Scope::Address, Some(_), None) => false,
-        _ => true,
     }
 }

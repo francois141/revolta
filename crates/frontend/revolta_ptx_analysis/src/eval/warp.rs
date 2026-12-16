@@ -5,16 +5,18 @@
 
 use crate::frontend::ast::ScalarType;
 
-use revolta_graph::{AccessMode, AsyncOpKind, FenceKind, OperandRole};
+use revolta_graph::AccessMode;
 
 use crate::eval::arithm::expr_type;
+use crate::eval::async_op::AsyncOpKind;
 use crate::eval::error::{EvalError, EvalResult};
+use crate::eval::fence::FenceKind;
 use crate::eval::float_bits;
 use crate::eval::fragments::{
     FragmentElement, m16n8k4_tf32, m16n8k8_tf32, m16n8k16_f16, m16n8k32_byte, m16n16k16_f16,
 };
 use crate::eval::interp::Interpreter;
-use crate::eval::record::{AccessOrigin, Tcgen05Wait};
+use crate::eval::record::{AccessOrigin, OperandRole, Tcgen05Wait};
 use crate::eval::tensor_map_table::TENSOR_MAP_BYTES;
 use crate::eval::value::Value;
 use crate::eval::{ThreadId, WARP_SIZE};
@@ -1435,7 +1437,7 @@ impl Interpreter<'_> {
             let effect = (AccessMode::Read, OperandRole::TmemData);
             self.record_tmem_cells(op, m, effect, lane_base, base_col, cells);
         }
-        self.record_tcgen05_pending(members[0].0 / WARP_SIZE, Tcgen05Wait::Ld, op);
+        self.record_tcgen05_pending(members[0].0 / WARP_SIZE, Tcgen05Wait::Ld, op.id);
         for &m in members {
             for (k, &reg) in dst.iter().enumerate() {
                 let (lane, col) = shape.cell(m.0 % WARP_SIZE, k as u32);
@@ -1474,7 +1476,7 @@ impl Interpreter<'_> {
             let effect = (AccessMode::Write, OperandRole::TmemData);
             self.record_tmem_cells(op, m, effect, lane_base, base_col, cells);
         }
-        self.record_tcgen05_pending(members[0].0 / WARP_SIZE, Tcgen05Wait::St, op);
+        self.record_tcgen05_pending(members[0].0 / WARP_SIZE, Tcgen05Wait::St, op.id);
         for &m in members {
             for (k, op) in src.iter().enumerate() {
                 let (lane, col) = shape.cell(m.0 % WARP_SIZE, k as u32);

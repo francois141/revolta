@@ -13,9 +13,9 @@
 //!         if no u in UPDATES(k + 1) has w <_H u then return WAITSLATE(k, w)
 //! ```
 //!
-//! An operation is a thread contribution, the issue of an async op whose completion counts
-//! bytes on `k + 1`, or the `WaitStart` before a release of `k + 1`; a wait is such a
-//! `WaitStart`. `ENTRIES(k)` are `k`'s updates and, for an mbarrier's pre-init phase, its
+//! An operation is a thread contribution, the issue of an async op whose completion moves
+//! the counter of `k + 1`, or the `WaitStart` before a release of `k + 1`; a wait is such a
+//! `WaitStart`. `ENTRIES(k)` are `k`'s non-fence contributions and, for the pre-init phase, its
 //! `init`. Phase 3 shows that a generation completes only once all its updates are applied, so
 //! the first rule keeps `v` out of `k` (and a parity wait from returning through `k - 1`), the
 //! second keeps a parity wait of `k` from finding `k + 1` complete and binding `k + 2`.
@@ -26,7 +26,7 @@ use crate::{ContributionKind, EventGraph, EventId, EventKind, GenerationId, Sync
 
 use crate::happens_before::{HappensBefore, Refused};
 use crate::result::{PropertyResult, Unresolved};
-use crate::synchronization_check::counter::{sequences, updates};
+use crate::synchronization_check::counter::{CounterUpdates, sequences};
 
 /// A generation pair of `object`, `previous` = k and `next` = k + 1, not shown separated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,19 +89,22 @@ pub type SeparationResult = PropertyResult<SeparationEvidence, Unseparated>;
 /// those with an unseparated pair.
 pub fn separate(candidate: &HappensBefore<'_>) -> (SeparationResult, Refused) {
     let graph = candidate.graph();
+    let counters = CounterUpdates::of(graph);
     let mut evidence = SeparationEvidence {
         pairs: 0,
         operations: 0,
     };
     let mut violations = Vec::new();
     let mut refused = Refused::default();
+
     for (object, generations) in sequences(graph) {
         for pair in generations.windows(2) {
             let (previous, next) = (pair[0], pair[1]);
             let releases = &graph.generation(previous).releases;
             let entries = entries(graph, previous);
             let before = violations.len();
-            for v in operations(graph, next) {
+
+            for v in operations(graph, next, &counters) {
                 let completed = candidate.predecessor(v).is_some_and(|p| {
                     releases.iter().any(|&r| candidate.reaches(r, p))
                         || (!entries.is_empty() && entries.iter().all(|&e| candidate.reaches(e, p)))
@@ -117,7 +120,8 @@ pub fn separate(candidate: &HappensBefore<'_>) -> (SeparationResult, Refused) {
                     });
                 }
             }
-            let updates = updates(graph, next);
+
+            let updates = counters.events(graph, next);
             if !updates.is_empty() {
                 for w in waits(graph, previous) {
                     if updates.iter().any(|&u| candidate.precedes(w, u)) {
@@ -147,30 +151,32 @@ pub fn separate(candidate: &HappensBefore<'_>) -> (SeparationResult, Refused) {
 fn entries(graph: &EventGraph, g: GenerationId) -> Vec<EventId> {
     let generation = graph.generation(g);
     let init = graph.object(generation.object).init;
-    let pre_init = generation.kind == crate::GenerationKind::MbarrierPreInit;
-    let updates = generation
+    let pre_init = generation.kind == crate::GenerationKind::PreInit;
+    let contributions = generation
         .contributions
         .iter()
         .filter(|c| c.kind != ContributionKind::FenceRelease)
         .map(|c| c.event);
     init.filter(|_| pre_init)
         .into_iter()
-        .chain(updates)
+        .chain(contributions)
         .collect()
 }
 
 /// The event each operation of generation `g` starts with, in trace order.
-fn operations(graph: &EventGraph, g: GenerationId) -> Vec<EventId> {
+fn operations(graph: &EventGraph, g: GenerationId, counters: &CounterUpdates) -> Vec<EventId> {
     let generation = graph.generation(g);
     let mut ops: Vec<EventId> = generation
         .contributions
         .iter()
         .filter_map(|c| match c.kind {
-            ContributionKind::AsyncCompletion { op, tx_bytes } => {
-                (tx_bytes > 0).then(|| graph.async_op(op).issue)
+            ContributionKind::AsyncCompletion { op } => {
+                counters.moves(g, c).then(|| graph.async_op(op).issue)
             }
             ContributionKind::Exited | ContributionKind::FenceRelease => None,
-            _ => Some(c.event),
+            ContributionKind::Blocking
+            | ContributionKind::Arrival { .. }
+            | ContributionKind::CounterUpdate => Some(c.event),
         })
         .collect();
     ops.extend(waits(graph, g));
@@ -187,7 +193,7 @@ fn waits(graph: &EventGraph, g: GenerationId) -> Vec<EventId> {
         let at = order.binary_search(&r).ok()?;
         let p = order[at.checked_sub(1)?];
         match graph.event(p).kind {
-            EventKind::WaitStart { object, .. } if object == generation.object => Some(p),
+            EventKind::WaitStart { object } if object == generation.object => Some(p),
             _ => None,
         }
     };

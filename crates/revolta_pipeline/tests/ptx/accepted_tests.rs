@@ -12,21 +12,6 @@ use revolta_ptx_analysis::{
 
 use common::*;
 
-/// Output-only config: one `out` array of `len` `elem_width`-byte
-/// elements, passed as the kernel's single parameter.
-fn out_only_config(elem_width: u64, len: u64) -> PtxAnalysisConfig {
-    let mut config = PtxAnalysisConfig::new((1, 1, 1));
-    config.arrays = vec![ArrayDef {
-        name: "out".to_string(),
-        base: 0x20000,
-        elem_width,
-        len,
-        kind: ArrayKind::Output,
-    }];
-    config.params = vec![ParamValue::ArrayPtr("out".to_string())];
-    config
-}
-
 /// Output-only config for a full 32-lane warp, storing `len`
 /// `elem_width`-byte elements as the kernel's single parameter.
 fn warp_out_config(elem_width: u64, len: u64) -> PtxAnalysisConfig {

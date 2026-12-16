@@ -4,17 +4,51 @@
 
 use crate::common;
 
-use revolta_graph::{GraphConclusion, Key, Value};
-use revolta_ptx_analysis::PtxAnalysisConfig;
+use revolta_graph::{
+    CellLocation, Column, ConflictKind, GraphConclusion, Key, Location, Row, Value,
+};
+use revolta_ptx_analysis::{PtxAnalysisConfig, TENSOR_MEMORY};
 
 use common::*;
+
+#[test]
+fn an_inflight_mma_races_with_the_load_at_the_readers_lane() {
+    let module = ptx!(parse "check_failure/tcgen05_mma_bar_sync_before_completion_orders_nothing");
+    let checked = check(&module, None, PtxAnalysisConfig::new((64, 1, 1)));
+    let graph = &checked.analysis.graph;
+    let cell = CellLocation {
+        grid: &TENSOR_MEMORY,
+        row: Row(32),
+        col: Column(0),
+    };
+
+    let race = checked
+        .report
+        .conflicts
+        .violations()
+        .iter()
+        .find(|race| race.location == Location::Cell(cell))
+        .expect("a race on the first cell read by warp 1");
+    assert_eq!(race.kind, ConflictKind::WriteRead);
+    assert_eq!(
+        graph.property(race.earlier, &Key::ASYNC),
+        Some(Value::text("tcgen05.mma"))
+    );
+    assert_eq!(
+        graph.property(race.later, &Key::ASYNC),
+        Some(Value::text("tcgen05.ld"))
+    );
+    assert_eq!(
+        race.to_string(),
+        "write-read race on tensor memory lane 32, column 0"
+    );
+}
 
 #[test]
 fn test_tcgen05_mma_is_ordered_by_its_completion() {
     let two_warps = || PtxAnalysisConfig::new((64, 1, 1));
     let mma = Some(Value::text("tcgen05.mma"));
     for (name, src) in [
-        ptx_case!("check_failure/tcgen05_mma_bar_sync_before_completion_orders_nothing"),
         ptx_case!("check_failure/tcgen05_mma_fenced_bar_sync_before_completion_orders_nothing"),
         ptx_case!(
             "check_failure/tcgen05_mma_read_after_commit_without_waiting_is_an_inflight_hazard"

@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use revolta_graph::{AccessMode, AsyncOpKind, Space};
+use revolta_graph::{AccessMode, Space};
 use revolta_graph::{ByteLocation, ConflictKind, Location};
 use revolta_ptx_analysis::{
     ArrayDef, ArrayKind, FieldValue, ParamValue, PtxAnalysisConfig, StructField, TensorElemType,
@@ -208,7 +208,7 @@ fn test_cp_async_same_thread_peek_before_wait_is_hazard() {
     );
     assert_any(&ws, "thread 0's read and its own cp.async write", |w| {
         w.kind == ConflictKind::WriteRead
-            && w.earlier == Side::effect(0, Write, AsyncOpKind::CpAsync)
+            && w.earlier == Side::effect(0, Write, "cp.async")
             && w.later == Side::plain(0, Read)
     });
 }
@@ -225,7 +225,7 @@ fn test_cp_async_same_thread_store_before_wait_is_hazard() {
     assert_any(&ws, "thread 0's store and its own cp.async write", |w| {
         w.kind == ConflictKind::WriteWrite
             && on_shared(w)
-            && w.earlier == Side::effect(0, Write, AsyncOpKind::CpAsync)
+            && w.earlier == Side::effect(0, Write, "cp.async")
             && w.later == Side::plain(0, Write)
     });
 }
@@ -240,7 +240,7 @@ fn test_cp_async_cross_thread_read_of_locked_destination_is_hazard() {
     );
     assert_any(&ws, "thread 1's read and thread 0's cp.async write", |w| {
         w.kind == ConflictKind::WriteRead
-            && w.earlier == Side::effect(0, Write, AsyncOpKind::CpAsync)
+            && w.earlier == Side::effect(0, Write, "cp.async")
             && w.later == Side::plain(1, Read)
     });
 }
@@ -255,7 +255,7 @@ fn test_cp_async_cross_thread_write_of_locked_source_is_hazard() {
     );
     assert_any(&ws, "thread 1's write and thread 0's cp.async read", |w| {
         w.kind == ConflictKind::ReadWrite
-            && w.earlier == Side::effect(0, Read, AsyncOpKind::CpAsync)
+            && w.earlier == Side::effect(0, Read, "cp.async")
             && w.later == Side::plain(1, Write)
     });
 }
@@ -270,7 +270,7 @@ fn test_cp_async_post_wait_cross_thread_read_without_sync_is_data_race() {
     );
     assert_any(&ws, "thread 1's read and thread 0's cp.async write", |w| {
         w.kind == ConflictKind::WriteRead
-            && w.earlier == Side::effect(0, Write, AsyncOpKind::CpAsync)
+            && w.earlier == Side::effect(0, Write, "cp.async")
             && w.later == Side::plain(1, Read)
     });
 }
@@ -305,7 +305,7 @@ fn test_cp_async_bulk_tensor_read_without_waiting_is_an_inflight_hazard() {
     let ws = conflicts(&module, config);
     assert_any(&ws, "thread 0's read and the TMA copy's write", |w| {
         w.kind == ConflictKind::WriteRead
-            && w.earlier.op == Some(AsyncOpKind::TensorCopy)
+            && w.earlier.op == Some("cp.async.bulk.tensor")
             && w.later == Side::plain(0, Read)
     });
 }
@@ -322,7 +322,7 @@ fn test_cp_async_bulk_bar_sync_before_completion_orders_nothing() {
     );
     assert_any(&ws, "warp 1's read and the bulk copy's write", |w| {
         on_shared(w)
-            && w.earlier == Side::effect(0, Write, AsyncOpKind::BulkCopy)
+            && w.earlier == Side::effect(0, Write, "cp.async.bulk")
             && warp(w.later.thread) == 1
             && w.later.mode == Read
     });
@@ -340,7 +340,7 @@ fn test_cp_async_bulk_read_after_bar_sync_is_an_inflight_hazard() {
         bulk_copy_config(),
     );
     assert_any(&ws, "thread 32's read and the bulk copy's write", |w| {
-        w.earlier == Side::effect(0, Write, AsyncOpKind::BulkCopy) && w.later.thread == 32
+        w.earlier == Side::effect(0, Write, "cp.async.bulk") && w.later.thread == 32
     });
 }
 
@@ -432,7 +432,7 @@ fn test_tma_uses_tensormap_built_by_other_thread_without_sync() {
             w.kind == ConflictKind::WriteRead
                 && w.location.space == Space::Global
                 && w.earlier == Side::plain(0, Write)
-                && w.later == Side::effect(32, Read, AsyncOpKind::TensorCopy)
+                && w.later == Side::effect(32, Read, "cp.async.bulk.tensor")
         },
     );
 }
@@ -449,7 +449,7 @@ fn test_tma_uses_another_warps_cp_fenceproxy_copy_without_sync() {
         w.kind == ConflictKind::WriteRead
             && w.location.space == Space::Global
             && w.earlier == Side::plain(0, Write)
-            && w.later == Side::effect(32, Read, AsyncOpKind::TensorCopy)
+            && w.later == Side::effect(32, Read, "cp.async.bulk.tensor")
     });
 }
 
@@ -467,7 +467,7 @@ fn test_tensormap_replace_while_tma_in_flight() {
         |w| {
             w.kind == ConflictKind::ReadWrite
                 && w.location.space == Space::Global
-                && w.earlier == Side::effect(0, Read, AsyncOpKind::TensorCopy)
+                && w.earlier == Side::effect(0, Read, "cp.async.bulk.tensor")
                 && w.later == Side::plain(0, Write)
         },
     );
@@ -484,7 +484,8 @@ fn test_clusterlaunchcontrol_response_read_without_waiting_is_an_inflight_hazard
         PtxAnalysisConfig::new((64, 1, 1)),
     );
     assert_any(&ws, "thread 32's read and the response write", |w| {
-        w.earlier == Side::effect(0, Write, AsyncOpKind::ClcResponse) && w.later.thread == 32
+        w.earlier == Side::effect(0, Write, "clusterlaunchcontrol.try_cancel")
+            && w.later.thread == 32
     });
 }
 
@@ -672,7 +673,7 @@ fn test_tma_store_tile_reuse_before_its_read_completes_races() {
         assert_any(&ws, "the TMA store's read and thread 0's tile store", |w| {
             w.kind == ConflictKind::ReadWrite
                 && on_shared(w)
-                && w.earlier == Side::effect(0, Read, AsyncOpKind::TensorStoreRead)
+                && w.earlier == Side::effect(0, Read, "cp.async.bulk.tensor (store, shared reads)")
                 && w.later == Side::plain(0, Write)
         });
     }

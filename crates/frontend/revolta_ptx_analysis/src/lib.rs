@@ -2,6 +2,7 @@
 //! and one candidate symbolic execution (`eval`), producing `revolta_expr` expressions (which
 //! `revolta_equivalence` checks) and a `revolta_graph` event graph (which the graph checks consume).
 
+pub mod annotations;
 pub mod frontend;
 
 mod analysis;
@@ -17,7 +18,8 @@ pub use config::{
     TensorMapMode, TensorMapValue,
 };
 pub use eval::{
-    ClcMisuse, ClusterBarrierMisuse, EvalError, OutputsUnavailable, Stats, ThreadId, TmaMisuse,
+    CLUSTER_BARRIER, ClcMisuse, ClusterBarrierMisuse, EvalError, MBARRIER, OutputsUnavailable,
+    Stats, TENSOR_MEMORY, ThreadId, TmaMisuse,
 };
 pub use ir::tensor_map::{
     Im2colBox, TensorElemType, TensorFillMode, TensorInterleaveLayout, TensorSwizzleAtomicity,
