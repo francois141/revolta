@@ -13,7 +13,7 @@ use std::fmt::Write;
 
 use crate::common::trainium::{parse_kernel, parse_kernel_for_call};
 use revolta_graph::ConflictKind::{self, ReadWrite, WriteRead, WriteWrite};
-use revolta_graph::{EventGraph, EventId, ExecContext, Terminal, ThreadIx};
+use revolta_graph::{EventGraph, EventId, ExecContext, Terminal, ThreadIdx};
 use revolta_graph::{GraphConclusion, GraphReport, check_graph};
 use revolta_trainium_analysis::frontend::parse::{Constant, KernelCall, TileSizes};
 use revolta_trainium_analysis::{
@@ -88,6 +88,24 @@ fn conflicts(graph: &EventGraph, report: &GraphReport) -> BTreeSet<(u32, u32, Co
 fn check_race_under(policy: OrderingPolicy, name: &str, rows: u64) -> (EventGraph, GraphReport) {
     let shapes: [(&str, &[u64]); 2] = [("a", &[rows, 4]), ("out", &[rows - 1, 4])];
     check_under(policy, &format!("check_failure/{name}"), &shapes)
+}
+
+#[test]
+fn the_dump_shows_the_memory_spaces_of_a_dma_copy() {
+    let (graph, report) = check("success/tiled_copy", &[("a", &[8, 4]), ("out", &[8, 4])]);
+    assert_eq!(report.conclusion(), GraphConclusion::Verified);
+    assert_eq!(
+        graph.threads() as usize,
+        graph.provenance().instructions.len()
+    );
+
+    let dump = graph.dump();
+    assert!(dump.contains("threads are instructions\n"));
+    assert!(dump.contains("read ordinary global by t"));
+    assert!(dump.contains("write ordinary shared by t"));
+    assert!(!dump.contains("pending_tx="));
+    assert!(!dump.contains(" proxy="));
+    assert!(!dump.contains(" operand_role="));
 }
 
 // Test that DMAs with out-of-band descriptors (dge_mode.none) race each other through a tile,
@@ -245,6 +263,11 @@ fn nki_accumulations_across_affine_range_iterations_commute_where_the_policy_exe
         );
 
         let (graph, report) = check_under(policy, "success/affine_vector_sum", &rows);
+        assert_eq!(
+            graph.dump().contains("write reduction(add) "),
+            policy.reductions == Reductions::MatmulAndAdd,
+            "{policy:?}"
+        );
         if policy.reductions == Reductions::MatmulAndAdd {
             assert_eq!(report.conclusion(), GraphConclusion::Verified, "{policy:?}");
         } else {
@@ -516,7 +539,7 @@ fn nki_graphs_of_aborted_runs_end_at_the_failing_instruction() {
         matches!(
             graph.terminal(),
             Terminal::Aborted {
-                thread: Some(ThreadIx(2)),
+                thread: Some(ThreadIdx(2)),
                 ..
             }
         ),

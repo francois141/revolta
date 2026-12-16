@@ -4,13 +4,14 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use revolta_graph::{AsyncOpId, AsyncOpKind, OperandRole, Proxy};
+use revolta_graph::AsyncOpId;
 
 use crate::eval::ThreadId;
+use crate::eval::async_op::AsyncOpKind;
 use crate::eval::error::{EvalError, EvalResult, TmaMisuse};
 use crate::eval::im2col::im2col_elements;
 use crate::eval::interp::Interpreter;
-use crate::eval::record::AccessOrigin;
+use crate::eval::record::{AccessOrigin, IssuedOp, OperandRole, Proxy};
 use crate::eval::tcgen05_mma;
 use crate::eval::tensor_map_table::{self, TensorMapEntry};
 use crate::eval::value::{MbarrierId, Value};
@@ -181,7 +182,7 @@ impl<'p> Interpreter<'p> {
 
         // The transaction count covers the whole box, zero-filled elements included.
         let bytes = tma.elements.len() as u64 * tma.elem_bytes;
-        self.mbarrier_complete_tx(t, pc, mbar_addr, bytes, op)
+        self.mbarrier_complete_tx(t, pc, mbar_addr, bytes, op.id)
     }
 
     /// `.tile` TMA tensor store, shared to global (ISA 9.7.9.26.5.2): the
@@ -240,8 +241,8 @@ impl<'p> Interpreter<'p> {
         }
 
         Ok(BulkStore {
-            reads: Some(reads),
-            writes: Some(writes),
+            reads: Some(reads.id),
+            writes: Some(writes.id),
         })
     }
 
@@ -250,7 +251,7 @@ impl<'p> Interpreter<'p> {
         &mut self,
         t: ThreadId,
         pc: InstrId,
-        op: AsyncOpId,
+        op: IssuedOp,
         space: MemSpace,
         addr: u64,
     ) {
@@ -377,7 +378,7 @@ impl<'p> Interpreter<'p> {
             self.mem_write_from(t, pc, MemSpace::Shared, dst, WORD_BYTES, value, destination)?;
         }
 
-        self.mbarrier_complete_tx(t, pc, mbar_addr, size, op)
+        self.mbarrier_complete_tx(t, pc, mbar_addr, size, op.id)
     }
 
     /// Resolve the mbarrier object living at shared address `addr`.
@@ -407,7 +408,7 @@ impl<'p> Interpreter<'p> {
 }
 
 /// A bulk copy's source and destination effects, both through the async proxy.
-fn copy_origins(op: AsyncOpId) -> (AccessOrigin, AccessOrigin) {
+fn copy_origins(op: IssuedOp) -> (AccessOrigin, AccessOrigin) {
     let origin = |role| AccessOrigin::Async {
         op,
         proxy: Proxy::Async,

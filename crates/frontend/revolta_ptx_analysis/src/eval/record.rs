@@ -5,19 +5,90 @@
 use std::collections::HashMap;
 
 use revolta_graph::{
-    AccessMode, ArrivalOrdering, AsyncOpId, AsyncOpKind, BarrierArrivals as GraphArrivals,
-    BarrierWait, BlockedOn, BlockedThread, BulkWaitScope, CollectiveSide, ContributionKind, Delta,
-    Effect, EventId, FenceKind, Footprint, GenerationEvidence, GenerationId, GenerationKind,
-    GroupWait, MbarrierState, MemberOrdering, OperandRole, OrdinaryAccess, Parity, ProgramPoint,
-    Proxy, Space, StoredValue, SyncObjectId, SyncObjectKind, ThreadIx, Value as Property,
+    AccessMode, Annotations, ArrivalOrdering, AsyncOpId, BarrierArrivals as GraphArrivals,
+    BarrierWait, BlockedOn, BlockedThread, CollectiveSide, Column, ContributionKind, Delta, Effect,
+    EventId, Footprint, GenerationCounter, GenerationEvidence, GenerationId, GenerationKind,
+    GroupWait, MemberOrdering, OrdinaryAccess, ProgramPoint, Rectangle, Row, Space, StoredValue,
+    SyncObjectId, SyncObjectKind, ThreadIdx, Value as Property,
 };
 
-use crate::eval::declarations::{TCGEN05_ACCUMULATOR, TCGEN05_OPERAND, TCGEN05_PIPELINE};
+use crate::annotations::{
+    ARRIVED, BULK_WAIT_SCOPE, COMPLETED_PHASES, EXPECTED_ARRIVALS, MBARRIER_ADDR, MBARRIER_ARRIVAL,
+    OPERAND_ROLE, PARITY, PENDING_TX, PROXY, TCGEN05_ACCUMULATOR, TCGEN05_OPERAND,
+    TCGEN05_PIPELINE, TMEM_COL, TMEM_COLS, WARP, WARP_MASK,
+};
+use crate::eval::async_op::AsyncOpKind;
+use crate::eval::fence::FenceKind;
 use crate::eval::interp::{BarrierArrivals, Interpreter, Status};
 use crate::eval::rules::implies_proxy_fence;
+use crate::eval::tensor_memory::TENSOR_MEMORY;
 use crate::eval::value::{MbarrierId, Value};
 use crate::eval::{ThreadId, WARP_SIZE};
-use crate::ir::{InstrId, LoweredInstr, MemSpace};
+use crate::ir::{BulkWaitScope, InstrId, LoweredInstr, MemSpace};
+
+pub const MBARRIER: SyncObjectKind = SyncObjectKind::PhasedBarrier {
+    name: "mbarrier",
+    phase_name: "phase",
+};
+
+pub const CLUSTER_BARRIER: SyncObjectKind = SyncObjectKind::PhasedBarrier {
+    name: "cluster-barrier",
+    phase_name: "cluster-barrier-phase",
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct IssuedOp {
+    pub(super) id: AsyncOpId,
+    kind: AsyncOpKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Proxy {
+    Generic,
+    Async,
+    TensorMap,
+}
+
+impl Proxy {
+    fn property(self) -> Property {
+        Property::text(match self {
+            Self::Generic => "generic",
+            Self::Async => "async",
+            Self::TensorMap => "tensormap",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OperandRole {
+    Plain,
+    Source,
+    Destination,
+    MmaA,
+    MmaB,
+    Accumulator,
+    MmaScaleA,
+    MmaScaleB,
+    TmemData,
+    TensorMap,
+}
+
+impl OperandRole {
+    fn property(self) -> Property {
+        Property::text(match self {
+            Self::Plain => "plain",
+            Self::Source => "source",
+            Self::Destination => "destination",
+            Self::MmaA => "mma_a",
+            Self::MmaB => "mma_b",
+            Self::Accumulator => "accumulator",
+            Self::MmaScaleA => "mma_scale_a",
+            Self::MmaScaleB => "mma_scale_b",
+            Self::TmemData => "tmem_data",
+            Self::TensorMap => "tensor_map",
+        })
+    }
+}
 
 /// Who performs a memory access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +97,7 @@ pub(in crate::eval) enum AccessOrigin {
     Thread,
     /// An effect of asynchronous operation `op` on its `role` operand, through `proxy`.
     Async {
-        op: AsyncOpId,
+        op: IssuedOp,
         proxy: Proxy,
         role: OperandRole,
     },
@@ -34,14 +105,32 @@ pub(in crate::eval) enum AccessOrigin {
     Applied,
 }
 
-/// A Tensor Memory rectangle: first lane, lanes, first column, columns.
-type TmemRectangle = (u32, u32, u32, u32);
+#[derive(Debug, Clone, Copy)]
+pub(super) enum GroupFamily {
+    CpAsync,
+    Bulk,
+}
+
+impl GroupFamily {
+    fn name(self) -> &'static str {
+        match self {
+            Self::CpAsync => "cp.async",
+            Self::Bulk => "cp.async.bulk",
+        }
+    }
+}
 
 /// Which `tcgen05.wait` completes an async Tensor Memory op.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(in crate::eval) enum Tcgen05Wait {
     Ld,
     St,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum MbarrierArrival {
+    Release { count: u64, expect_tx: u64 },
+    AsyncTracked { count: u64 },
 }
 
 /// An mbarrier object's graph identity: one lifetime, the phase before its phase 0, and its
@@ -79,9 +168,9 @@ pub(in crate::eval) struct Recording {
     mbarriers: HashMap<MbarrierId, MbarrierRecord>,
     issued_mmas: HashMap<ThreadId, Vec<AsyncOpId>>,
     /// The accumulator effects of the `tcgen05.mma` being recorded.
-    accumulator_effects: Vec<(EventId, AccessMode, TmemRectangle)>,
+    accumulator_effects: Vec<(EventId, AccessMode, Rectangle)>,
     /// Each accumulator chain, by its issuing thread and the rectangles its MMAs write.
-    accumulator_chains: HashMap<(ThreadId, Vec<TmemRectangle>), i64>,
+    accumulator_chains: HashMap<(ThreadId, Vec<Rectangle>), i64>,
     tcgen05_pending: HashMap<(u32, Tcgen05Wait), Vec<AsyncOpId>>,
     cluster: Option<ClusterRecord>,
     /// Each thread's latest release fence since its last cluster arrival: the event before it.
@@ -102,8 +191,8 @@ impl Recording {
     }
 }
 
-pub(in crate::eval) fn tix(t: ThreadId) -> ThreadIx {
-    ThreadIx(t.0)
+pub(in crate::eval) fn tix(t: ThreadId) -> ThreadIdx {
+    ThreadIdx(t.0)
 }
 
 pub(in crate::eval) fn point(pc: InstrId) -> ProgramPoint {
@@ -130,7 +219,7 @@ fn stored(value: Value) -> StoredValue {
 
 fn graph_arrivals(arrivals: BarrierArrivals) -> GraphArrivals {
     match arrivals {
-        BarrierArrivals::FullCta => GraphArrivals::FullCta,
+        BarrierArrivals::FullCta => GraphArrivals::AllThreads,
         BarrierArrivals::Count(n) => GraphArrivals::Count(n),
     }
 }
@@ -163,8 +252,16 @@ impl Interpreter<'_> {
         id: MbarrierId,
         addr: u64,
     ) {
-        let (space, effect) = (MemSpace::Shared, Effect::Mbarrier);
-        let event = self.record_access(t, pc, space, addr, 8, effect, AccessOrigin::Thread);
+        let effect = Effect::CommutingWrite(self.rules.mbarrier_writes);
+        let event = self.record_access(
+            t,
+            pc,
+            MemSpace::Shared,
+            addr,
+            8,
+            effect,
+            AccessOrigin::Thread,
+        );
         if let Some(event) = event {
             self.rules.mbarrier_use(&mut self.graph, id, event);
         }
@@ -184,7 +281,7 @@ impl Interpreter<'_> {
 
     /// Record `t`'s fence of `kind`.
     pub(in crate::eval) fn record_fence(&mut self, t: ThreadId, pc: InstrId, kind: FenceKind) {
-        let event = self.graph.fence(tix(t), point(pc), kind);
+        let event = kind.record(&mut self.graph, tix(t), point(pc));
         self.rules.fence(&mut self.graph, event, kind);
     }
 
@@ -216,38 +313,41 @@ impl Interpreter<'_> {
         let space = graph_space(space)?;
         let mode = match effect {
             Effect::Read => AccessMode::Read,
-            Effect::Write(_) | Effect::Reduce(_) | Effect::Mbarrier => AccessMode::Write,
+            Effect::Write(_) | Effect::CommutingWrite(_) => AccessMode::Write,
         };
         let footprint = Footprint::Bytes {
             addr,
             width: width as u32,
         };
-        let access = |proxy, role| OrdinaryAccess {
+        let access = OrdinaryAccess {
             space,
             footprint,
-            proxy,
-            role,
             effect,
         };
-        let (event, proxy, fenced) = match origin {
+
+        let (event, proxy, role, fenced) = match origin {
             AccessOrigin::Thread => {
-                let access = access(Proxy::Generic, OperandRole::Plain);
                 let event = self.graph.ordinary_thread_access(tix(t), point(pc), access);
-                (event, Proxy::Generic, false)
+                (event, Proxy::Generic, OperandRole::Plain, false)
             }
             AccessOrigin::Async { op, proxy, role } => {
-                let event = self
-                    .graph
-                    .ordinary_async_effect(op, tix(t), access(proxy, role));
-                let fenced = implies_proxy_fence(self.graph.graph_so_far().async_op(op).kind);
-                (event, proxy, fenced)
+                let event = self.graph.ordinary_async_effect(op.id, tix(t), access);
+                let fenced = implies_proxy_fence(op.kind);
+                (event, proxy, role, fenced)
             }
             AccessOrigin::Applied => return None,
         };
+
+        self.annotate_access(event, proxy, role);
         let access = (space, proxy, mode);
         self.rules
             .byte_access(&mut self.graph, event, access, fenced);
         Some(event)
+    }
+
+    fn annotate_access(&mut self, event: EventId, proxy: Proxy, role: OperandRole) {
+        self.graph.annotate(event, PROXY, proxy.property());
+        self.graph.annotate(event, OPERAND_ROLE, role.property());
     }
 
     /// Record one Tensor Memory effect of `op`: lanes `[lane, lane + lanes)` x columns
@@ -255,7 +355,7 @@ impl Interpreter<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(in crate::eval) fn record_tmem_effect(
         &mut self,
-        op: AsyncOpId,
+        op: IssuedOp,
         t: ThreadId,
         (mode, role): (AccessMode, OperandRole),
         lane: u32,
@@ -267,29 +367,30 @@ impl Interpreter<'_> {
             AccessMode::Read => Effect::Read,
             AccessMode::Write => Effect::Write(StoredValue::Opaque),
         };
+        let rectangle = Rectangle {
+            row: Row(lane),
+            rows: lanes,
+            col: Column(col),
+            cols,
+        };
+
         let access = OrdinaryAccess {
-            space: Space::Tensor,
-            footprint: Footprint::Tensor {
-                lane: lane as u8,
-                lanes: lanes as u8,
-                col: col as u16,
-                cols: cols as u16,
-            },
-            proxy: Proxy::Async,
-            role,
+            space: Space::Grid(&TENSOR_MEMORY),
+            footprint: Footprint::Rectangle(rectangle),
             effect,
         };
-        let event = self.graph.ordinary_async_effect(op, tix(t), access);
+        let event = self.graph.ordinary_async_effect(op.id, tix(t), access);
+        self.annotate_access(event, Proxy::Async, role);
+
         let columns = (col as u16, cols as u16);
         self.rules.tmem_access(&mut self.graph, event, columns);
-        match (self.graph.graph_so_far().async_op(op).kind, role) {
+        match (op.kind, role) {
             (AsyncOpKind::Tcgen05Ld | AsyncOpKind::Tcgen05St, _) => {
                 let warp = i64::from(t.0 / WARP_SIZE);
                 self.graph
                     .annotate(event, TCGEN05_PIPELINE, Property::Int(warp));
             }
             (AsyncOpKind::Tcgen05Mma, OperandRole::Accumulator) => {
-                let rectangle = (lane, lanes, col, cols);
                 self.rec.accumulator_effects.push((event, mode, rectangle));
             }
             (AsyncOpKind::Tcgen05Mma, _) => {
@@ -304,7 +405,7 @@ impl Interpreter<'_> {
     /// runs of consecutive columns of one lane into one rectangle.
     pub(in crate::eval) fn record_tmem_cells(
         &mut self,
-        op: AsyncOpId,
+        op: IssuedOp,
         t: ThreadId,
         effect: (AccessMode, OperandRole),
         lane_base: u32,
@@ -332,7 +433,7 @@ impl Interpreter<'_> {
     /// one rectangle per run of consecutive lanes.
     pub(in crate::eval) fn record_tmem_lanes(
         &mut self,
-        op: AsyncOpId,
+        op: IssuedOp,
         t: ThreadId,
         effect: (AccessMode, OperandRole),
         lanes: &[u32],
@@ -358,7 +459,10 @@ impl Interpreter<'_> {
         col: u16,
         cols: u16,
     ) {
-        let event = self.graph.tmem_alloc(tix(t), point(pc), col, cols);
+        let event = self
+            .graph
+            .custom_event(tix(t), point(pc), "tmem_alloc", "tmem-alloc");
+        self.annotate_columns(event, col, cols);
         self.rules.tmem_alloc(&mut self.graph, event, (col, cols));
     }
 
@@ -370,13 +474,25 @@ impl Interpreter<'_> {
         col: u16,
         cols: u16,
     ) {
-        let event = self.graph.tmem_dealloc(tix(t), point(pc), col, cols);
+        let event = self
+            .graph
+            .custom_event(tix(t), point(pc), "tmem_dealloc", "tmem-dealloc");
+        self.annotate_columns(event, col, cols);
         self.rules.tmem_dealloc(&mut self.graph, event, (col, cols));
+    }
+
+    fn annotate_columns(&mut self, event: EventId, col: u16, cols: u16) {
+        self.graph
+            .annotate(event, TMEM_COL, Property::Int(col.into()));
+        self.graph
+            .annotate(event, TMEM_COLS, Property::Int(cols.into()));
     }
 
     /// `t`'s warp gives up the CTA's allocation permit.
     pub(in crate::eval) fn record_tmem_relinquish(&mut self, t: ThreadId, pc: InstrId) {
-        let event = self.graph.tmem_relinquish(tix(t), point(pc));
+        let event =
+            self.graph
+                .custom_event(tix(t), point(pc), "tmem_relinquish", "tmem-relinquish");
         self.rules.tmem_relinquish(&mut self.graph, event);
     }
 
@@ -394,8 +510,14 @@ impl Interpreter<'_> {
         wait: BarrierWait,
     ) {
         let arrivals = graph_arrivals(arrivals);
-        self.graph
-            .barrier_arrive(tix(t), point(pc), id as u8, arrivals, wait);
+        self.graph.barrier_arrive(
+            tix(t),
+            point(pc),
+            id as u8,
+            GenerationCounter::Reusable,
+            arrivals,
+            wait,
+        );
     }
 
     /// Named barrier `id` fires, releasing the threads blocked in it; a full-CTA barrier also
@@ -422,7 +544,7 @@ impl Interpreter<'_> {
                     .or_insert_with(|| CollectiveObject {
                         object: self
                             .graph
-                            .sync_object(SyncObjectKind::WarpCollective { warp }),
+                            .sync_object(SyncObjectKind::Collective, GenerationCounter::None),
                         next: 0,
                     });
                 let index = collective.next;
@@ -437,11 +559,11 @@ impl Interpreter<'_> {
                     index,
                     GenerationKind::Collective {
                         pc: point(pc),
-                        mask,
                         side: CollectiveSide::Entry,
                         ordering,
                     },
                 );
+                self.annotate_warp(entry, warp, mask);
                 let f = FormingCollective {
                     entry,
                     index,
@@ -456,17 +578,24 @@ impl Interpreter<'_> {
             .contribute(tix(t), point(pc), forming.entry, ContributionKind::Blocking);
     }
 
+    fn annotate_warp(&mut self, generation: GenerationId, warp: u32, mask: u32) {
+        self.graph
+            .annotate_generation(generation, WARP, Property::Int(warp.into()));
+        self.graph
+            .annotate_generation(generation, WARP_MASK, Property::Int(mask.into()));
+    }
+
     /// A collective fires: its entry completes (exited `lanes` counted), its live `members`
     /// resume into the op, and its exit generation opens for the op's completions.
     fn record_collective_entry(
         &mut self,
         forming: FormingCollective,
-        (pc, mask): (InstrId, u32),
+        pc: InstrId,
         members: &[ThreadId],
         lanes: impl Iterator<Item = u32>,
     ) -> GenerationId {
         self.graph
-            .contribute_exited_threads(forming.entry, lanes.map(ThreadIx));
+            .contribute_exited_threads(forming.entry, lanes.map(ThreadIdx));
         self.graph
             .complete_generation(forming.entry, GenerationEvidence::default());
         for &m in members {
@@ -477,7 +606,6 @@ impl Interpreter<'_> {
             forming.index,
             GenerationKind::Collective {
                 pc: point(pc),
-                mask,
                 side: CollectiveSide::Exit,
                 ordering: forming.ordering,
             },
@@ -505,7 +633,9 @@ impl Interpreter<'_> {
             .filter(move |lane| mask & (1 << lane) != 0)
             .map(move |lane| base + lane)
             .filter(move |&tid| tid < n_threads);
-        self.record_collective_entry(forming, (pc, mask), members, lanes)
+        let exit = self.record_collective_entry(forming, pc, members, lanes);
+        self.annotate_warp(exit, warp, mask);
+        exit
     }
 
     /// The op's live `members` leave through its `exit` generation.
@@ -540,21 +670,30 @@ impl Interpreter<'_> {
         addr: u64,
         expected_arrivals: u64,
     ) {
-        let object = self.graph.sync_object(SyncObjectKind::Mbarrier {
-            addr,
-            expected_arrivals,
-        });
+        let object = self
+            .graph
+            .sync_object(MBARRIER, GenerationCounter::Reusable);
         let init = self.graph.object_init(tix(t), point(pc), object);
+
+        self.graph
+            .annotate(init, MBARRIER_ADDR, Property::Int(addr as i64));
+        self.graph.annotate(
+            init,
+            EXPECTED_ARRIVALS,
+            Property::Int(expected_arrivals as i64),
+        );
         self.rules
             .mbarrier_init(&mut self.graph, id, object, init, expected_arrivals);
+
         let pre_init = self
             .graph
-            .open_generation(object, 0, GenerationKind::MbarrierPreInit);
+            .open_generation(object, 0, GenerationKind::PreInit);
+        self.graph
+            .annotate_generation(pre_init, PARITY, Property::Int(1));
         self.graph
             .complete_generation(pre_init, GenerationEvidence::default());
-        let phase0 = self
-            .graph
-            .open_generation(object, 0, GenerationKind::MbarrierPhase);
+
+        let phase0 = self.open_mbarrier_phase(object, 0);
         self.rec.mbarriers.insert(
             id,
             MbarrierRecord {
@@ -563,6 +702,15 @@ impl Interpreter<'_> {
                 phases: vec![phase0],
             },
         );
+    }
+
+    fn open_mbarrier_phase(&mut self, object: SyncObjectId, index: u32) -> GenerationId {
+        let phase = self
+            .graph
+            .open_generation(object, index, GenerationKind::Phase);
+        self.graph
+            .annotate_generation(phase, PARITY, Property::Int(i64::from(index % 2)));
+        phase
     }
 
     /// The forming phase of mbarrier `id`.
@@ -582,101 +730,71 @@ impl Interpreter<'_> {
             let (object, forming) = (record.object, *record.phases.last().unwrap());
             let index = record.phases.len() as u32;
             let pending_tx = self.mbarriers.pending_tx(id);
-            self.graph.complete_generation(
-                forming,
-                GenerationEvidence {
-                    surplus_arrivals: 0,
-                    pending_tx,
-                },
-            );
-            let next = self
-                .graph
-                .open_generation(object, index, GenerationKind::MbarrierPhase);
+            self.graph
+                .annotate_generation(forming, PENDING_TX, Property::Int(pending_tx));
+            self.graph
+                .complete_generation(forming, GenerationEvidence::default());
+
+            let next = self.open_mbarrier_phase(object, index);
             self.rec.mbarriers.get_mut(&id).unwrap().phases.push(next);
         }
     }
 
-    /// `t` arrives on `id` with `count` arrivals and `expect_tx` expected bytes, releasing what
-    /// `ordering` says.
     pub(in crate::eval) fn record_mbarrier_arrival(
         &mut self,
         t: ThreadId,
         pc: InstrId,
         id: MbarrierId,
-        (count, expect_tx): (u64, u64),
-        ordering: ArrivalOrdering,
+        arrival: MbarrierArrival,
     ) {
-        let phase = self.forming_phase(id);
-        let arrival = ContributionKind::Arrival {
-            count,
-            expect_tx,
-            ordering,
+        let (count, expect_tx, ordering) = match arrival {
+            MbarrierArrival::Release { count, expect_tx } => {
+                (count, expect_tx, ArrivalOrdering::Release)
+            }
+            MbarrierArrival::AsyncTracked { count } => (count, 0, ArrivalOrdering::Relaxed),
         };
+
+        let kind = ContributionKind::Arrival { count, ordering };
         let delta = Delta {
             arrivals: -(count as i64),
             bytes: expect_tx as i64,
         };
-        self.record_mbarrier_update(t, pc, id, phase, arrival, delta);
+        let event = self.record_mbarrier_update(t, pc, id, kind, delta);
+
+        if let MbarrierArrival::AsyncTracked { .. } = arrival {
+            self.graph
+                .annotate(event, MBARRIER_ARRIVAL, Property::text("async-tracked"));
+        }
     }
 
-    /// `t` updates the counter of `id`'s forming `phase` by `delta`.
     fn record_mbarrier_update(
         &mut self,
         t: ThreadId,
         pc: InstrId,
         id: MbarrierId,
-        phase: GenerationId,
         kind: ContributionKind,
         delta: Delta,
-    ) {
+    ) -> EventId {
+        let phase = self.forming_phase(id);
         let event = self.graph.contribute(tix(t), point(pc), phase, kind);
         self.rules
             .mbarrier_update(&mut self.graph, id, event, phase, delta);
+        event
     }
 
-    /// `t`'s `mbarrier.expect_tx` of `bytes`: an announcement without an arrival.
-    pub(in crate::eval) fn record_mbarrier_expect_tx(
+    pub(in crate::eval) fn record_mbarrier_bytes(
         &mut self,
         t: ThreadId,
         pc: InstrId,
         id: MbarrierId,
-        bytes: u64,
+        bytes: i64,
     ) {
-        let phase = self.forming_phase(id);
-        let delta = Delta {
-            arrivals: 0,
-            bytes: bytes as i64,
-        };
         self.record_mbarrier_update(
             t,
             pc,
             id,
-            phase,
-            ContributionKind::ExpectTx { bytes },
-            delta,
-        );
-    }
-
-    /// `t`'s explicit `mbarrier.complete_tx` of `bytes`.
-    pub(in crate::eval) fn record_mbarrier_complete_tx(
-        &mut self,
-        t: ThreadId,
-        pc: InstrId,
-        id: MbarrierId,
-        bytes: u64,
-    ) {
-        let phase = self.forming_phase(id);
-        let delta = Delta {
-            arrivals: 0,
-            bytes: -(bytes as i64),
-        };
-        self.record_mbarrier_update(
-            t,
-            pc,
-            id,
-            phase,
-            ContributionKind::CompleteTx { bytes },
-            delta,
+            ContributionKind::CounterUpdate,
+            Delta::bytes(bytes),
         );
     }
 
@@ -689,12 +807,9 @@ impl Interpreter<'_> {
         phase_parity: bool,
     ) {
         let object = self.rec.mbarriers[&id].object;
-        let parity = if phase_parity {
-            Parity::Odd
-        } else {
-            Parity::Even
-        };
-        self.graph.wait_start(tix(t), point(pc), object, parity);
+        let wait = self.graph.wait_start(tix(t), point(pc), object);
+        self.graph
+            .annotate(wait, PARITY, Property::Int(phase_parity.into()));
     }
 
     /// `t`'s wait on `id` returns, bound to the latest completed phase (the pre-init phase
@@ -720,10 +835,11 @@ impl Interpreter<'_> {
     /// The cluster barrier's forming phase, creating the object on first use.
     fn forming_cluster_phase(&mut self) -> GenerationId {
         if self.rec.cluster.is_none() {
-            let object = self.graph.sync_object(SyncObjectKind::ClusterBarrier);
-            let phase0 = self
+            let object = self
                 .graph
-                .open_generation(object, 0, GenerationKind::ClusterBarrierPhase);
+                .sync_object(CLUSTER_BARRIER, GenerationCounter::Reusable);
+            let phase0 = self.graph.open_generation(object, 0, GenerationKind::Phase);
+
             self.rec.cluster = Some(ClusterRecord {
                 object,
                 phases: vec![phase0],
@@ -746,11 +862,7 @@ impl Interpreter<'_> {
         if let (ArrivalOrdering::Relaxed, Some(before)) = (ordering, fence) {
             self.graph.contribute_fence_release(phase, before);
         }
-        let arrival = ContributionKind::Arrival {
-            count: 1,
-            expect_tx: 0,
-            ordering,
-        };
+        let arrival = ContributionKind::Arrival { count: 1, ordering };
         self.graph.contribute(tix(t), point(pc), phase, arrival);
     }
 
@@ -764,9 +876,9 @@ impl Interpreter<'_> {
             .complete_generation(phase, GenerationEvidence::default());
         let record = self.rec.cluster.as_mut().expect("a forming phase exists");
         let index = record.phases.len() as u32;
-        let next =
-            self.graph
-                .open_generation(record.object, index, GenerationKind::ClusterBarrierPhase);
+        let next = self
+            .graph
+            .open_generation(record.object, index, GenerationKind::Phase);
         record.phases.push(next);
     }
 
@@ -822,19 +934,16 @@ impl Interpreter<'_> {
             Status::AtMbarrier { id, phase_parity } => {
                 let (completed_phases, arrived, expected, pending_tx) =
                     self.mbarriers.forming_state(id);
-                BlockedOn::Mbarrier {
+                let mut state = Annotations::default();
+                state.add(PARITY, Property::Int(phase_parity.into()));
+                state.add(COMPLETED_PHASES, Property::Int(completed_phases as i64));
+                state.add(ARRIVED, Property::Int(arrived as i64));
+                state.add(EXPECTED_ARRIVALS, Property::Int(expected as i64));
+                state.add(PENDING_TX, Property::Int(pending_tx));
+
+                BlockedOn::Wait {
                     object: self.rec.mbarriers[&id].object,
-                    parity: if phase_parity {
-                        Parity::Odd
-                    } else {
-                        Parity::Even
-                    },
-                    state: MbarrierState {
-                        completed_phases: completed_phases as u32,
-                        arrived,
-                        expected,
-                        pending_tx,
-                    },
+                    state,
                 }
             }
             Status::Ready | Status::Exited => unreachable!("only blocked threads are recorded"),
@@ -855,24 +964,23 @@ impl Interpreter<'_> {
         t: ThreadId,
         pc: InstrId,
         kind: AsyncOpKind,
-    ) -> AsyncOpId {
-        self.graph.async_issue(tix(t), point(pc), kind)
+    ) -> IssuedOp {
+        let id = self
+            .graph
+            .async_issue(tix(t), point(pc), kind.name(), kind.dump_name());
+        IssuedOp { id, kind }
     }
 
-    /// `op`'s completion counts `tx_bytes` on mbarrier `id`'s forming phase.
+    /// `op`'s completion counts `bytes` on mbarrier `id`'s forming phase.
     pub(in crate::eval) fn record_tracked_by_mbarrier(
         &mut self,
         op: AsyncOpId,
         id: MbarrierId,
-        tx_bytes: u64,
+        bytes: u64,
     ) {
         let phase = self.forming_phase(id);
-        self.graph.track(op, phase, tx_bytes);
-        let completion = self.graph.async_complete(op);
-        let delta = Delta {
-            arrivals: 0,
-            bytes: -(tx_bytes as i64),
-        };
+        let completion = self.graph.track(op, phase);
+        let delta = Delta::bytes(-(bytes as i64));
         self.rules
             .mbarrier_update(&mut self.graph, id, completion, phase, delta);
     }
@@ -883,7 +991,7 @@ impl Interpreter<'_> {
     pub(in crate::eval) fn record_mma_issued(&mut self, t: ThreadId, op: AsyncOpId) {
         self.rec.issued_mmas.entry(t).or_default().push(op);
         let effects = std::mem::take(&mut self.rec.accumulator_effects);
-        let mut written: Vec<TmemRectangle> = effects
+        let mut written: Vec<Rectangle> = effects
             .iter()
             .filter(|(_, mode, _)| *mode == AccessMode::Write)
             .map(|(_, _, rectangle)| *rectangle)
@@ -909,7 +1017,7 @@ impl Interpreter<'_> {
         let phase = self.forming_phase(id);
         let ops = self.rec.issued_mmas.get(&t).cloned().unwrap_or_default();
         for op in ops {
-            self.graph.track(op, phase, 0);
+            self.graph.track(op, phase);
         }
     }
 
@@ -940,8 +1048,17 @@ impl Interpreter<'_> {
             .remove(&(warp, wait))
             .unwrap_or_default();
         for op in ops {
-            self.graph.track(op, exit, 0);
+            self.graph.track(op, exit);
         }
+    }
+
+    pub(super) fn record_group_commit(&mut self, t: ThreadId, pc: InstrId, family: GroupFamily) {
+        let description = match family {
+            GroupFamily::CpAsync => "commit-group cp.async",
+            GroupFamily::Bulk => "commit-group bulk",
+        };
+        self.graph
+            .custom_event(tix(t), point(pc), "commit", description);
     }
 
     /// `t`'s `cp.async.wait_group` keeping `keep_pending` groups completed `ops`.
@@ -952,7 +1069,11 @@ impl Interpreter<'_> {
         keep_pending: u32,
         ops: &[AsyncOpId],
     ) {
-        let wait = GroupWait::Async { keep_pending };
+        let wait = GroupWait {
+            family: GroupFamily::CpAsync.name(),
+            counter: GenerationCounter::None,
+            keep_pending,
+        };
         self.graph.group_wait(tix(t), point(pc), wait, ops);
     }
 
@@ -965,11 +1086,20 @@ impl Interpreter<'_> {
         scope: BulkWaitScope,
         ops: &[AsyncOpId],
     ) {
-        let wait = GroupWait::Bulk {
+        let wait = GroupWait {
+            family: GroupFamily::Bulk.name(),
+            counter: GenerationCounter::None,
             keep_pending,
-            scope,
         };
-        self.graph.group_wait(tix(t), point(pc), wait, ops);
+        let Some(generation) = self.graph.group_wait(tix(t), point(pc), wait, ops) else {
+            return;
+        };
+        let scope = match scope {
+            BulkWaitScope::SourceReads => "reads",
+            BulkWaitScope::Complete => "complete",
+        };
+        self.graph
+            .annotate_generation(generation, BULK_WAIT_SCOPE, Property::text(scope));
     }
 
     pub(in crate::eval) fn record_exit(&mut self, t: ThreadId, pc: InstrId) -> EventId {

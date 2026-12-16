@@ -5,11 +5,12 @@
 use crate::eval::ThreadId;
 use crate::eval::error::{EvalError, EvalResult};
 use crate::eval::interp::Interpreter;
+use crate::eval::record::{IssuedOp, OperandRole};
 use crate::eval::tcgen05_mma::{InstructionDescriptor, KSelect, ReservedIdescBit, bits};
 use crate::eval::value::Value;
 use crate::ir::{InstrId, Operand};
 use revolta_expr::symbolic_full::{ExprId, Signedness, Type, Width};
-use revolta_graph::{AccessMode, AsyncOpId, OperandRole};
+use revolta_graph::AccessMode;
 
 /// Where `scale_A`'s factors sit in Tensor Memory (`idesc` bit 26).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,7 +116,7 @@ impl<'p> Interpreter<'p> {
         &mut self,
         t: ThreadId,
         pc: InstrId,
-        op: AsyncOpId,
+        op: IssuedOp,
         (base, offset): (Operand, i64),
         (role, byte): (OperandRole, u32),
         count: u32,

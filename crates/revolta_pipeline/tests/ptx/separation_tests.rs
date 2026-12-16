@@ -4,7 +4,7 @@
 use crate::common;
 
 use revolta_graph::Unseparated;
-use revolta_graph::{AsyncOpKind, EventKind, GenerationKind, ThreadIx};
+use revolta_graph::{EventKind, GenerationKind, ThreadIdx};
 use revolta_ptx_analysis::PtxAnalysisConfig;
 
 use common::*;
@@ -42,15 +42,16 @@ fn test_mbarrier_pre_init_wait_unseparated_from_the_first_arrival() {
     else {
         panic!("expected one late wait, got {ws:?}");
     };
-    assert_eq!(g.generation(previous).kind, GenerationKind::MbarrierPreInit);
-    assert_eq!(g.generation(next).kind, GenerationKind::MbarrierPhase);
+    assert_eq!(g.generation(previous).kind, GenerationKind::PreInit);
+    assert_eq!(g.generation(next).kind, GenerationKind::Phase);
+    assert_eq!(g.generation(next).object, g.generation(previous).object);
     assert_eq!(g.generation(next).index, 0);
     assert!(
         matches!(g.event(wait).kind, EventKind::WaitStart { .. }),
         "{:?}",
         g.event(wait)
     );
-    assert_eq!(g.thread_of(wait), Some(ThreadIx(0)));
+    assert_eq!(g.thread_of(wait), Some(ThreadIdx(0)));
 }
 
 /// Copy B, issued for phase 1 before the parity-0 wait, can land first and complete phase 0
@@ -78,7 +79,7 @@ fn test_bulk_copy_complete_tx_lands_in_earlier_phase() {
     let EventKind::AsyncIssue(b) = g.event(operation).kind else {
         panic!("expected a copy's issue, got {:?}", g.event(operation));
     };
-    assert_eq!(g.async_op(b).kind, AsyncOpKind::BulkCopy);
+    assert_eq!(g.async_op(b).kind, "cp.async.bulk");
     assert_eq!(g.async_op(b).tracking, [next]);
 }
 
@@ -106,7 +107,7 @@ fn test_mbarrier_arrival_unordered_after_the_init() {
         };
         assert_eq!(
             g.generation(previous).kind,
-            GenerationKind::MbarrierPreInit,
+            GenerationKind::PreInit,
             "{name}"
         );
         assert_eq!(
@@ -114,7 +115,7 @@ fn test_mbarrier_arrival_unordered_after_the_init() {
             EventKind::Contribute(next),
             "{name}"
         );
-        assert_eq!(g.thread_of(operation), Some(ThreadIx(1)), "{name}");
+        assert_eq!(g.thread_of(operation), Some(ThreadIdx(1)), "{name}");
     }
 }
 

@@ -2,7 +2,7 @@
 //!
 //! Edges: program order; an async op's issue before its effects and completion; the
 //! contributions of an admitted generation before its completion, and the completion before
-//! each release; an mbarrier's `init` before its pre-init phase's completion. In
+//! each release; a barrier's `init` before its pre-init phase's completion. In
 //! [`Relation::Execution`] every contribution is an edge; in [`Relation::Memory`] only those
 //! that [`joins`] (releases, blocking arrivals of synchronizing barriers, async completions),
 //! and an async completion carries only the async effects that reached its op's issue, not the
@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     ArrivalOrdering, AsyncOpId, ContributionKind, EventGraph, EventId, EventKind, ExecContext,
-    GenerationId, GenerationKind, MemberOrdering, SyncObjectId, ThreadIx,
+    GenerationId, GenerationKind, MemberOrdering, SyncObjectId, ThreadIdx,
 };
 use id_collections::IdVec;
 
@@ -69,9 +69,9 @@ impl Stamp {
 pub struct HappensBefore<'g> {
     graph: &'g EventGraph,
     /// Per event: its thread and position for a thread event.
-    points: Vec<Option<(ThreadIx, Position)>>,
+    points: Vec<Option<(ThreadIdx, Position)>>,
     /// Per thread: the stamp after each release, by the release's position.
-    releases: IdVec<ThreadIx, Vec<(Position, Stamp)>>,
+    releases: IdVec<ThreadIdx, Vec<(Position, Stamp)>>,
     /// Per admitted completed generation: the join of its edges.
     generations: HashMap<GenerationId, Stamp>,
     /// Per async op: the releases observing its completion.
@@ -91,11 +91,12 @@ pub fn joins(kind: GenerationKind, contribution: ContributionKind) -> bool {
                 ..
             }
         ),
-        ContributionKind::Arrival { ordering, .. } => ordering == ArrivalOrdering::Release,
+        ContributionKind::Arrival { ordering, .. } => match ordering {
+            ArrivalOrdering::Release => true,
+            ArrivalOrdering::Relaxed => false,
+        },
         ContributionKind::AsyncCompletion { .. } | ContributionKind::FenceRelease => true,
-        ContributionKind::Exited
-        | ContributionKind::ExpectTx { .. }
-        | ContributionKind::CompleteTx { .. } => false,
+        ContributionKind::Exited | ContributionKind::CounterUpdate => false,
     }
 }
 
@@ -146,7 +147,7 @@ impl<'g> HappensBefore<'g> {
                 continue;
             }
             for c in &generation.contributions {
-                if let ContributionKind::AsyncCompletion { op, .. } = c.kind {
+                if let ContributionKind::AsyncCompletion { op } = c.kind {
                     let observers = hb.observers.entry(op).or_default();
                     observers.extend(generation.releases.iter().copied());
                 }
@@ -171,7 +172,7 @@ impl<'g> HappensBefore<'g> {
         let graph = self.graph;
         let generation = graph.generation(g);
         let mut stamp = Stamp::zero(graph.threads() as usize);
-        if generation.kind == GenerationKind::MbarrierPreInit
+        if generation.kind == GenerationKind::PreInit
             && let Some(init) = graph.object(generation.object).init
         {
             stamp.join(&self.stamp_of(init));
@@ -214,14 +215,14 @@ impl<'g> HappensBefore<'g> {
         }
     }
 
-    fn last_release(&self, t: ThreadIx, at: Position) -> Option<&(Position, Stamp)> {
+    fn last_release(&self, t: ThreadIdx, at: Position) -> Option<&(Position, Stamp)> {
         let releases = &self.releases[t];
         let i = releases.partition_point(|(p, _)| *p <= at);
         i.checked_sub(1).map(|i| &releases[i])
     }
 
     /// The thread and position of a thread event.
-    pub fn point(&self, event: EventId) -> Option<(ThreadIx, Position)> {
+    pub fn point(&self, event: EventId) -> Option<(ThreadIdx, Position)> {
         self.points[event.0 as usize]
     }
 
@@ -237,7 +238,7 @@ impl<'g> HappensBefore<'g> {
     }
 
     /// `b`'s components of `thread`: the latest positions ordered before it, and observed.
-    fn components(&self, b: EventId, thread: ThreadIx) -> (u32, u32) {
+    fn components(&self, b: EventId, thread: ThreadIdx) -> (u32, u32) {
         let ti = thread.0 as usize;
         match self.graph.event(b).ctx {
             ExecContext::Generation(g) => self

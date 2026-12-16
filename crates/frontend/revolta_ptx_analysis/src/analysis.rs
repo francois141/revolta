@@ -9,7 +9,7 @@ use crate::frontend::ast::{Function, Module, TopLevelItem, VarDecl};
 use revolta_common::logging::info;
 use revolta_expr::FullOutputs;
 use revolta_expr::symbolic_full::ExprArena;
-use revolta_graph::{EventGraph, InstructionInfo, Provenance, ThreadUnit};
+use revolta_graph::{EventGraph, InstructionInfo, Provenance};
 
 use crate::config::PtxAnalysisConfig;
 use crate::eval::{EvalError, Interpreter, OutputsUnavailable, RunArtifacts, Stats};
@@ -194,8 +194,8 @@ fn provenance(
     Provenance {
         kernel: func.name.to_string(),
         block_dim: config.block_dim,
-        unit: ThreadUnit::CtaThread,
         grid_dim: config.grid_dim,
+        thread_description: None,
         targets: module
             .target
             .archs

@@ -1,12 +1,21 @@
 //! Tensor Memory (PTX ISA 9.7.17.1): per-CTA 32-bit-cell scratch private to `tcgen05.*`, kept
 //! apart from byte-addressed `Memory` (never an output; bounds set dynamically by `.alloc`).
 
+use revolta_graph::Grid;
+
 use crate::eval::value::Value;
 
 /// Lanes per CTA's Tensor Memory (PTX ISA 9.7.17.1).
 pub const LANES: u32 = 128;
 /// Columns per CTA's Tensor Memory (PTX ISA 9.7.17.1).
 pub const COLUMNS: u32 = 512;
+
+pub static TENSOR_MEMORY: Grid = Grid {
+    name: "tensor",
+    row_name: "lane",
+    rows: LANES,
+    cols: COLUMNS,
+};
 
 /// Failure modes of the Tensor Memory allocator. Carries no thread/pc
 /// context - `eval/interp.rs` attaches that when converting to `EvalError`,

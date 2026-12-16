@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::happens_before::HappensBefore;
 use crate::{
-    Agreement, EventGraph, EventId, ExecContext, Pairing, Path, Pattern, Placement, Step, ThreadIx,
-    Value,
+    Agreement, EventGraph, EventId, ExecContext, Pairing, Path, Pattern, Placement, Step,
+    ThreadIdx, Value,
 };
 
 /// One `InOrder` declaration: its matching events with their scope value, and its path.
@@ -76,7 +76,7 @@ impl<'g> InOrderPairs<'g> {
 
 /// A path's steps with their candidate thread events, per thread in program order.
 struct Candidates<'p> {
-    steps: Vec<(&'p Step, BTreeMap<ThreadIx, Vec<EventId>>)>,
+    steps: Vec<(&'p Step, BTreeMap<ThreadIdx, Vec<EventId>>)>,
 }
 
 impl<'p> Candidates<'p> {
@@ -85,7 +85,7 @@ impl<'p> Candidates<'p> {
             .0
             .iter()
             .map(|step| {
-                let mut by_thread: BTreeMap<ThreadIx, Vec<EventId>> = BTreeMap::new();
+                let mut by_thread: BTreeMap<ThreadIdx, Vec<EventId>> = BTreeMap::new();
                 for e in graph.events().iter().map(|(e, _)| e) {
                     if let Some(t) = graph.thread_of(e)
                         && graph.matches(e, &step.pattern)
@@ -104,7 +104,7 @@ impl<'p> Candidates<'p> {
         let mut frontier = vec![a];
         for (step, by_thread) in &self.steps {
             let (first, second) = (graph.acting_thread(a), graph.acting_thread(b));
-            let placed = |t: ThreadIx| match step.placement {
+            let placed = |t: ThreadIdx| match step.placement {
                 Placement::Anywhere => true,
                 Placement::OnFirst => first == Some(t),
                 Placement::OnSecond => second == Some(t),

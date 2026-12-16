@@ -2,7 +2,7 @@
 //!
 //! A producer registers a builtin check over a scope with [`crate::GraphBuilder::add_check`],
 //! receives the [`Label`]s bound to the check's roles, and binds the events it records to them
-//! with [`crate::GraphBuilder::label`]. The graph stores the checks and labels.
+//! with [`crate::GraphBuilder::label`] or [`crate::GraphBuilder::label_region`].
 //! `crate::custom_rules` implements each builtin independently of the ISA.
 //!
 //! | Builtin     | Keys                    | Requirement over the labeled events in scope          |
@@ -13,10 +13,13 @@
 //! | [`Through`] | `first`, `via..`, `second` | an ordered `first`, `second` has a path through `via` |
 //! | [`Prefix`]  | `update` (with a delta) | no incomplete prefix of a generation zeroes its counter |
 
+use std::collections::BTreeMap;
+
 use crate::ids::{CheckId, EventId, GenerationId, SyncObjectId};
+use crate::model::{Footprint, Space};
 
 /// A check key: one role of one registered check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Label {
     check: CheckId,
     role: Role,
@@ -25,6 +28,15 @@ pub struct Label {
 impl Label {
     pub fn check(self) -> CheckId {
         self.check
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ViaLabel(Label);
+
+impl From<ViaLabel> for Label {
+    fn from(via: ViaLabel) -> Label {
+        via.0
     }
 }
 
@@ -40,23 +52,42 @@ impl UpdateLabel {
 }
 
 /// A role's index among its check's roles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct Role(u8);
+
+/// Locations covered by one event at a `Through` step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Region {
+    pub space: Space,
+    pub locations: Footprint,
+}
+
+impl Region {
+    pub fn bytes(space: Space, addr: u64, width: u32) -> Region {
+        Region {
+            space,
+            locations: Footprint::Bytes { addr, width },
+        }
+    }
+
+    pub(crate) fn overlaps(self, (space, footprint): (Space, Footprint)) -> bool {
+        self.space == space && self.locations.overlaps(&footprint)
+    }
+}
 
 /// Which labeled events of a check relate to each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
-    /// Events whose footprints ([`crate::EventGraph::footprint`]) share a location. A fence
-    /// relates to every event, unless it names bytes ([`crate::EventGraph::fenced_bytes`]).
+    /// Endpoint footprints overlap. A region on a `Through` step must overlap the second endpoint.
     Address,
-    /// One allocation of Tensor Memory columns `[col, col + cols)`.
-    Allocation { col: u16, cols: u16 },
+    /// One resource identified by the event that created it.
+    Resource(EventId),
     /// One synchronization object.
     Barrier(SyncObjectId),
     /// Each generation of one synchronization object, separately.
     Generation(SyncObjectId),
     /// The whole analyzed block.
-    Cta,
+    Block,
 }
 
 impl Scope {
@@ -92,6 +123,16 @@ pub enum End {
 pub struct Delta {
     pub arrivals: i64,
     pub bytes: i64,
+}
+
+impl Delta {
+    pub fn bytes(bytes: i64) -> Self {
+        Self { arrivals: 0, bytes }
+    }
+
+    pub fn is_zero(self) -> bool {
+        self.arrivals == 0 && self.bytes == 0
+    }
 }
 
 /// One labeled update of a [`Prefix`] check: `event` moves `generation`'s counter by `delta`.
@@ -142,6 +183,7 @@ pub struct CustomCheck {
     pub scope: Scope,
     /// Per role, its events in trace order.
     labeled: Vec<Vec<EventId>>,
+    regions: BTreeMap<(Label, EventId), Region>,
     updates: Vec<Update>,
 }
 
@@ -159,13 +201,25 @@ impl CustomCheck {
             builtin,
             scope,
             labeled,
+            regions: BTreeMap::new(),
             updates: Vec::new(),
         }
     }
 
     /// The events labeled `label`, in trace order.
-    pub fn events(&self, label: Label) -> &[EventId] {
+    pub fn events(&self, label: impl Into<Label>) -> &[EventId] {
+        let label = label.into();
         &self.labeled[usize::from(label.role.0)]
+    }
+
+    pub fn regions(&self) -> impl Iterator<Item = (ViaLabel, EventId, Region)> {
+        self.regions
+            .iter()
+            .map(|(&(label, event), &region)| (ViaLabel(label), event, region))
+    }
+
+    pub fn region(&self, label: ViaLabel, event: EventId) -> Option<Region> {
+        self.regions.get(&(label.0, event)).copied()
     }
 
     /// The updates labeled with the check's [`UpdateLabel`], in labeling order.
@@ -173,10 +227,17 @@ impl CustomCheck {
         &self.updates
     }
 
-    pub(crate) fn label(&mut self, event: EventId, label: Label) {
+    pub(crate) fn label(&mut self, event: EventId, label: Label, region: Option<Region>) {
         let events = &mut self.labeled[usize::from(label.role.0)];
-        if let Err(at) = events.binary_search(&event) {
-            events.insert(at, event);
+        let Err(at) = events.binary_search(&event) else {
+            let existing = self.regions.get(&(label, event)).copied();
+            assert_eq!(existing, region, "conflicting label regions");
+            return;
+        };
+
+        events.insert(at, event);
+        if let Some(region) = region {
+            self.regions.insert((label, event), region);
         }
     }
 
@@ -238,7 +299,7 @@ pub struct Through {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThroughKeys {
     pub first: Label,
-    pub via: Vec<Label>,
+    pub via: Vec<ViaLabel>,
     pub second: Label,
 }
 
@@ -291,7 +352,9 @@ impl ThroughKeys {
         ThroughKeys {
             first: key(check, 0),
             second: key(check, 1),
-            via: (0..steps).map(|step| key(check, 2 + step)).collect(),
+            via: (0..steps)
+                .map(|step| ViaLabel(key(check, 2 + step)))
+                .collect(),
         }
     }
 }

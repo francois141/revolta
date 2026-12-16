@@ -3,11 +3,10 @@
 //! `try_cancel` response is the declined one and work stealing never happens.
 
 use crate::eval::ThreadId;
+use crate::eval::async_op::AsyncOpKind;
 use crate::eval::error::{ClcMisuse, EvalError, EvalResult};
-use revolta_graph::{AsyncOpKind, OperandRole, Proxy};
-
 use crate::eval::interp::Interpreter;
-use crate::eval::record::AccessOrigin;
+use crate::eval::record::{AccessOrigin, OperandRole, Proxy};
 use crate::eval::value::Value;
 use crate::ir::symbols::RegId;
 use crate::ir::{InstrId, MemSpace};
@@ -65,7 +64,7 @@ impl<'p> Interpreter<'p> {
                 origin,
             )?;
         }
-        self.mbarrier_complete_tx(t, pc, mbar_addr, RESPONSE_BYTES, op)
+        self.mbarrier_complete_tx(t, pc, mbar_addr, RESPONSE_BYTES, op.id)
     }
 
     pub(in crate::eval) fn exec_clc_query_is_canceled(

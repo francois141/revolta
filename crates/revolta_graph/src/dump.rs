@@ -1,5 +1,4 @@
-//! A deterministic text dump of an [`EventGraph`] (`revolta-graph 1`): everything is printed in
-//! id order, so two equal graphs dump byte-identically and diffs show trace changes.
+//! A deterministic text dump of an [`EventGraph`] (`revolta-graph 5`).
 
 use std::fmt::{self, Write};
 
@@ -7,17 +6,17 @@ use id_collections::Id;
 
 use crate::graph::EventGraph;
 use crate::model::{
-    AbortCause, AccessMode, ArrivalOrdering, AsyncOpKind, BarrierArrivals, BlockedOn,
-    BulkWaitScope, CollectiveSide, ContributionKind, EventKind, ExecContext, FenceKind, Footprint,
-    GenerationKind, GroupFamily, MemberOrdering, OrderingKind, Parity, Proxy, Space, StoredValue,
-    SyncObjectKind, Terminal, ThreadUnit,
+    AbortCause, AccessMode, ArrivalOrdering, BarrierArrivals, BlockedOn, CollectiveSide,
+    ContributionKind, EventKind, ExecContext, Footprint, GenerationKind, MemberOrdering,
+    OrderingKind, StoredValue, SyncObjectKind, Terminal,
 };
+use crate::properties::{Key, Value};
 
 impl EventGraph {
     /// Write the dump to `out`.
     pub fn write_dump(&self, out: &mut impl Write) -> fmt::Result {
         let p = &self.provenance;
-        writeln!(out, "revolta-graph 1")?;
+        writeln!(out, "revolta-graph 5")?;
         writeln!(
             out,
             "kernel {:?} block {},{},{} grid {},{},{} targets {}",
@@ -30,33 +29,21 @@ impl EventGraph {
             p.grid_dim.2,
             p.targets.join(",")
         )?;
-        match p.unit {
-            ThreadUnit::CtaThread => {}
-            ThreadUnit::Wave { lanes } => writeln!(out, "threads are waves of {lanes}")?,
-            ThreadUnit::Instruction => writeln!(out, "threads are instructions")?,
+        if let Some(description) = p.thread_description {
+            writeln!(out, "threads are {description}")?;
         }
         for (o, obj) in self.objects.iter() {
             write!(out, "object o{} ", o.0)?;
             match &obj.kind {
                 SyncObjectKind::NamedBarrier { id } => write!(out, "named-barrier {}", id)?,
-                SyncObjectKind::Mbarrier {
-                    addr,
-                    expected_arrivals,
-                } => write!(out, "mbarrier {:#x} expected={}", addr, expected_arrivals)?,
-                SyncObjectKind::WarpCollective { warp } => write!(out, "warp {}", warp)?,
-                SyncObjectKind::WarpgroupCollective { warpgroup } => {
-                    write!(out, "warpgroup {}", warpgroup)?
-                }
-                SyncObjectKind::AsyncGroupWait { thread } => {
-                    write!(out, "cp-async-groups t{}", thread.0)?
-                }
-                SyncObjectKind::BulkGroupWait { thread } => {
-                    write!(out, "bulk-groups t{}", thread.0)?
+                SyncObjectKind::PhasedBarrier { name, .. } => out.write_str(name)?,
+                SyncObjectKind::Collective => write!(out, "collective")?,
+                SyncObjectKind::AsyncGroupWait { thread, family } => {
+                    write!(out, "wait-groups t{} family={family:?}", thread.0)?
                 }
                 SyncObjectKind::Dependency { producer } => {
                     write!(out, "dependency t{}", producer.0)?
                 }
-                SyncObjectKind::ClusterBarrier => write!(out, "cluster-barrier")?,
             }
             writeln!(
                 out,
@@ -73,25 +60,20 @@ impl EventGraph {
             )?;
             match genr.kind {
                 GenerationKind::Barrier { arrivals } => match arrivals {
-                    BarrierArrivals::FullCta => write!(out, "barrier full-cta")?,
+                    BarrierArrivals::AllThreads => write!(out, "barrier full-cta")?,
                     BarrierArrivals::Count(n) => write!(out, "barrier count={}", n)?,
                 },
-                GenerationKind::MbarrierPhase => {
-                    write!(out, "phase parity={}", parity(Parity::of_phase(genr.index)))?
-                }
-                GenerationKind::MbarrierPreInit => {
-                    write!(out, "pre-init parity={}", parity(Parity::Odd))?
-                }
-                GenerationKind::Collective {
-                    pc,
-                    mask,
-                    side,
-                    ordering,
-                } => write!(
+                GenerationKind::Phase => match &self.object(genr.object).kind {
+                    SyncObjectKind::PhasedBarrier { phase_name, .. } => {
+                        out.write_str(phase_name)?
+                    }
+                    _ => write!(out, "phase")?,
+                },
+                GenerationKind::PreInit => write!(out, "pre-init")?,
+                GenerationKind::Collective { pc, side, ordering } => write!(
                     out,
-                    "collective pc{} mask={:#010x} {} {}",
+                    "collective pc{} {} {}",
                     pc.0,
-                    mask,
                     match side {
                         CollectiveSide::Entry => "entry",
                         CollectiveSide::Exit => "exit",
@@ -104,55 +86,32 @@ impl EventGraph {
                 GenerationKind::AsyncGroupWait { keep_pending } => {
                     write!(out, "wait-group keep={}", keep_pending)?
                 }
-                GenerationKind::BulkGroupWait {
-                    keep_pending,
-                    scope,
-                } => write!(
-                    out,
-                    "bulk-wait-group keep={} {}",
-                    keep_pending,
-                    match scope {
-                        BulkWaitScope::SourceReads => "reads",
-                        BulkWaitScope::Complete => "complete",
-                    }
-                )?,
                 GenerationKind::Dependency => write!(out, "dependency")?,
-                GenerationKind::ClusterBarrierPhase => write!(out, "cluster-barrier-phase")?,
             }
-            writeln!(
+            write!(
                 out,
-                " complete={} surplus={} pending_tx={}",
+                " complete={} surplus={}",
                 opt_event(genr.completion),
                 genr.evidence.surplus_arrivals,
-                genr.evidence.pending_tx
             )?;
+            write_annotations(out, genr.annotations.as_slice())?;
             for c in &genr.contributions {
                 write!(out, "  contrib e{} ", c.event.0)?;
                 match c.kind {
                     ContributionKind::Blocking => writeln!(out, "blocking")?,
-                    ContributionKind::Arrival {
-                        count,
-                        expect_tx,
-                        ordering,
-                    } => writeln!(
+                    ContributionKind::Arrival { count, ordering } => writeln!(
                         out,
-                        "arrive count={} expect_tx={} {}",
-                        count,
-                        expect_tx,
+                        "arrive count={count} {}",
                         match ordering {
                             ArrivalOrdering::Release => "release",
-                            ArrivalOrdering::AsyncTracked => "async-tracked",
                             ArrivalOrdering::Relaxed => "relaxed",
                         }
                     )?,
                     ContributionKind::Exited => writeln!(out, "exited")?,
-                    ContributionKind::AsyncCompletion { op, tx_bytes } => {
-                        writeln!(out, "async-completion a{} tx={}", op.0, tx_bytes)?
+                    ContributionKind::AsyncCompletion { op } => {
+                        writeln!(out, "async-completion a{}", op.0)?
                     }
-                    ContributionKind::CompleteTx { bytes } => {
-                        writeln!(out, "complete-tx {}", bytes)?
-                    }
-                    ContributionKind::ExpectTx { bytes } => writeln!(out, "expect-tx {}", bytes)?,
+                    ContributionKind::CounterUpdate => writeln!(out, "counter-update")?,
                     ContributionKind::FenceRelease => writeln!(out, "fence-release")?,
                 }
             }
@@ -164,27 +123,19 @@ impl EventGraph {
                 writeln!(out)?;
             }
         }
+        for update in self.counter_updates() {
+            writeln!(
+                out,
+                "update g{} e{} arrivals={} bytes={}",
+                update.generation.0, update.event.0, update.delta.arrivals, update.delta.bytes
+            )?;
+        }
         for (op, a) in self.async_ops.iter() {
-            let kind = match a.kind {
-                AsyncOpKind::CpAsync => "cp-async".to_string(),
-                AsyncOpKind::BulkCopy => "bulk-copy".to_string(),
-                AsyncOpKind::TensorCopy => "tensor-copy".to_string(),
-                AsyncOpKind::TensorStoreRead => "tensor-store-read".to_string(),
-                AsyncOpKind::TensorStoreWrite => "tensor-store-write".to_string(),
-                AsyncOpKind::ClcResponse => "clc-response".to_string(),
-                AsyncOpKind::Tcgen05Mma => "tcgen05-mma".to_string(),
-                AsyncOpKind::Tcgen05Cp => "tcgen05-cp".to_string(),
-                AsyncOpKind::Tcgen05Ld => "tcgen05-ld".to_string(),
-                AsyncOpKind::Tcgen05St => "tcgen05-st".to_string(),
-                AsyncOpKind::WgmmaMma { instance } => format!("wgmma#{}", instance),
-                AsyncOpKind::Ds => "ds".to_string(),
-                AsyncOpKind::LdsLoad => "lds_load".to_string(),
-            };
             write!(
                 out,
                 "op a{} {} issuer=t{} pc{} issue=e{} complete={} tracking=",
                 op.0,
-                kind,
+                a.dump_name,
                 a.issuer.0,
                 a.pc.0,
                 a.issue.0,
@@ -207,37 +158,31 @@ impl EventGraph {
             match ev.kind {
                 EventKind::Access(acc) => {
                     let a = &self.accesses[acc];
-                    write!(
-                        out,
-                        "{} {} {} {} {:?} by t{} ",
-                        match a.mode {
-                            AccessMode::Read => "read",
-                            AccessMode::Write => "write",
-                        },
-                        match a.ordering {
-                            OrderingKind::Ordinary => "ordinary".to_string(),
-                            OrderingKind::Reduction(op) => format!("reduction({})", op.name()),
-                            OrderingKind::Mbarrier => "mbarrier".to_string(),
-                        },
-                        match a.proxy {
-                            Proxy::Generic => "generic",
-                            Proxy::Async => "async",
-                            Proxy::TensorMap => "tensormap",
-                        },
-                        space(a.space),
-                        a.role,
-                        a.attributed.0
-                    )?;
+                    match a.mode {
+                        AccessMode::Read => write!(out, "read ")?,
+                        AccessMode::Write => write!(out, "write ")?,
+                    }
+                    match a.ordering {
+                        OrderingKind::Ordinary => write!(out, "ordinary")?,
+                        OrderingKind::Commuting(group) => {
+                            out.write_str(self.commuting_groups[group].dump_name)?
+                        }
+                    }
+
+                    write!(out, " {} by t{} ", a.space.name(), a.attributed.0)?;
                     match a.footprint {
                         Footprint::Bytes { addr, width } => {
                             write!(out, "[{:#x},+{})", addr, width)?
                         }
-                        Footprint::Tensor {
-                            lane,
-                            lanes,
-                            col,
-                            cols,
-                        } => write!(out, "lanes[{},+{}) cols[{},+{})", lane, lanes, col, cols)?,
+                        Footprint::Rectangle(rect) => write!(
+                            out,
+                            "{}s[{},+{}) cols[{},+{})",
+                            a.space.grid().row_name,
+                            rect.row.0,
+                            rect.rows,
+                            rect.col.0,
+                            rect.cols
+                        )?,
                     }
                     if let Some(v) = a.value {
                         match self.values[v] {
@@ -256,50 +201,20 @@ impl EventGraph {
                             StoredValue::Opaque => write!(out, " = opaque")?,
                         }
                     }
-                    writeln!(out)?;
                 }
-                EventKind::Contribute(g) => writeln!(out, "contribute g{}", g.0)?,
-                EventKind::WaitStart { object, parity: p } => {
-                    writeln!(out, "wait-start o{} parity={}", object.0, parity(p))?
-                }
-                EventKind::Resume(g) => writeln!(out, "resume g{}", g.0)?,
-                EventKind::GenerationComplete(g) => writeln!(out, "complete g{}", g.0)?,
-                EventKind::AsyncIssue(op) => writeln!(out, "issue a{}", op.0)?,
-                EventKind::AsyncComplete(op) => writeln!(out, "async-complete a{}", op.0)?,
-                EventKind::GroupCommit(GroupFamily::CpAsync) => {
-                    writeln!(out, "commit-group cp.async")?
-                }
-                EventKind::GroupCommit(GroupFamily::Wgmma) => writeln!(out, "commit-group wgmma")?,
-                EventKind::GroupCommit(GroupFamily::Bulk) => writeln!(out, "commit-group bulk")?,
-                EventKind::Fence(FenceKind::ProxyAsync { space: s }) => match s {
-                    Some(s) => writeln!(out, "fence proxy.async {}", space(s))?,
-                    None => writeln!(out, "fence proxy.async")?,
-                },
-                EventKind::Fence(FenceKind::Tcgen05BeforeThreadSync) => {
-                    writeln!(out, "fence tcgen05::before_thread_sync")?
-                }
-                EventKind::Fence(FenceKind::TensormapRelease) => {
-                    writeln!(out, "fence proxy.tensormap release")?
-                }
-                EventKind::Fence(FenceKind::TensormapAcquire { addr }) => {
-                    writeln!(out, "fence proxy.tensormap acquire {:#x}", addr)?
-                }
-                EventKind::Fence(FenceKind::Tcgen05AfterThreadSync) => {
-                    writeln!(out, "fence tcgen05::after_thread_sync")?
-                }
-                EventKind::ObjectInit(o) => writeln!(out, "init o{}", o.0)?,
-                EventKind::ObjectInval(o) => writeln!(out, "inval o{}", o.0)?,
-                EventKind::TmemAlloc {
-                    start_col,
-                    num_cols,
-                } => writeln!(out, "tmem-alloc cols[{},+{})", start_col, num_cols)?,
-                EventKind::TmemDealloc {
-                    start_col,
-                    num_cols,
-                } => writeln!(out, "tmem-dealloc cols[{},+{})", start_col, num_cols)?,
-                EventKind::TmemRelinquish => writeln!(out, "tmem-relinquish")?,
-                EventKind::Exit => writeln!(out, "exit")?,
+                EventKind::Contribute(g) => write!(out, "contribute g{}", g.0)?,
+                EventKind::WaitStart { object } => write!(out, "wait-start o{}", object.0)?,
+                EventKind::Resume(g) => write!(out, "resume g{}", g.0)?,
+                EventKind::GenerationComplete(g) => write!(out, "complete g{}", g.0)?,
+                EventKind::AsyncIssue(op) => write!(out, "issue a{}", op.0)?,
+                EventKind::AsyncComplete(op) => write!(out, "async-complete a{}", op.0)?,
+                EventKind::ObjectInit(o) => write!(out, "init o{}", o.0)?,
+                EventKind::ObjectInval(o) => write!(out, "inval o{}", o.0)?,
+                EventKind::Custom(_) => write!(out, "{}", self.custom_descriptions[&id])?,
+                EventKind::Exit => write!(out, "exit")?,
             }
+
+            write_annotations(out, self.annotations(id))?;
         }
         match &self.terminal {
             Terminal::Completed => writeln!(out, "terminal completed")?,
@@ -324,20 +239,10 @@ impl EventGraph {
                                 missing.join(",")
                             )?
                         }
-                        BlockedOn::Mbarrier {
-                            object,
-                            parity: p,
-                            state,
-                        } => writeln!(
-                            out,
-                            "mbarrier o{} parity={} phases={} arrived={}/{} pending_tx={}",
-                            object.0,
-                            parity(*p),
-                            state.completed_phases,
-                            state.arrived,
-                            state.expected,
-                            state.pending_tx
-                        )?,
+                        BlockedOn::Wait { object, state } => {
+                            write!(out, "wait o{}", object.0)?;
+                            write_annotations(out, state.as_slice())?;
+                        }
                     }
                 }
             }
@@ -380,17 +285,13 @@ fn opt_event(e: Option<crate::ids::EventId>) -> String {
     }
 }
 
-fn parity(p: Parity) -> u8 {
-    match p {
-        Parity::Even => 0,
-        Parity::Odd => 1,
+fn write_annotations(out: &mut impl Write, annotations: &[(Key, Value)]) -> fmt::Result {
+    for (key, value) in annotations {
+        write!(out, " {}=", key.name().escape_debug())?;
+        match value {
+            Value::Text(text) => write!(out, "{text:?}")?,
+            Value::Int(n) => write!(out, "{n}")?,
+        }
     }
-}
-
-fn space(s: Space) -> &'static str {
-    match s {
-        Space::Global => "global",
-        Space::Shared => "shared",
-        Space::Tensor => "tensor",
-    }
+    writeln!(out)
 }
