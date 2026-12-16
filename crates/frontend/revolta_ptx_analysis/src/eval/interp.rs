@@ -56,6 +56,8 @@ const ONE_SHOT_WAIT_SPIN_LIMIT: u32 = 64;
 /// Per-array output footprint: `(array name, [(element index, value)])`.
 pub type OutputFootprints = Vec<(String, Vec<(u64, ExprId)>)>;
 
+type PackedPair = (ExprId, ExprId);
+
 /// Execution statistics matching the paper's table columns.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Stats {
@@ -2314,7 +2316,6 @@ impl<'p> Interpreter<'p> {
         float_bits::decode_float_bits(&mut self.arena, pc, ty, e)
     }
 
-    /// Resolve an operand that must be a scalar.
     /// `selp.b32`'s arms as halves when one is a packed pair (a never-written register on
     /// the other side reads as two undefined halves): selecting a word selects both halves.
     fn packed_arms(
@@ -2323,7 +2324,7 @@ impl<'p> Interpreter<'p> {
         pc: InstrId,
         a: &Operand,
         b: &Operand,
-    ) -> EvalResult<Option<((ExprId, ExprId), (ExprId, ExprId))>> {
+    ) -> EvalResult<Option<(PackedPair, PackedPair)>> {
         let (a, b) = (self.operand_value(t, pc, a)?, self.operand_value(t, pc, b)?);
         let halves = |arena: &ExprArena, v: &Value| match *v {
             Value::Pair(lo, hi) => Some((lo, hi)),
@@ -2432,7 +2433,7 @@ impl<'p> Interpreter<'p> {
         pc: InstrId,
         op: &Operand,
         lane_ty: ScalarType,
-    ) -> EvalResult<(ExprId, ExprId)> {
+    ) -> EvalResult<PackedPair> {
         match self.operand_value(t, pc, op)? {
             Value::Pair(lo, hi) => Ok((lo, hi)),
             Value::Scalar(e) => {

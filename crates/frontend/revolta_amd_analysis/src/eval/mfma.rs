@@ -76,10 +76,10 @@ pub(super) fn execute_mfma_16x16x4_f32(
     // Write results back using the MFMA accumulator layout.
     let dst_regs = dst.regs();
 
-    for i in 0..N {
-        for j in 0..N {
+    for (i, row) in d.iter().enumerate() {
+        for (j, &value) in row.iter().enumerate() {
             let (lane, reg) = accumulator_location(i, j);
-            registers.write_lane_reg(lane, dst_regs[reg], d[i][j])?;
+            registers.write_lane_reg(lane, dst_regs[reg], value)?;
         }
     }
 
