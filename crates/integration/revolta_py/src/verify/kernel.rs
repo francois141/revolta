@@ -1,4 +1,4 @@
-//! Kernel race and equivalence verification entry points.
+//! Kernel equivalence verification entry point.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -7,30 +7,12 @@ use std::time::Instant;
 use pyo3::prelude::*;
 use revolta_pipeline::{CanonicalBackend, KernelInput, LeanBackend, SpecInput};
 
-use crate::error::pipeline_error;
-use crate::output::{KernelVerificationPy, RaceVerificationPy};
+use crate::error::to_py_error;
 use crate::parse::{
-    BackendConfig, CanonicalArgs, LaunchArg, LeanArgs, parse_backend, parse_kernel_input,
+    CanonicalArgs, LaunchConfig, LeanArgs, SolverBackend, parse_kernel_input, parse_solver_backend,
     parse_spec_input, set_log_level,
 };
-
-/// Check a kernel for data races and synchronization errors.
-#[pyfunction]
-#[pyo3(signature = (path, config=None, *, kernel=None, log_level="warn"))]
-pub(crate) fn verify_race(
-    py: Python<'_>,
-    path: PathBuf,
-    config: Option<LaunchArg>,
-    kernel: Option<String>,
-    log_level: &str,
-) -> PyResult<RaceVerificationPy> {
-    set_log_level(log_level)?;
-    let input = parse_kernel_input(py, path, kernel, config)?;
-    let analyzed = py
-        .detach(|| revolta_pipeline::verify_race(&input))
-        .map_err(pipeline_error)?;
-    Ok(RaceVerificationPy::from_analyzed(analyzed))
-}
+use crate::result::KernelVerificationPy;
 
 /// Check a kernel for race freedom and equivalence against a spec.
 #[pyfunction]
@@ -45,7 +27,7 @@ pub(crate) fn verify_kernel(
     py: Python<'_>,
     path: PathBuf,
     spec: String,
-    config: Option<LaunchArg>,
+    config: Option<LaunchConfig>,
     kernel: Option<String>,
     dims: Option<HashMap<String, u64>>,
     backend: &str,
@@ -63,8 +45,8 @@ pub(crate) fn verify_kernel(
     log_level: &str,
 ) -> PyResult<Py<KernelVerificationPy>> {
     set_log_level(log_level)?;
-    let input = parse_kernel_input(py, path, kernel, config)?;
-    let spec = parse_spec_input(spec, dims);
+    let kernel_input = parse_kernel_input(py, path, kernel, config)?;
+    let spec_input = parse_spec_input(spec, dims);
     let canonical_args = CanonicalArgs {
         sample,
         verify_numeric,
@@ -81,34 +63,36 @@ pub(crate) fn verify_kernel(
         max_turns,
     };
 
-    match parse_backend(py, backend, canonical_args, lean_args)? {
-        BackendConfig::Canonical(backend) => verify_with_canonical(py, &input, &spec, &backend),
-        BackendConfig::Lean(backend) => verify_with_lean(py, &input, &spec, &backend),
+    match parse_solver_backend(py, backend, canonical_args, lean_args)? {
+        SolverBackend::Canonical(canonical) => {
+            verify_with_canonical(py, &kernel_input, &spec_input, &canonical)
+        }
+        SolverBackend::Lean(lean) => verify_with_lean(py, &kernel_input, &spec_input, &lean),
     }
 }
 
 fn verify_with_canonical(
     py: Python<'_>,
-    input: &KernelInput,
-    spec: &SpecInput,
+    kernel_input: &KernelInput,
+    spec_input: &SpecInput,
     backend: &CanonicalBackend,
 ) -> PyResult<Py<KernelVerificationPy>> {
-    let verified = py
-        .detach(|| revolta_pipeline::verify_kernel(input, spec, backend))
-        .map_err(pipeline_error)?;
-    KernelVerificationPy::from_canonical(py, verified)
+    let verification = py
+        .detach(|| revolta_pipeline::verify_kernel(kernel_input, spec_input, backend))
+        .map_err(to_py_error)?;
+    KernelVerificationPy::from_canonical(py, verification)
 }
 
 fn verify_with_lean(
     py: Python<'_>,
-    input: &KernelInput,
-    spec: &SpecInput,
+    kernel_input: &KernelInput,
+    spec_input: &SpecInput,
     backend: &LeanBackend,
 ) -> PyResult<Py<KernelVerificationPy>> {
     // Measure total runtime so LeanProof can compute pre-prover preparation time.
-    let started = Instant::now();
-    let verified = py
-        .detach(|| revolta_pipeline::verify_kernel(input, spec, backend))
-        .map_err(pipeline_error)?;
-    KernelVerificationPy::from_lean(py, verified, started.elapsed())
+    let start_time = Instant::now();
+    let verification = py
+        .detach(|| revolta_pipeline::verify_kernel(kernel_input, spec_input, backend))
+        .map_err(to_py_error)?;
+    KernelVerificationPy::from_lean(py, verification, start_time.elapsed())
 }

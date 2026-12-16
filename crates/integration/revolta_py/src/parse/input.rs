@@ -8,18 +8,18 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use revolta_pipeline::{KernelInput, LaunchSource, SpecInput, SpecSource};
 
-use crate::error::revolta_error;
+use crate::error::to_revolta_error;
 
 /// Kernel launch configuration: either a JSON file path or a Python dict.
 #[derive(FromPyObject)]
-pub(crate) enum LaunchArg {
+pub(crate) enum LaunchConfig {
     Path(PathBuf),
     Dict(Py<PyDict>),
 }
 
 pub(crate) fn set_log_level(log_level: &str) -> PyResult<()> {
-    let filter = log_level.parse::<LevelFilter>().map_err(revolta_error)?;
-    log::set_max_level(filter);
+    let level = log_level.parse::<LevelFilter>().map_err(to_revolta_error)?;
+    log::set_max_level(level);
     Ok(())
 }
 
@@ -27,14 +27,14 @@ pub(crate) fn parse_kernel_input(
     py: Python<'_>,
     path: PathBuf,
     kernel: Option<String>,
-    config: Option<LaunchArg>,
+    config: Option<LaunchConfig>,
 ) -> PyResult<KernelInput> {
     let launch = match config {
         None => LaunchSource::None,
-        Some(LaunchArg::Path(launch_path)) => LaunchSource::File(launch_path),
-        Some(LaunchArg::Dict(dict)) => {
-            let json = py.import("json")?.call_method1("dumps", (dict.bind(py),))?;
-            LaunchSource::Json(json.extract()?)
+        Some(LaunchConfig::Path(launch_path)) => LaunchSource::File(launch_path),
+        Some(LaunchConfig::Dict(dict)) => {
+            let json_text = py.import("json")?.call_method1("dumps", (dict.bind(py),))?;
+            LaunchSource::Json(json_text.extract()?)
         }
     };
 
