@@ -912,14 +912,14 @@ impl WaveRegisters {
             self.check_scalar_destination(reg)?;
         }
         // The first SGPR holds lanes 0–31; the second holds lanes 32–63.
-        for (reg, bits) in pair.into_iter().zip(conditions.chunks_exact(32)) {
+        for (reg, bits) in pair.into_iter().zip(conditions.as_chunks::<32>().0) {
             // Pack known comparison results into a word; keep predicates if any bit is unknown.
             let word = bits.iter().enumerate().try_fold(0u32, |word, (i, &bit)| {
                 arena.as_bool(bit).map(|bit| word | (u32::from(bit) << i))
             });
             let value = match word {
                 Some(word) => ScalarValue::Word(RegValue::Ready(arena.int(i64::from(word)))),
-                None => ScalarValue::LaneMask(bits.into()),
+                None => ScalarValue::LaneMask(Box::new(*bits)),
             };
             self.set_scalar(usize::from(reg.0), value);
         }

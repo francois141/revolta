@@ -8,8 +8,7 @@ use revolta_pipeline::{CanonicalBackend, LeanBackend, LeanProver};
 
 use crate::error::to_revolta_error;
 
-const LEAN_TOOL_SERVER_SCRIPT: &str =
-    "import sys, revolta; revolta._serve_lean_tools(sys.argv[1])";
+const LEAN_TOOL_SERVER_SCRIPT: &str = "import sys, revolta; revolta._serve_lean_tools(sys.argv[1])";
 
 pub(crate) enum SolverBackend {
     Canonical(CanonicalBackend),
