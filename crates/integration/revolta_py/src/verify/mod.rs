@@ -1,7 +1,7 @@
-//! Python verification entry points.
+//! Kernel verification entry points.
 
 mod kernel;
-mod lean;
+mod race;
 
-pub(crate) use kernel::{verify_kernel, verify_race};
-pub(crate) use lean::{check_lean_proof, serve_lean_tools};
+pub(crate) use kernel::verify_kernel;
+pub(crate) use race::verify_race;

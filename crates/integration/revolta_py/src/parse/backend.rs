@@ -6,11 +6,12 @@ use pyo3::prelude::*;
 use revolta_lean::{ClaudeCode, ToolServer};
 use revolta_pipeline::{CanonicalBackend, LeanBackend, LeanProver};
 
-use crate::error::revolta_error;
+use crate::error::to_revolta_error;
 
-const SERVE_TOOLS_SNIPPET: &str = "import sys, revolta; revolta._serve_lean_tools(sys.argv[1])";
+const LEAN_TOOL_SERVER_SCRIPT: &str =
+    "import sys, revolta; revolta._serve_lean_tools(sys.argv[1])";
 
-pub(crate) enum BackendConfig {
+pub(crate) enum SolverBackend {
     Canonical(CanonicalBackend),
     Lean(Box<LeanBackend>),
 }
@@ -32,34 +33,34 @@ pub(crate) struct LeanArgs {
     pub(crate) max_turns: u32,
 }
 
-pub(crate) fn parse_backend(
+pub(crate) fn parse_solver_backend(
     py: Python<'_>,
-    backend: &str,
+    backend_name: &str,
     canonical: CanonicalArgs,
     lean: LeanArgs,
-) -> PyResult<BackendConfig> {
-    let has_lean_opts =
+) -> PyResult<SolverBackend> {
+    let has_lean_options =
         lean.tolerance.is_some() || lean.input_bound.is_some() || lean.output_dir.is_some();
-    let has_canonical_opts =
+    let has_canonical_options =
         canonical.sample != 0 || canonical.verify_numeric || !canonical.rewrites;
 
-    match backend {
-        "canonical" if has_lean_opts => Err(revolta_error(
+    match backend_name {
+        "canonical" if has_lean_options => Err(to_revolta_error(
             "tolerance, input_bound and output_dir need backend=\"lean\"",
         )),
-        "lean" if has_canonical_opts => Err(revolta_error(
+        "lean" if has_canonical_options => Err(to_revolta_error(
             "sample, verify_numeric and rewrites need backend=\"canonical\"",
         )),
         "canonical" => {
-            let backend = CanonicalBackend::new(
+            let solver = CanonicalBackend::new(
                 canonical.sample,
                 canonical.verify_numeric,
                 canonical.rewrites,
             );
-            Ok(BackendConfig::Canonical(backend))
+            Ok(SolverBackend::Canonical(solver))
         }
-        "lean" => build_lean_backend(py, lean).map(|b| BackendConfig::Lean(Box::new(b))),
-        other => Err(revolta_error(format!(
+        "lean" => build_lean_backend(py, lean).map(|solver| SolverBackend::Lean(Box::new(solver))),
+        other => Err(to_revolta_error(format!(
             "backend `{other}` is not \"canonical\" or \"lean\""
         ))),
     }
@@ -70,13 +71,13 @@ fn build_lean_backend(py: Python<'_>, args: LeanArgs) -> PyResult<LeanBackend> {
     let tolerance = args.tolerance.as_deref();
     let input_bound = args.input_bound.as_deref();
 
-    let Some(directory) = args.output_dir else {
-        return LeanBackend::new(tolerance, input_bound, None).map_err(revolta_error);
+    let Some(output_dir) = args.output_dir else {
+        return LeanBackend::new(tolerance, input_bound, None).map_err(to_revolta_error);
     };
 
-    let server = ToolServer {
+    let tool_server = ToolServer {
         program: py.import("sys")?.getattr("executable")?.extract()?,
-        args: vec!["-c".to_string(), SERVE_TOOLS_SNIPPET.to_string()],
+        args: vec!["-c".to_string(), LEAN_TOOL_SERVER_SCRIPT.to_string()],
     };
     let agent = ClaudeCode::new(
         args.claude.as_deref(),
@@ -84,9 +85,9 @@ fn build_lean_backend(py: Python<'_>, args: LeanArgs) -> PyResult<LeanBackend> {
         &args.effort,
         args.max_turns,
     )
-    .map_err(revolta_error)?;
-    let prover = LeanProver::new(directory, args.lean_project.as_deref(), agent, server)
-        .map_err(revolta_error)?;
+    .map_err(to_revolta_error)?;
+    let prover = LeanProver::new(output_dir, args.lean_project.as_deref(), agent, tool_server)
+        .map_err(to_revolta_error)?;
 
-    LeanBackend::new(tolerance, input_bound, Some(prover)).map_err(revolta_error)
+    LeanBackend::new(tolerance, input_bound, Some(prover)).map_err(to_revolta_error)
 }

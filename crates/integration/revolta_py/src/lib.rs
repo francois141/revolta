@@ -3,14 +3,15 @@
 use pyo3::prelude::*;
 
 mod error;
-mod output;
+mod lean_tools;
 mod parse;
+mod result;
 mod verify;
 
 use error::{EquivalenceError, GraphCheckError, RevoltaError};
 
 #[pymodule]
-fn revolta(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn revolta(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     if env_logger::Builder::new()
         .filter_level(log::LevelFilter::Trace)
         .format_timestamp_secs()
@@ -21,20 +22,20 @@ fn revolta(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
         log::set_max_level(log::LevelFilter::Warn);
     }
 
-    m.add_class::<output::RaceVerificationPy>()?;
-    m.add_class::<output::KernelVerificationPy>()?;
-    m.add_class::<output::LeanCheckPy>()?;
-    m.add_class::<output::LeanProofPy>()?;
+    module.add_class::<result::RaceVerificationPy>()?;
+    module.add_class::<result::KernelVerificationPy>()?;
+    module.add_class::<result::LeanCheckPy>()?;
+    module.add_class::<result::LeanProofPy>()?;
 
-    m.add_function(wrap_pyfunction!(verify::verify_race, m)?)?;
-    m.add_function(wrap_pyfunction!(verify::verify_kernel, m)?)?;
-    m.add_function(wrap_pyfunction!(verify::check_lean_proof, m)?)?;
-    m.add_function(wrap_pyfunction!(verify::serve_lean_tools, m)?)?;
-    m.add("DEFAULT_PROVE_MODEL", revolta_lean::DEFAULT_MODEL)?;
+    module.add_function(wrap_pyfunction!(verify::verify_race, module)?)?;
+    module.add_function(wrap_pyfunction!(verify::verify_kernel, module)?)?;
+    module.add_function(wrap_pyfunction!(lean_tools::check_lean_proof, module)?)?;
+    module.add_function(wrap_pyfunction!(lean_tools::serve_lean_tools, module)?)?;
+    module.add("DEFAULT_PROVE_MODEL", revolta_lean::DEFAULT_MODEL)?;
 
-    m.add("RevoltaError", py.get_type::<RevoltaError>())?;
-    m.add("GraphCheckError", py.get_type::<GraphCheckError>())?;
-    m.add("EquivalenceError", py.get_type::<EquivalenceError>())?;
+    module.add("RevoltaError", py.get_type::<RevoltaError>())?;
+    module.add("GraphCheckError", py.get_type::<GraphCheckError>())?;
+    module.add("EquivalenceError", py.get_type::<EquivalenceError>())?;
 
     Ok(())
 }

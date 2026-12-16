@@ -49,8 +49,9 @@ pub(crate) struct LeanProofPy {
 }
 
 impl LeanProofPy {
-    pub(super) fn from_proof(lean_proof: LeanProof, elapsed: Duration) -> Self {
-        let preparation = elapsed.saturating_sub(lean_proof.duration + lean_proof.final_check);
+    pub(super) fn from_proof(lean_proof: LeanProof, total_elapsed: Duration) -> Self {
+        let preparation_time =
+            total_elapsed.saturating_sub(lean_proof.duration + lean_proof.final_check);
         let agent = lean_proof.agent;
         let check = lean_proof.check;
         let checking_seconds = agent.checking().as_secs_f64();
@@ -70,7 +71,7 @@ impl LeanProofPy {
             summary: agent.summary,
             turns: agent.turns,
             duration_seconds: lean_proof.duration.as_secs_f64(),
-            preparation_seconds: preparation.as_secs_f64(),
+            preparation_seconds: preparation_time.as_secs_f64(),
             check_seconds,
             checking_seconds,
             final_check_seconds: lean_proof.final_check.as_secs_f64(),

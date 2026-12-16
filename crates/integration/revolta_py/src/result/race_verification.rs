@@ -14,7 +14,7 @@ pub(crate) struct RaceVerificationPy {
     pub(crate) race_verdict: String,
     #[pyo3(get)]
     pub(crate) report: String,
-    written: Result<SymbolicOutputs, String>,
+    symbolic_outputs: Result<SymbolicOutputs, String>,
 }
 
 #[pymethods]
@@ -22,7 +22,7 @@ impl RaceVerificationPy {
     /// Symbolic expressions written to each output array, omitting unwritten elements.
     #[getter]
     fn outputs(&self) -> Vec<(String, Vec<(u64, String)>)> {
-        self.map_outputs(|w, i, expr| (i, w.arena.display_expr(expr)))
+        self.map_outputs(|outputs, index, expr| (index, outputs.arena.display_expr(expr)))
     }
 
     /// Indices of the elements written in each output array, without rendering expressions.
@@ -44,32 +44,35 @@ impl RaceVerificationPy {
     pub(crate) fn from_analyzed(kernel: AnalyzedKernel) -> Self {
         let isa = kernel.isa.to_string();
         let race_verdict = kernel.run.report.verdict_overall().name().to_string();
-        let outputs = OutputsRendering::new(&kernel.run.outputs, DEFAULT_OUTPUTS_SHOWN);
-        let graph = kernel.graph(ListedChecks::Every);
-        let report = format!("{isa} kernel\n{outputs}\n{graph}");
+        let rendered_outputs = OutputsRendering::new(&kernel.run.outputs, DEFAULT_OUTPUTS_SHOWN);
+        let rendered_graph = kernel.graph(ListedChecks::Every);
+        let report = format!("{isa} kernel\n{rendered_outputs}\n{rendered_graph}");
 
         Self {
             isa,
             race_verdict,
             report,
-            written: kernel.run.outputs,
+            symbolic_outputs: kernel.run.outputs,
         }
     }
 
     fn map_outputs<T>(
         &self,
-        f: impl Fn(&SymbolicOutputs, u64, ExprId) -> T,
+        map_element: impl Fn(&SymbolicOutputs, u64, ExprId) -> T,
     ) -> Vec<(String, Vec<T>)> {
-        let Ok(written) = &self.written else {
+        let Ok(symbolic_outputs) = &self.symbolic_outputs else {
             return Vec::new();
         };
 
-        written
+        symbolic_outputs
             .outputs
             .iter()
-            .map(|(name, elements)| {
-                let mapped = elements.iter().map(|&(i, e)| f(written, i, e)).collect();
-                (name.clone(), mapped)
+            .map(|(array_name, elements)| {
+                let mapped = elements
+                    .iter()
+                    .map(|&(index, expr)| map_element(symbolic_outputs, index, expr))
+                    .collect();
+                (array_name.clone(), mapped)
             })
             .collect()
     }

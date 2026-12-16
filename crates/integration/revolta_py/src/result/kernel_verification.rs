@@ -6,8 +6,8 @@ use pyo3::prelude::*;
 use revolta_pipeline::{AnalyzedKernel, CanonicalSolution, KernelVerification, LeanSolution};
 use serde::Serialize;
 
-use super::lean::LeanProofPy;
-use super::race::RaceVerificationPy;
+use super::lean_proof::LeanProofPy;
+use super::race_verification::RaceVerificationPy;
 
 /// Combined race and spec-equivalence result returned by `verify_kernel`.
 #[pyclass(name = "KernelVerification", extends = RaceVerificationPy)]
@@ -35,78 +35,84 @@ impl KernelVerificationPy {
 impl KernelVerificationPy {
     pub(crate) fn from_canonical(
         py: Python<'_>,
-        verified: KernelVerification<CanonicalSolution>,
+        verification: KernelVerification<CanonicalSolution>,
     ) -> PyResult<Py<Self>> {
-        let counts = &verified.solution.report;
-        let spec_verdict = if counts.elements_checked == counts.elements_total {
+        let report = &verification.solution.report;
+        let spec_verdict = if report.elements_checked == report.elements_total {
             "EQUIVALENT"
         } else {
             "SAMPLED_EQUIVALENT"
         };
 
-        BackendOutput {
+        SolverResult {
             backend: "canonical",
             spec_verdict,
-            footer: verified.report().to_string(),
-            lean: None,
-            statements: None,
+            solver_report: verification.report().to_string(),
+            lean_module: None,
+            statement_count: None,
             proof: None,
         }
-        .into_py(py, verified.kernel)
+        .into_kernel_verification(py, verification.kernel)
     }
 
     pub(crate) fn from_lean(
         py: Python<'_>,
-        verified: KernelVerification<LeanSolution>,
-        elapsed: Duration,
+        verification: KernelVerification<LeanSolution>,
+        total_elapsed: Duration,
     ) -> PyResult<Py<Self>> {
-        let solution = verified.solution;
-        let footer = solution.to_string();
+        let solution = verification.solution;
+        let solver_report = solution.to_string();
         let spec_verdict = match &solution.proof {
             Some(proof) if proof.check.proved => "PROVED",
             Some(_) => "UNPROVEN",
             None => "NOT_CHECKED",
         };
 
-        BackendOutput {
+        SolverResult {
             backend: "lean",
             spec_verdict,
-            footer,
-            lean: Some(solution.challenge.module),
-            statements: Some(solution.challenge.statements),
-            proof: solution.proof.map(|p| LeanProofPy::from_proof(*p, elapsed)),
+            solver_report,
+            lean_module: Some(solution.challenge.module),
+            statement_count: Some(solution.challenge.statements),
+            proof: solution
+                .proof
+                .map(|proof| LeanProofPy::from_proof(*proof, total_elapsed)),
         }
-        .into_py(py, verified.kernel)
+        .into_kernel_verification(py, verification.kernel)
     }
 }
 
 // Solver-specific fields collected before wrapping with the base RaceVerification.
-struct BackendOutput {
+struct SolverResult {
     backend: &'static str,
     spec_verdict: &'static str,
-    footer: String,
-    lean: Option<String>,
-    statements: Option<usize>,
+    solver_report: String,
+    lean_module: Option<String>,
+    statement_count: Option<usize>,
     proof: Option<LeanProofPy>,
 }
 
-impl BackendOutput {
-    fn into_py(self, py: Python<'_>, kernel: AnalyzedKernel) -> PyResult<Py<KernelVerificationPy>> {
-        let mut base = RaceVerificationPy::from_analyzed(kernel);
-        base.report = format!("{}\n{}", base.report, self.footer);
+impl SolverResult {
+    fn into_kernel_verification(
+        self,
+        py: Python<'_>,
+        kernel: AnalyzedKernel,
+    ) -> PyResult<Py<KernelVerificationPy>> {
+        let mut race_result = RaceVerificationPy::from_analyzed(kernel);
+        race_result.report = format!("{}\n{}", race_result.report, self.solver_report);
 
-        let summary = VerificationSummary::render(&base, &self);
-        let proof = self.proof.map(|p| Py::new(py, p)).transpose()?;
+        let summary = VerificationSummary::to_json_string(&race_result, &self);
+        let proof = self.proof.map(|proof| Py::new(py, proof)).transpose()?;
 
-        let result = KernelVerificationPy {
+        let kernel_result = KernelVerificationPy {
             backend: self.backend.to_string(),
             spec_verdict: self.spec_verdict.to_string(),
-            lean: self.lean,
-            statements: self.statements,
+            lean: self.lean_module,
+            statements: self.statement_count,
             proof,
             summary,
         };
-        Py::new(py, (result, base))
+        Py::new(py, (kernel_result, race_result))
     }
 }
 
@@ -128,17 +134,17 @@ struct VerificationSummary {
 }
 
 impl VerificationSummary {
-    fn render(base: &RaceVerificationPy, output: &BackendOutput) -> String {
-        let proof = output.proof.as_ref();
+    fn to_json_string(race_result: &RaceVerificationPy, solver_result: &SolverResult) -> String {
+        let proof = solver_result.proof.as_ref();
         let summary = Self {
-            isa: base.isa.clone(),
-            backend: output.backend.to_string(),
-            race_verdict: base.race_verdict.clone(),
-            spec_verdict: output.spec_verdict.to_string(),
-            statements: output.statements,
-            proved: proof.map(|p| p.proved),
-            proved_statements: proof.map(|p| p.proved_statements),
-            proof: proof.map(|p| p.proof.display().to_string()),
+            isa: race_result.isa.clone(),
+            backend: solver_result.backend.to_string(),
+            race_verdict: race_result.race_verdict.clone(),
+            spec_verdict: solver_result.spec_verdict.to_string(),
+            statements: solver_result.statement_count,
+            proved: proof.map(|proof| proof.proved),
+            proved_statements: proof.map(|proof| proof.proved_statements),
+            proof: proof.map(|proof| proof.proof.display().to_string()),
         };
         serde_json::to_string_pretty(&summary).expect("infallible summary JSON serialization")
     }
