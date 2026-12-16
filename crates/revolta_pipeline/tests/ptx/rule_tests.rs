@@ -3,9 +3,9 @@
 
 use crate::common;
 
-use revolta_graph::RuleViolation;
-use revolta_graph::{AccessMode, AsyncOpKind, EventId, EventKind, Space};
+use revolta_graph::{AccessMode, EventId, EventKind, RuleViolation, Scope, Space, Value};
 use revolta_ptx_analysis::PtxAnalysisConfig;
+use revolta_ptx_analysis::annotations::TMEM_COLS;
 
 use common::*;
 
@@ -64,7 +64,7 @@ fn test_tma_tensor_map_read_without_release_then_acquire() {
         );
         assert_eq!(
             side(g, tensor_map),
-            Side::effect(0, AccessMode::Read, AsyncOpKind::TensorCopy),
+            Side::effect(0, AccessMode::Read, "cp.async.bulk.tensor"),
             "{name}"
         );
         let EventKind::Access(a) = g.event(v.first).kind else {
@@ -122,11 +122,11 @@ fn test_tcgen05_alloc_sizes_unordered() {
 fn test_tcgen05_dealloc_with_an_unwaited_ld_or_st_is_rejected() {
     for (expected, (name, src)) in [
         (
-            Side::effect(0, AccessMode::Read, AsyncOpKind::Tcgen05Ld),
+            Side::effect(0, AccessMode::Read, "tcgen05.ld"),
             ptx_case!("check_failure/tcgen05_dealloc_with_an_unwaited_ld_or_st_is_rejected_ld"),
         ),
         (
-            Side::effect(0, AccessMode::Write, AsyncOpKind::Tcgen05St),
+            Side::effect(0, AccessMode::Write, "tcgen05.st"),
             ptx_case!("check_failure/tcgen05_dealloc_with_an_unwaited_ld_or_st_is_rejected_st"),
         ),
     ] {
@@ -159,18 +159,19 @@ fn test_tcgen05_allocation_never_freed_is_rejected() {
             PtxAnalysisConfig::new((32, 1, 1)),
             "TMEM lifetime",
         );
-        let allocs: Vec<(u32, u16)> = vs
-            .iter()
-            .map(|v| {
-                assert_eq!(v.second, None, "{name}");
-                let EventKind::TmemAlloc { num_cols, .. } =
-                    checked.analysis.graph.event(v.first).kind
-                else {
-                    panic!("{name}: event {} is not an allocation", v.first.0);
-                };
-                (thread(&checked, v.first), num_cols)
-            })
-            .collect();
-        assert_eq!(allocs, [(0, 32)], "{name}: warp 0's allocation never freed");
+        let [v] = &vs[..] else {
+            panic!("{name}: expected one violation, got {vs:?}");
+        };
+        assert_eq!(v.second, None, "{name}");
+        assert_eq!(thread(&checked, v.first), 0, "{name}");
+
+        let graph = &checked.analysis.graph;
+        assert_eq!(
+            graph.event(v.first).kind,
+            EventKind::Custom("tmem_alloc"),
+            "{name}"
+        );
+        assert_eq!(graph.check(v.check).scope, Scope::Resource(v.first));
+        assert_eq!(graph.property(v.first, &TMEM_COLS), Some(Value::Int(32)));
     }
 }

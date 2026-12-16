@@ -5,9 +5,7 @@ use std::fmt;
 
 use revolta_expr::FullOutputs;
 use revolta_expr::symbolic_full::ExprArena;
-use revolta_graph::{
-    AbortCause, EventGraph, InstructionInfo, ProgramPoint, Provenance, ThreadIx, ThreadUnit,
-};
+use revolta_graph::{AbortCause, EventGraph, InstructionInfo, ProgramPoint, Provenance, ThreadIdx};
 
 use crate::eval::{
     ArrayDef, EvalError, Interpreter, Terminal, WorkgroupLaunch, workgroup_coordinates,
@@ -191,7 +189,7 @@ fn graph_terminal(terminal: &Terminal) -> revolta_graph::Terminal {
     match terminal {
         Terminal::Completed => revolta_graph::Terminal::Completed,
         Terminal::Aborted { wave, pc, error } => revolta_graph::Terminal::Aborted {
-            thread: Some(ThreadIx(wave.0)),
+            thread: Some(ThreadIdx(wave.0)),
             pc: Some(ProgramPoint(pc.0)),
             cause: match error {
                 EvalError::UnsupportedInstruction => AbortCause::Unsupported,
@@ -216,8 +214,8 @@ fn provenance(kernel: &Kernel, lowered: &LoweredKernel, launch: &WorkgroupLaunch
     Provenance {
         kernel: lowered.name.clone(),
         block_dim: launch.workgroup_size,
-        unit: ThreadUnit::Wave { lanes: 64 },
         grid_dim: launch.grid_size,
+        thread_description: Some("waves of 64"),
         targets: vec![lowered.target.clone()],
         instructions,
     }

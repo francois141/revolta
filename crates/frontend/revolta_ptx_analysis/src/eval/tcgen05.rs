@@ -4,10 +4,11 @@
 //! `tcgen05.cp`, which copies such a matrix into Tensor Memory.
 
 use crate::eval::ThreadId;
+use crate::eval::async_op::AsyncOpKind;
 use crate::eval::error::{EvalError, EvalResult};
 use crate::eval::float_bits::{self};
 use crate::eval::interp::Interpreter;
-use crate::eval::record::AccessOrigin;
+use crate::eval::record::{AccessOrigin, IssuedOp, OperandRole, Proxy};
 use crate::eval::tcgen05_block_scale::{
     check_block_scaled_descriptor, decode_block_scaled_descriptor,
 };
@@ -20,7 +21,7 @@ use crate::ir::tcgen05::{
 };
 use crate::ir::{InstrId, MemSpace, Operand};
 use revolta_expr::symbolic_full::{ExprId, Real, Type, Width};
-use revolta_graph::{AccessMode, AsyncOpId, AsyncOpKind, OperandRole, Proxy};
+use revolta_graph::AccessMode;
 
 impl<'p> Interpreter<'p> {
     /// `tcgen05.mma.cta_group::1.kind::{f16,f8f6f4,mxf8f6f4}`: `D = A*B (+D)`,
@@ -332,7 +333,7 @@ impl<'p> Interpreter<'p> {
                     .map_err(|e| EvalError::from_tensor_mem(t, pc, e))?;
             }
         }
-        self.record_mma_issued(t, op);
+        self.record_mma_issued(t, op.id);
         Ok(())
     }
 
@@ -390,7 +391,7 @@ impl<'p> Interpreter<'p> {
         lanes.sort_unstable();
         let destination = (AccessMode::Write, OperandRole::Destination);
         self.record_tmem_lanes(op, t, destination, &lanes, (col_base, cols));
-        self.record_mma_issued(t, op);
+        self.record_mma_issued(t, op.id);
         Ok(())
     }
 
@@ -401,7 +402,7 @@ impl<'p> Interpreter<'p> {
         &mut self,
         t: ThreadId,
         pc: InstrId,
-        (op, role): (AsyncOpId, OperandRole),
+        (op, role): (IssuedOp, OperandRole),
         (desc, major, format): (&tcgen05_mma::MatrixDescriptor, Major, OperandFormat),
         rows: u32,
         k_dim: usize,
@@ -486,7 +487,7 @@ impl<'p> Interpreter<'p> {
         &mut self,
         t: ThreadId,
         pc: InstrId,
-        op: AsyncOpId,
+        op: IssuedOp,
         (base, offset): (&Operand, i64),
         (rows, k_dim): (u32, usize),
     ) -> EvalResult<Vec<ExprId>> {

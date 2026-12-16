@@ -12,7 +12,7 @@ use revolta_amd_analysis::{ArrayDef, ArrayKind, Element};
 use revolta_graph::AccessMode::{Read, Write};
 use revolta_graph::ConflictKind;
 use revolta_graph::GraphConclusion;
-use revolta_graph::{AsyncOpKind, EventKind, Space};
+use revolta_graph::{EventKind, GenerationCounter, Key, Space, SyncObjectKind, Value};
 
 use common::Side;
 use common::amd::{AmdChecked, amd_fixture, check_amd};
@@ -41,7 +41,48 @@ fn run_lds_sync(kernel: &str) -> AmdChecked {
 
 /// A wave's DS access.
 fn ds(wave: u32, mode: revolta_graph::AccessMode) -> Side {
-    Side::effect(wave, mode, AsyncOpKind::Ds)
+    Side::effect(wave, mode, "ds")
+}
+
+#[test]
+fn the_workgroup_barrier_reuses_a_counter_and_wave_waits_do_not() {
+    let run = run_lds_sync("two_rounds");
+    let graph = &run.analysis.graph;
+    let barrier = graph
+        .objects()
+        .values()
+        .find(|object| matches!(object.kind, SyncObjectKind::NamedBarrier { .. }))
+        .expect("a workgroup barrier");
+    assert_eq!(barrier.counter, GenerationCounter::Reusable);
+
+    let waits: Vec<_> = graph
+        .objects()
+        .values()
+        .filter(|object| matches!(object.kind, SyncObjectKind::AsyncGroupWait { .. }))
+        .collect();
+    assert!(!waits.is_empty());
+    assert!(
+        waits
+            .iter()
+            .all(|object| object.counter == GenerationCounter::None)
+    );
+}
+
+#[test]
+fn the_dump_identifies_lds_accesses_by_wave() {
+    let run = run_lds_sync("exchange");
+    assert_eq!(run.report.conclusion(), GraphConclusion::Verified);
+    assert_eq!(run.analysis.graph.threads(), 2);
+
+    let dump = run.analysis.graph.dump();
+    assert!(dump.contains("threads are waves of 64\n"));
+    assert!(dump.contains("write ordinary shared by t0 "));
+    assert!(dump.contains("read ordinary shared by t1 "));
+    assert!(dump.contains(r#"wait-groups t0 family="s_waitcnt""#));
+    assert!(!dump.contains("bulk_wait_scope="));
+    assert!(!dump.contains("pending_tx="));
+    assert!(!dump.contains(" proxy="));
+    assert!(!dump.contains(" operand_role="));
 }
 
 // Test that LDS exchanges verify when waits complete the accesses before each barrier.
@@ -177,6 +218,7 @@ fn only_active_lanes_access_lds() {
         if let EventKind::Access(access) = ev.kind
             && graph.access(access).space == Space::Shared
         {
+            assert_eq!(graph.property(event, &Key::ASYNC), Some(Value::text("ds")));
             match common::side(graph, event).mode {
                 Write => writes += 1,
                 Read => reads += 1,

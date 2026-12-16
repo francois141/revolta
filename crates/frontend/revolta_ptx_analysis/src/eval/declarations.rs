@@ -1,28 +1,17 @@
 //! The orders PTX hardware performs with no synchronization the graph records, declared over
-//! the events' properties (`revolta_graph::InOrder`). The keys below are the facts the recorder
-//! annotates that the intrinsic properties do not show. What a kernel must establish itself is
-//! a custom check: see `rules.rs`.
+//! the events' properties (`revolta_graph::InOrder`).
 
-use revolta_graph::{
-    GraphBuilder, InOrder, Key, Pairing, Path, Pattern, Placement, Provenance, Step, Value,
-};
+use revolta_graph::{GraphBuilder, InOrder, Key, Pairing, Path, Pattern, Placement, Step, Value};
 
-/// The warp of a `tcgen05.ld` or `tcgen05.st` effect, whose pairs PTX ISA 9.7.18.6.2 pipelines.
-pub(in crate::eval) const TCGEN05_PIPELINE: Key = Key::of("tcgen05_pipeline");
+use crate::annotations::{FENCE, TCGEN05_ACCUMULATOR, TCGEN05_OPERAND, TCGEN05_PIPELINE};
+use crate::eval::async_op::AsyncOpKind;
+use crate::eval::fence::BEFORE_THREAD_SYNC;
+use crate::eval::tensor_memory::TENSOR_MEMORY;
 
-/// The accumulator chain of a `tcgen05.mma` accumulator effect: its issuing thread and `D`.
-pub(in crate::eval) const TCGEN05_ACCUMULATOR: Key = Key::of("tcgen05_accumulator");
-
-/// Marks a `tcgen05.mma`'s Tensor Memory operand reads (`[a-tmem]`, `scale_A`, `scale_B`).
-pub(in crate::eval) const TCGEN05_OPERAND: Key = Key::of("tcgen05_operand");
-
-/// The graph builder of a PTX run, every hardware order declared.
-pub(in crate::eval) fn graph_builder(provenance: Provenance) -> GraphBuilder {
-    let mut graph = GraphBuilder::new(provenance);
+pub(in crate::eval) fn declare_orders(graph: &mut GraphBuilder) {
     for in_order in tcgen05_pipelines() {
         graph.declare(in_order);
     }
-    graph
 }
 
 fn text(t: &'static str) -> Value {
@@ -38,13 +27,13 @@ fn kind(name: &'static str) -> Pattern {
 /// observed; `tcgen05.fence::after_thread_sync` is not required.
 fn tcgen05_pipelines() -> impl Iterator<Item = InOrder> {
     let before_thread_sync = || {
-        let fence = Pattern::new().with(Key::FENCE, text("tcgen05.before_thread_sync"));
+        let fence = kind("fence").with(FENCE, text(BEFORE_THREAD_SYNC));
         Some(Path(vec![Step::new(fence, Placement::OnFirst)]))
     };
-    let tensor = || kind("access").with(Key::SPACE, text("tensor"));
+    let tensor = || kind("access").with(Key::SPACE, text(TENSOR_MEMORY.name));
     let loads_stores = kind("access").having(TCGEN05_PIPELINE);
     let accumulator = kind("access").having(TCGEN05_ACCUMULATOR);
-    let copy = || tensor().with(Key::ASYNC, text("tcgen05.cp"));
+    let copy = || tensor().with(Key::ASYNC, text(AsyncOpKind::Tcgen05Cp.name()));
     let operand = || kind("access").having(TCGEN05_OPERAND);
     let in_order = |name: &str, first, second, scope, through| InOrder {
         name: name.to_string(),

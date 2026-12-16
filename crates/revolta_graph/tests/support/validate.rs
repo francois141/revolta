@@ -5,14 +5,14 @@ use std::collections::HashMap;
 use revolta_graph::{
     AccessId, AccessMode, CollectiveSide, ContributionKind, EventGraph, EventId, EventKind,
     ExecContext, Footprint, GenerationId, GenerationKind, Space, SyncObjectId, SyncObjectKind,
-    Terminal, ThreadIx,
+    Terminal, ThreadIdx,
 };
 
 /// What tells two generations of one object at one index apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum IndexSlot {
     Plain,
-    /// An mbarrier's pre-init phase shares index 0 with its phase 0.
+    /// Pre-init shares index 0 with the first phase.
     PreInit,
     Side(CollectiveSide),
 }
@@ -60,7 +60,7 @@ fn validate_contexts(graph: &EventGraph, d: &mut Defects) {
         match ev.ctx {
             ExecContext::Thread(t) if t.0 >= threads => d.at(
                 id,
-                format!("thread {} is outside the CTA's {} threads", t.0, threads),
+                format!("thread {} is outside the graph's {} threads", t.0, threads),
             ),
             ExecContext::Thread(_) => {
                 if matches!(
@@ -119,7 +119,10 @@ fn validate_accesses(graph: &EventGraph, d: &mut Defects) -> HashMap<AccessId, E
             );
         }
         if acc.attributed.0 >= graph.threads() {
-            d.at(id, "access attributed outside the CTA".to_string());
+            d.at(
+                id,
+                "access attributed to a thread outside the graph".to_string(),
+            );
         }
         match (acc.mode, acc.value) {
             (AccessMode::Write, None) => d.at(id, "a write without a stored value".to_string()),
@@ -129,23 +132,13 @@ fn validate_accesses(graph: &EventGraph, d: &mut Defects) -> HashMap<AccessId, E
             }
             _ => {}
         }
-        let shape_ok = match acc.footprint {
-            Footprint::Bytes { addr, width } => {
-                acc.space != Space::Tensor
-                    && width > 0
-                    && u128::from(addr) + u128::from(width) <= u128::from(u64::MAX) + 1
+        let shape_ok = match (acc.space, acc.footprint) {
+            (Space::Global | Space::Shared, Footprint::Bytes { addr, width }) => {
+                width > 0 && u128::from(addr) + u128::from(width) <= u128::from(u64::MAX) + 1
             }
-            Footprint::Tensor {
-                lane,
-                lanes,
-                col: _,
-                cols,
-            } => {
-                acc.space == Space::Tensor
-                    && lanes > 0
-                    && cols > 0
-                    && u32::from(lane) + u32::from(lanes) <= 128
-            }
+            (Space::Grid(grid), Footprint::Rectangle(rect)) => rect.fits(grid),
+            (Space::Grid(_), Footprint::Bytes { .. })
+            | (Space::Global | Space::Shared, Footprint::Rectangle(_)) => false,
         };
         if !shape_ok {
             d.at(
@@ -171,7 +164,7 @@ fn validate_program_order(graph: &EventGraph, d: &mut Defects) {
             expected[t.0 as usize].push(id);
         }
     }
-    for t in (0..graph.threads()).map(ThreadIx) {
+    for t in (0..graph.threads()).map(ThreadIdx) {
         let order = graph.program_order(t);
         if order != expected[t.0 as usize].as_slice() {
             d.global(format!(
@@ -237,7 +230,7 @@ fn validate_async_ops(
             let listed = graph.generations().get(g).is_some_and(|genr| {
                 genr.contributions.iter().any(|c| {
                     Some(c.event) == a.completion
-                        && matches!(c.kind, ContributionKind::AsyncCompletion { op: o, .. } if o == op)
+                        && c.kind == ContributionKind::AsyncCompletion { op }
                 })
             });
             if !listed {
@@ -289,26 +282,17 @@ fn validate_generations(graph: &EventGraph, d: &mut Defects) {
                 GenerationKind::Barrier { .. },
                 SyncObjectKind::NamedBarrier { .. }
             ) | (
-                GenerationKind::MbarrierPhase | GenerationKind::MbarrierPreInit,
-                SyncObjectKind::Mbarrier { .. }
+                GenerationKind::Phase | GenerationKind::PreInit,
+                SyncObjectKind::PhasedBarrier { .. }
             ) | (
                 GenerationKind::Collective { .. },
-                SyncObjectKind::WarpCollective { .. }
-            ) | (
-                GenerationKind::Collective { .. },
-                SyncObjectKind::WarpgroupCollective { .. }
+                SyncObjectKind::Collective
             ) | (
                 GenerationKind::AsyncGroupWait { .. },
                 SyncObjectKind::AsyncGroupWait { .. }
             ) | (
-                GenerationKind::BulkGroupWait { .. },
-                SyncObjectKind::BulkGroupWait { .. }
-            ) | (
                 GenerationKind::Dependency,
                 SyncObjectKind::Dependency { .. }
-            ) | (
-                GenerationKind::ClusterBarrierPhase,
-                SyncObjectKind::ClusterBarrier
             )
         );
         if !kind_ok {
@@ -319,16 +303,19 @@ fn validate_generations(graph: &EventGraph, d: &mut Defects) {
         }
         let slot = match genr.kind {
             GenerationKind::Collective { side, .. } => IndexSlot::Side(side),
-            GenerationKind::MbarrierPreInit => IndexSlot::PreInit,
+            GenerationKind::PreInit => IndexSlot::PreInit,
             _ => IndexSlot::Plain,
         };
-        if genr.kind == GenerationKind::MbarrierPreInit
-            && (genr.index != 0 || !genr.contributions.is_empty() || genr.completion.is_none())
-        {
-            d.global(format!(
-                "pre-init generation {} is not an uncontributed, completed index 0",
-                g.0
-            ));
+        if genr.kind == GenerationKind::PreInit {
+            if graph.object(genr.object).init.is_none() {
+                d.global(format!("pre-init generation {} has no object init", g.0));
+            }
+            if genr.index != 0 || !genr.contributions.is_empty() || genr.completion.is_none() {
+                d.global(format!(
+                    "pre-init generation {} is not an uncontributed, completed index 0",
+                    g.0
+                ));
+            }
         }
         if let Some(other) = seen_index.insert((genr.object, genr.index, slot), g) {
             d.global(format!(
@@ -347,15 +334,14 @@ fn validate_generations(graph: &EventGraph, d: &mut Defects) {
             let ok = match c.kind {
                 ContributionKind::Blocking
                 | ContributionKind::Arrival { .. }
-                | ContributionKind::CompleteTx { .. }
-                | ContributionKind::ExpectTx { .. } => {
+                | ContributionKind::CounterUpdate => {
                     ev.kind == EventKind::Contribute(g) && matches!(ev.ctx, ExecContext::Thread(_))
                 }
                 ContributionKind::Exited => {
                     ev.kind == EventKind::Exit && matches!(ev.ctx, ExecContext::Thread(_))
                 }
                 ContributionKind::FenceRelease => matches!(ev.ctx, ExecContext::Thread(_)),
-                ContributionKind::AsyncCompletion { op, .. } => {
+                ContributionKind::AsyncCompletion { op } => {
                     ev.kind == EventKind::AsyncComplete(op)
                         && graph
                             .async_ops()
@@ -460,19 +446,22 @@ fn validate_objects(graph: &EventGraph, d: &mut Defects) {
         }
     }
     for (id, ev) in graph.events().iter() {
-        if let EventKind::WaitStart { object, .. } = ev.kind
+        if let EventKind::WaitStart { object } = ev.kind
             && !matches!(
                 graph.objects().get(object).map(|o| &o.kind),
-                Some(SyncObjectKind::Mbarrier { .. })
+                Some(SyncObjectKind::PhasedBarrier { .. })
             )
         {
-            d.at(id, "a wait on something other than an mbarrier".to_string());
+            d.at(
+                id,
+                "a wait on something other than a phased barrier".to_string(),
+            );
         }
     }
 }
 
 fn validate_terminal(graph: &EventGraph, d: &mut Defects) {
-    let exited = |t: ThreadIx| {
+    let exited = |t: ThreadIdx| {
         graph
             .program_order(t)
             .last()
@@ -480,7 +469,7 @@ fn validate_terminal(graph: &EventGraph, d: &mut Defects) {
     };
     match graph.terminal() {
         Terminal::Completed => {
-            for t in (0..graph.threads()).map(ThreadIx) {
+            for t in (0..graph.threads()).map(ThreadIdx) {
                 if !exited(t) {
                     d.global(format!(
                         "execution completed but thread {} never exited",
@@ -493,12 +482,12 @@ fn validate_terminal(graph: &EventGraph, d: &mut Defects) {
             let mut listed = vec![0u32; graph.threads() as usize];
             for b in blocked {
                 if b.thread.0 >= graph.threads() {
-                    d.global("a blocked thread outside the CTA".to_string());
+                    d.global("a blocked thread outside the graph".to_string());
                     continue;
                 }
                 listed[b.thread.0 as usize] += 1;
             }
-            for t in (0..graph.threads()).map(ThreadIx) {
+            for t in (0..graph.threads()).map(ThreadIdx) {
                 let n = listed[t.0 as usize];
                 match (exited(t), n) {
                     (true, 0) | (false, 1) => {}

@@ -1,0 +1,46 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AsyncOpKind {
+    CpAsync,
+    BulkCopy,
+    TensorCopy,
+    /// A bulk wait with `.read` completes the shared reads but leaves the global writes pending.
+    TensorStoreRead,
+    TensorStoreWrite,
+    ClcResponse,
+    Tcgen05Mma,
+    Tcgen05Cp,
+    Tcgen05Ld,
+    Tcgen05St,
+}
+
+impl AsyncOpKind {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::CpAsync => "cp.async",
+            Self::BulkCopy => "cp.async.bulk",
+            Self::TensorCopy => "cp.async.bulk.tensor",
+            Self::TensorStoreRead => "cp.async.bulk.tensor (store, shared reads)",
+            Self::TensorStoreWrite => "cp.async.bulk.tensor (store, global writes)",
+            Self::ClcResponse => "clusterlaunchcontrol.try_cancel",
+            Self::Tcgen05Mma => "tcgen05.mma",
+            Self::Tcgen05Cp => "tcgen05.cp",
+            Self::Tcgen05Ld => "tcgen05.ld",
+            Self::Tcgen05St => "tcgen05.st",
+        }
+    }
+
+    pub(super) fn dump_name(self) -> &'static str {
+        match self {
+            Self::CpAsync => "cp-async",
+            Self::BulkCopy => "bulk-copy",
+            Self::TensorCopy => "tensor-copy",
+            Self::TensorStoreRead => "tensor-store-read",
+            Self::TensorStoreWrite => "tensor-store-write",
+            Self::ClcResponse => "clc-response",
+            Self::Tcgen05Mma => "tcgen05-mma",
+            Self::Tcgen05Cp => "tcgen05-cp",
+            Self::Tcgen05Ld => "tcgen05-ld",
+            Self::Tcgen05St => "tcgen05-st",
+        }
+    }
+}

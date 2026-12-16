@@ -12,16 +12,20 @@ use crate::frontend::ast::ScalarType;
 use crate::config::{ParamValue, PtxAnalysisConfig};
 use crate::eval::arithm::{expr_type, wide_type};
 use crate::eval::async_bulk::{BulkStore, complete_bulk_groups};
+use crate::eval::async_op::AsyncOpKind;
 use crate::eval::cluster_barrier::ClusterBarrier;
 use crate::eval::cluster_launch_control::ObservedDecline;
 use crate::eval::cp_async::PendingCopy;
-use crate::eval::declarations::graph_builder;
+use crate::eval::declarations::declare_orders;
 use crate::eval::error::{EvalError, EvalResult};
+use crate::eval::fence::FenceKind;
 use crate::eval::float_bits;
 use crate::eval::mbarrier::MbarrierTable;
 use crate::eval::memory::{GranuleKind, MemAccessError, Memory};
 use crate::eval::param_space::{ParamBinding, param_tensor_maps, struct_bytes};
-use crate::eval::record::{AccessOrigin, Recording, point, tix};
+use crate::eval::record::{
+    AccessOrigin, GroupFamily, MbarrierArrival, OperandRole, Proxy, Recording, point, tix,
+};
 use crate::eval::rules::Rules;
 use crate::eval::tensor_map_table::TensorMapTable;
 use crate::eval::tensor_memory::TensorMemory;
@@ -30,7 +34,6 @@ use crate::eval::{ThreadId, WARP_SIZE};
 use crate::ir::symbols::{
     MODULE_GLOBAL_BASE, ParamId, ParamLayout, RegId, SpecialRegKind, resolve_generic,
 };
-use crate::ir::tcgen05::Tcgen05FenceDirection;
 use crate::ir::types::{RegClass, ScalarTypeExt};
 use crate::ir::{
     AddressSpace, BarrierAlignment, BinOp, Clamp, ClusterLaunch, CpAsyncSrcSize, FenceRelease,
@@ -43,8 +46,7 @@ use revolta_expr::symbolic_full::{
     ExprArena, ExprId, ExprNode, PrmtSelector, Real, StringId, Type, Width,
 };
 use revolta_graph::{
-    AbortCause, ArrivalOrdering, AsyncOpId, AsyncOpKind, BarrierWait, EventGraph, FenceKind,
-    GraphBuilder, GroupFamily, OperandRole, Provenance, Proxy, Space, Terminal,
+    AbortCause, AsyncOpId, BarrierWait, EventGraph, GraphBuilder, Provenance, Space, Terminal,
 };
 
 /// How many times in a row a thread may run one one-shot mbarrier wait on one phase: a skip-wait
@@ -466,7 +468,8 @@ impl<'p> Interpreter<'p> {
         );
         let locals = IdVec::from_vec((0..n_threads).map(|_| Memory::new()).collect());
         let tensor_maps = param_tensor_maps(&config, &program.symbols)?;
-        let mut graph = graph_builder(provenance);
+        let mut graph = GraphBuilder::new(provenance, n_threads);
+        declare_orders(&mut graph);
         let rules = Rules::declare(&mut graph);
 
         Ok(Self {
@@ -908,7 +911,7 @@ impl<'p> Interpreter<'p> {
                 }
 
                 self.threads[t].uncommitted.push(PendingCopy {
-                    op,
+                    op: op.id,
                     dst_addr,
                     words,
                     pc,
@@ -1745,8 +1748,7 @@ impl<'p> Interpreter<'p> {
             LoweredInstr::CpAsyncCommitGroup => {
                 let uncommitted = std::mem::take(&mut self.threads[t].uncommitted);
                 self.threads[t].groups.push_back(uncommitted);
-                self.graph
-                    .group_commit(tix(t), point(pc), GroupFamily::CpAsync);
+                self.record_group_commit(t, pc, GroupFamily::CpAsync);
             }
 
             LoweredInstr::CpAsyncWaitGroup { n } => {
@@ -1848,15 +1850,8 @@ impl<'p> Interpreter<'p> {
                 )?;
             }
 
-            // tcgen05.fence::before_thread_sync/::after_thread_sync: pure
-            // ordering fence, no data effect - a genuine no-op under
-            // Revolta's sequential, non-reordering execution model.
             LoweredInstr::Tcgen05Fence { direction } => {
-                let kind = match direction {
-                    Tcgen05FenceDirection::BeforeThreadSync => FenceKind::Tcgen05BeforeThreadSync,
-                    Tcgen05FenceDirection::AfterThreadSync => FenceKind::Tcgen05AfterThreadSync,
-                };
-                self.record_fence(t, pc, kind);
+                self.record_fence(t, pc, FenceKind::Tcgen05(*direction));
             }
 
             // tcgen05.commit: once this thread's async `tcgen05` ops complete,
@@ -1880,7 +1875,7 @@ impl<'p> Interpreter<'p> {
                 self.check_alignment(t, pc, MemSpace::Shared, addr, 8)?;
                 let id = self.mbarrier_operation(t, pc, addr)?;
                 self.record_mma_commit(t, id);
-                self.record_mbarrier_arrival(t, pc, id, (1, 0), ArrivalOrdering::AsyncTracked);
+                self.record_mbarrier_arrival(t, pc, id, MbarrierArrival::AsyncTracked { count: 1 });
                 let before = self.mbarriers.completed_phases(id);
                 self.mbarriers.arrive(id, 1, None);
                 self.record_mbarrier_progress(id, before);
@@ -1914,8 +1909,9 @@ impl<'p> Interpreter<'p> {
                     t,
                     pc,
                     id,
-                    (u64::from(*noinc), 0),
-                    ArrivalOrdering::AsyncTracked,
+                    MbarrierArrival::AsyncTracked {
+                        count: u64::from(*noinc),
+                    },
                 );
                 let before = self.mbarriers.completed_phases(id);
                 self.mbarriers.arrive(id, u64::from(*noinc), None);
@@ -1998,8 +1994,7 @@ impl<'p> Interpreter<'p> {
             LoweredInstr::CpAsyncBulkCommitGroup => {
                 let uncommitted = std::mem::take(&mut self.threads[t].bulk_uncommitted);
                 self.threads[t].bulk_groups.push_back(uncommitted);
-                self.graph
-                    .group_commit(tix(t), point(pc), GroupFamily::Bulk);
+                self.record_group_commit(t, pc, GroupFamily::Bulk);
             }
 
             LoweredInstr::CpAsyncBulkWaitGroup { n, scope } => {
@@ -2108,8 +2103,10 @@ impl<'p> Interpreter<'p> {
                     t,
                     pc,
                     id,
-                    (count, expect_tx.unwrap_or(0)),
-                    ArrivalOrdering::Release,
+                    MbarrierArrival::Release {
+                        count,
+                        expect_tx: expect_tx.unwrap_or(0),
+                    },
                 );
                 let before = self.mbarriers.completed_phases(id);
                 self.mbarriers.arrive(id, count, expect_tx);
@@ -2135,7 +2132,7 @@ impl<'p> Interpreter<'p> {
                 let id = self.mbarrier_operation(t, pc, addr)?;
                 let tx_count =
                     self.non_negative_operand(t, pc, tx_count, "mbarrier.expect_tx txCount")?;
-                self.record_mbarrier_expect_tx(t, pc, id, tx_count);
+                self.record_mbarrier_bytes(t, pc, id, tx_count as i64);
                 self.mbarriers.expect_tx(id, tx_count);
                 self.check_mbarrier_tx_count(t, pc, id)?;
             }
@@ -2151,7 +2148,7 @@ impl<'p> Interpreter<'p> {
                 let id = self.mbarrier_operation(t, pc, addr)?;
                 let tx_count =
                     self.non_negative_operand(t, pc, tx_count, "mbarrier.complete_tx txCount")?;
-                self.record_mbarrier_complete_tx(t, pc, id, tx_count);
+                self.record_mbarrier_bytes(t, pc, id, -(tx_count as i64));
                 let before = self.mbarriers.completed_phases(id);
                 self.mbarriers.complete_tx(id, tx_count);
                 self.record_mbarrier_progress(id, before);

@@ -12,65 +12,45 @@ use std::borrow::Cow;
 use crate::graph::EventGraph;
 use crate::ids::EventId;
 use crate::labels::Placement;
-use crate::model::{
-    AccessMode, EventKind, ExecContext, FenceKind, Footprint, OrderingKind, Proxy, Space,
-};
+use crate::model::{AccessMode, EventKind, ExecContext, Footprint, OrderingKind, Space};
 
 /// A property name.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Key(Cow<'static, str>);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Key(&'static str);
 
 impl Key {
-    /// What the event is: `access`, `contribute`, `wait`, `resume`, `complete`, `issue`,
-    /// `async_complete`, `commit`, `fence`, `init`, `inval`, `tmem_alloc`, `tmem_dealloc`,
-    /// `tmem_relinquish` or `exit`.
+    /// The event's built-in or custom kind name.
     pub const KIND: Key = Key::of("kind");
     /// The instruction kind at the event's program point (the provenance's).
     pub const INSTRUCTION: Key = Key::of("instruction");
     /// An access's `read` or `write`.
     pub const MODE: Key = Key::of("mode");
-    /// An access's `ordinary`, `reduction` or `mbarrier`.
     pub const ORDERING: Key = Key::of("ordering");
-    /// An access's `generic`, `async` or `tensormap`.
-    pub const PROXY: Key = Key::of("proxy");
-    /// An access's `global`, `shared` or `tensor`.
     pub const SPACE: Key = Key::of("space");
-    /// A byte access's first address, or a tensor-map acquire's map.
+    /// The first address of a byte access.
     pub const ADDRESS: Key = Key::of("address");
-    /// A fence's `proxy.async`, `tcgen05.before_thread_sync`, `tcgen05.after_thread_sync`,
-    /// `tensormap.release` or `tensormap.acquire`.
-    pub const FENCE: Key = Key::of("fence");
-    /// A `proxy.async` fence's `global`, `shared`, `tensor` or `all`.
-    pub const FENCE_SPACE: Key = Key::of("fence_space");
     /// The kind name of the async operation an `Async` event or an issue belongs to.
     pub const ASYNC: Key = Key::of("async");
     /// The thread that performs a thread event, or that issued an async event's operation.
     pub const ISSUER: Key = Key::of("issuer");
 
-    pub const INTRINSIC: [Key; 11] = [
+    pub const INTRINSIC: [Key; 8] = [
         Key::KIND,
         Key::INSTRUCTION,
         Key::MODE,
         Key::ORDERING,
-        Key::PROXY,
         Key::SPACE,
         Key::ADDRESS,
-        Key::FENCE,
-        Key::FENCE_SPACE,
         Key::ASYNC,
         Key::ISSUER,
     ];
 
     pub const fn of(name: &'static str) -> Key {
-        Key(Cow::Borrowed(name))
+        Key(name)
     }
 
-    pub fn owned(name: String) -> Key {
-        Key(Cow::Owned(name))
-    }
-
-    pub fn name(&self) -> &str {
-        &self.0
+    pub const fn name(&self) -> &'static str {
+        self.0
     }
 
     pub fn is_intrinsic(&self) -> bool {
@@ -87,6 +67,31 @@ pub enum Value {
 impl Value {
     pub const fn text(text: &'static str) -> Value {
         Value::Text(Cow::Borrowed(text))
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Annotations(Vec<(Key, Value)>);
+
+impl Annotations {
+    pub fn add(&mut self, key: Key, value: Value) {
+        assert!(
+            !key.is_intrinsic(),
+            "{} is an intrinsic property",
+            key.name()
+        );
+        self.0.push((key, value));
+    }
+
+    pub fn get(&self, key: Key) -> Option<Value> {
+        self.0
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone())
+    }
+
+    pub fn as_slice(&self) -> &[(Key, Value)] {
+        &self.0
     }
 }
 
@@ -179,53 +184,18 @@ pub struct InOrder {
     pub through: Option<Path>,
 }
 
-/// Lanes of Tensor Memory: an allocation's columns span all of them.
-pub const TMEM_LANES: u8 = 128;
-
-/// Bytes of a tensor map, which a tensor-map acquire names from its first.
-pub const TENSOR_MAP_BYTES: u32 = 128;
-
 impl EventGraph {
     /// The pairs the producer declared in order, in declaration order.
     pub fn in_order(&self) -> &[InOrder] {
         &self.in_order
     }
 
-    /// The bytes a fence names (a tensor-map acquire's map), in whichever byte space holds them.
-    pub fn fenced_bytes(&self, event: EventId) -> Option<Footprint> {
-        match self.events[event].kind {
-            EventKind::Fence(FenceKind::TensormapAcquire { addr }) => Some(Footprint::Bytes {
-                addr,
-                width: TENSOR_MAP_BYTES,
-            }),
-            _ => None,
-        }
-    }
-
-    /// The memory an event covers: an access's footprint, or every lane of the columns a
-    /// Tensor Memory allocation or deallocation covers.
     pub fn footprint(&self, event: EventId) -> Option<(Space, Footprint)> {
         match self.events[event].kind {
             EventKind::Access(a) => {
                 let access = &self.accesses[a];
                 Some((access.space, access.footprint))
             }
-            EventKind::TmemAlloc {
-                start_col,
-                num_cols,
-            }
-            | EventKind::TmemDealloc {
-                start_col,
-                num_cols,
-            } => Some((
-                Space::Tensor,
-                Footprint::Tensor {
-                    lane: 0,
-                    lanes: TMEM_LANES,
-                    col: start_col,
-                    cols: num_cols,
-                },
-            )),
             _ => None,
         }
     }
@@ -240,7 +210,9 @@ impl EventGraph {
 
     /// `event`'s properties the producer annotated, in annotation order.
     pub fn annotations(&self, event: EventId) -> &[(Key, Value)] {
-        self.annotations.get(&event).map_or(&[], Vec::as_slice)
+        self.annotations
+            .get(&event)
+            .map_or(&[], Annotations::as_slice)
     }
 
     /// `event`'s value of `key`: intrinsic, else annotated.
@@ -248,10 +220,7 @@ impl EventGraph {
         if key.is_intrinsic() {
             return self.intrinsic(event, key);
         }
-        self.annotations(event)
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.clone())
+        self.annotations.get(&event)?.get(*key)
     }
 
     pub fn matches(&self, event: EventId, pattern: &Pattern) -> bool {
@@ -282,47 +251,19 @@ impl EventGraph {
             }),
             "ordering" => text(match access?.ordering {
                 OrderingKind::Ordinary => "ordinary",
-                OrderingKind::Reduction(_) => "reduction",
-                OrderingKind::Mbarrier => "mbarrier",
+                OrderingKind::Commuting(group) => self.commuting_groups[group].ordering,
             }),
-            "proxy" => text(match access?.proxy {
-                Proxy::Generic => "generic",
-                Proxy::Async => "async",
-                Proxy::TensorMap => "tensormap",
-            }),
-            "space" => text(space_name(access?.space)),
-            "address" => match (access, ev.kind) {
-                (Some(a), _) => match a.footprint {
-                    Footprint::Bytes { addr, .. } => Some(Value::Int(addr as i64)),
-                    Footprint::Tensor { .. } => None,
-                },
-                (None, EventKind::Fence(FenceKind::TensormapAcquire { addr })) => {
-                    Some(Value::Int(addr as i64))
-                }
-                (None, _) => None,
-            },
-            "fence" => match ev.kind {
-                EventKind::Fence(kind) => text(match kind {
-                    FenceKind::ProxyAsync { .. } => "proxy.async",
-                    FenceKind::Tcgen05BeforeThreadSync => "tcgen05.before_thread_sync",
-                    FenceKind::Tcgen05AfterThreadSync => "tcgen05.after_thread_sync",
-                    FenceKind::TensormapRelease => "tensormap.release",
-                    FenceKind::TensormapAcquire { .. } => "tensormap.acquire",
-                }),
-                _ => None,
-            },
-            "fence_space" => match ev.kind {
-                EventKind::Fence(FenceKind::ProxyAsync { space }) => {
-                    text(space.map_or("all", space_name))
-                }
-                _ => None,
+            "space" => text(access?.space.name()),
+            "address" => match access?.footprint {
+                Footprint::Bytes { addr, .. } => Some(Value::Int(addr as i64)),
+                Footprint::Rectangle(_) => None,
             },
             "async" => {
                 let op = match (ev.ctx, ev.kind) {
                     (ExecContext::Async(op), _) | (_, EventKind::AsyncIssue(op)) => op,
                     _ => return None,
                 };
-                text(self.async_ops[op].kind.name())
+                text(self.async_ops[op].kind)
             }
             "issuer" => {
                 let thread = match ev.ctx {
@@ -337,30 +278,30 @@ impl EventGraph {
     }
 }
 
-fn space_name(space: Space) -> &'static str {
-    match space {
-        Space::Global => "global",
-        Space::Shared => "shared",
-        Space::Tensor => "tensor",
-    }
+macro_rules! builtin_kinds {
+    ($($pattern:pat => $name:literal),+ $(,)?) => {
+        pub(crate) fn is_builtin_kind(name: &str) -> bool {
+            matches!(name, $($name)|+)
+        }
+
+        fn kind_name(kind: EventKind) -> &'static str {
+            match kind {
+                $($pattern => $name,)+
+                EventKind::Custom(name) => name,
+            }
+        }
+    };
 }
 
-fn kind_name(kind: EventKind) -> &'static str {
-    match kind {
-        EventKind::Access(_) => "access",
-        EventKind::Contribute(_) => "contribute",
-        EventKind::WaitStart { .. } => "wait",
-        EventKind::Resume(_) => "resume",
-        EventKind::GenerationComplete(_) => "complete",
-        EventKind::AsyncIssue(_) => "issue",
-        EventKind::AsyncComplete(_) => "async_complete",
-        EventKind::GroupCommit(_) => "commit",
-        EventKind::Fence(_) => "fence",
-        EventKind::ObjectInit(_) => "init",
-        EventKind::ObjectInval(_) => "inval",
-        EventKind::TmemAlloc { .. } => "tmem_alloc",
-        EventKind::TmemDealloc { .. } => "tmem_dealloc",
-        EventKind::TmemRelinquish => "tmem_relinquish",
-        EventKind::Exit => "exit",
-    }
+builtin_kinds! {
+    EventKind::Access(_) => "access",
+    EventKind::Contribute(_) => "contribute",
+    EventKind::WaitStart { .. } => "wait",
+    EventKind::Resume(_) => "resume",
+    EventKind::GenerationComplete(_) => "complete",
+    EventKind::AsyncIssue(_) => "issue",
+    EventKind::AsyncComplete(_) => "async_complete",
+    EventKind::ObjectInit(_) => "init",
+    EventKind::ObjectInval(_) => "inval",
+    EventKind::Exit => "exit",
 }

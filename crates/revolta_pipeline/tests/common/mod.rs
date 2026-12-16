@@ -9,7 +9,7 @@ pub mod amd;
 pub mod trainium;
 
 use revolta_expr::SymbolicOutputs;
-use revolta_graph::{AccessMode, AsyncOpKind, EventGraph, EventId, EventKind, ExecContext};
+use revolta_graph::{AccessMode, EventGraph, EventId, EventKind, ExecContext};
 use revolta_graph::{GraphConclusion, GraphReport, check_graph};
 use revolta_ptx_analysis::frontend::ascii::AsAscii;
 use revolta_ptx_analysis::frontend::ast::Module;
@@ -141,7 +141,7 @@ pub fn check(ptx: &Ptx, kernel: Option<&str>, config: PtxAnalysisConfig) -> Chec
 pub struct Side {
     pub thread: u32,
     pub mode: AccessMode,
-    pub op: Option<AsyncOpKind>,
+    pub op: Option<&'static str>,
 }
 
 impl Side {
@@ -153,7 +153,7 @@ impl Side {
         }
     }
 
-    pub fn effect(thread: u32, mode: AccessMode, op: AsyncOpKind) -> Side {
+    pub fn effect(thread: u32, mode: AccessMode, op: &'static str) -> Side {
         Side {
             thread,
             mode,
@@ -429,6 +429,19 @@ pub fn im2col_config(
         },
     ])];
 
+    config
+}
+
+pub fn out_only_config(elem_width: u64, len: u64) -> PtxAnalysisConfig {
+    let mut config = PtxAnalysisConfig::new((1, 1, 1));
+    config.arrays = vec![ArrayDef {
+        name: "out".to_string(),
+        base: 0x20000,
+        elem_width,
+        len,
+        kind: ArrayKind::Output,
+    }];
+    config.params = vec![ParamValue::ArrayPtr("out".to_string())];
     config
 }
 

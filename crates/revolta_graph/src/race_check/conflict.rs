@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use crate::{
-    AccessMode, EventGraph, EventId, EventKind, ExecContext, Footprint, MemAccess, OrderingKind,
-    Space,
+    AccessMode, Column, CommutingGroupId, EventGraph, EventId, EventKind, ExecContext, Footprint,
+    Grid, MemAccess, OrderingKind, Row, Space,
 };
 
 use crate::happens_before::{HappensBefore, View};
@@ -58,25 +58,25 @@ pub struct ByteLocation {
     pub addr: u64,
 }
 
-/// One 32-bit Tensor Memory cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct TmemCell {
-    pub lane: u8,
-    pub col: u16,
+pub struct CellLocation {
+    pub grid: &'static Grid,
+    pub row: Row,
+    pub col: Column,
 }
 
 /// One location an effect touches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Location {
     Byte(ByteLocation),
-    Cell(TmemCell),
+    Cell(CellLocation),
 }
 
 impl Location {
     pub fn space(self) -> Space {
         match self {
             Location::Byte(b) => b.space,
-            Location::Cell(_) => Space::Tensor,
+            Location::Cell(cell) => Space::Grid(cell.grid),
         }
     }
 }
@@ -100,16 +100,13 @@ impl fmt::Display for Race {
 
         match self.location {
             Location::Byte(ByteLocation { space, addr }) => {
-                let space = match space {
-                    Space::Global => "global",
-                    Space::Shared => "shared",
-                    Space::Tensor => "tensor memory",
-                };
-                write!(f, "{kind} race on {space} byte {addr:#x}")
+                write!(f, "{kind} race on {} byte {addr:#x}", space.name())
             }
-            Location::Cell(TmemCell { lane, col }) => {
-                write!(f, "{kind} race on tensor memory lane {lane}, column {col}")
-            }
+            Location::Cell(CellLocation { grid, row, col }) => write!(
+                f,
+                "{kind} race on {} memory {} {}, column {}",
+                grid.name, grid.row_name, row.0, col.0
+            ),
         }
     }
 }
@@ -127,14 +124,13 @@ pub type RaceResult = PropertyResult<RaceEvidence, Race>;
 enum Class {
     Read,
     Exclusive,
-    /// Writes that commute with each other: reductions of one operation, mbarrier operations.
-    Commuting(OrderingKind),
+    Commuting(CommutingGroupId),
 }
 
 #[derive(Debug, Default, Clone)]
 struct Frontier {
     writes: Vec<EventId>,
-    group: Option<OrderingKind>,
+    group: Option<CommutingGroupId>,
     /// What every member of the commuting group follows.
     before: Vec<EventId>,
     reads: Vec<EventId>,
@@ -181,9 +177,7 @@ fn class(access: &MemAccess) -> Class {
     match (access.mode, access.ordering) {
         (AccessMode::Read, _) => Class::Read,
         (AccessMode::Write, OrderingKind::Ordinary) => Class::Exclusive,
-        (AccessMode::Write, kind @ (OrderingKind::Reduction(_) | OrderingKind::Mbarrier)) => {
-            Class::Commuting(kind)
-        }
+        (AccessMode::Write, OrderingKind::Commuting(group)) => Class::Commuting(group),
     }
 }
 
@@ -191,7 +185,7 @@ fn class(access: &MemAccess) -> Class {
 fn needed(frontier: &Frontier, class: Class) -> Vec<EventId> {
     let mut needed = match class {
         Class::Read => frontier.writes.clone(),
-        Class::Commuting(kind) if frontier.group == Some(kind) => frontier.before.clone(),
+        Class::Commuting(group) if frontier.group == Some(group) => frontier.before.clone(),
         Class::Exclusive | Class::Commuting(_) => frontier.writes.clone(),
     };
     if class != Class::Read {
@@ -212,13 +206,13 @@ fn update(frontier: &mut Frontier, class: Class, b: EventId, view: &View<'_, '_>
                 ..Frontier::default()
             };
         }
-        Class::Commuting(kind) if frontier.group == Some(kind) => frontier.writes.push(b),
-        Class::Commuting(kind) => {
+        Class::Commuting(group) if frontier.group == Some(group) => frontier.writes.push(b),
+        Class::Commuting(group) => {
             let mut before = std::mem::take(&mut frontier.writes);
             before.append(&mut frontier.reads);
             *frontier = Frontier {
                 writes: vec![b],
-                group: Some(kind),
+                group: Some(group),
                 before,
                 reads: Vec::new(),
             };
@@ -276,13 +270,8 @@ fn every_race(
     races
 }
 
-/// Two writes that commute: reductions of one operation, or two mbarrier operations.
 fn commute(a: OrderingKind, b: OrderingKind) -> bool {
-    match (a, b) {
-        (OrderingKind::Reduction(x), OrderingKind::Reduction(y)) => x == y,
-        (OrderingKind::Mbarrier, OrderingKind::Mbarrier) => true,
-        _ => false,
-    }
+    matches!((a, b), (OrderingKind::Commuting(x), OrderingKind::Commuting(y)) if x == y)
 }
 
 /// Two effects of one async op: one instruction, whose effects need no order among them.
@@ -303,20 +292,15 @@ pub fn locations(access: &MemAccess) -> Vec<Location> {
                 })
             })
             .collect(),
-        Footprint::Tensor {
-            lane,
-            lanes,
-            col,
-            cols,
-        } => {
-            debug_assert_eq!(access.space, Space::Tensor);
-            let lanes = u16::from(lane)..u16::from(lane) + u16::from(lanes);
-            lanes
-                .flat_map(|l| {
-                    (col..col + cols).map(move |c| {
-                        Location::Cell(TmemCell {
-                            lane: l as u8,
-                            col: c,
+        Footprint::Rectangle(rect) => {
+            let grid = access.space.grid();
+            rect.row_range()
+                .flat_map(|row| {
+                    rect.column_range().map(move |col| {
+                        Location::Cell(CellLocation {
+                            grid,
+                            row: Row(row),
+                            col: Column(col),
                         })
                     })
                 })
