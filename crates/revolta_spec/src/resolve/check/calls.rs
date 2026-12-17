@@ -8,12 +8,15 @@ use revolta_common::span::Span;
 
 use crate::core::{BinaryOp, ExtentCheck, IndexOp, ReduceOp, Requirement, UnaryOp};
 use crate::error::{ErrorKind, SpecError};
+use crate::limits::MAX_CAT_PARTS;
 use crate::syntax::ast::{Argument, Expr, ExprKind, Generator, Ident, UnaryOperator};
 
-use super::check::{Checker, Mean, broadcast_all, elementwise, err, matmul, permute};
-use super::scope::{Boundary, Found, FunctionDef, Local, Symbol};
-use super::shape::{Extent, render};
-use super::term::{Domain, Term, TermKind};
+use super::super::scope::{Boundary, Found, FunctionDef, Local, Symbol};
+use super::super::shape::{Extent, render};
+use super::super::term::{
+    Domain, Term, TermKind, broadcast_all, elementwise, matmul, permute, tanh, unary,
+};
+use super::{Checker, Mean, err};
 
 /// Every name the language itself gives a meaning to when called.
 pub(crate) const BUILTINS: &[&str] = &[
@@ -59,9 +62,6 @@ fn arguments<'a>(
     }
     Ok(sorted)
 }
-
-/// The most parts a `cat` joins: an element's formula chooses among them one by one.
-const MAX_CAT_PARTS: usize = 64;
 
 fn repeated(function: &str, argument: &str, span: Span) -> SpecError {
     let (function, argument) = (function.to_string(), argument.to_string());
@@ -123,7 +123,7 @@ fn axes(expr: &Expr, rank: usize) -> Result<Vec<usize>, SpecError> {
 }
 
 impl Checker {
-    pub(crate) fn call(
+    pub(super) fn call(
         &mut self,
         callee: &Expr,
         args: &[Argument],
@@ -503,41 +503,6 @@ impl Checker {
         }
         self.term(&function.body)
     }
-}
-
-fn unary(op: UnaryOp, operand: Term) -> Term {
-    let shape = operand.shape.clone();
-    let kind = TermKind::Unary(op, Box::new(operand));
-    Term::new(kind, shape, Domain::Value)
-}
-
-/// `(exp(2x) - 1) / (exp(2x) + 1)`: the arena has no tanh of its own.
-fn tanh(x: Term) -> Term {
-    let shape = x.shape.clone();
-    let value = |kind| Term::new(kind, shape.clone(), Domain::Value);
-    let int = |v| Term::scalar(TermKind::Int(v), Domain::Integer);
-
-    let doubled = value(TermKind::Binary(
-        BinaryOp::Mul,
-        Box::new(int(2)),
-        Box::new(x),
-    ));
-    let e2x = unary(UnaryOp::Exp, doubled);
-    let below = value(TermKind::Binary(
-        BinaryOp::Sub,
-        Box::new(e2x.clone()),
-        Box::new(int(1)),
-    ));
-    let above = value(TermKind::Binary(
-        BinaryOp::Add,
-        Box::new(e2x),
-        Box::new(int(1)),
-    ));
-    value(TermKind::Binary(
-        BinaryOp::Div,
-        Box::new(below),
-        Box::new(above),
-    ))
 }
 
 fn zero(span: Span) -> Expr {

@@ -6,6 +6,8 @@ use crate::core::{
     SpecExpr, UnaryOp,
 };
 
+use crate::limits::MAX_FORMULA_NODES;
+
 use super::shape::Extent;
 use super::term::{Domain, Item, SubscriptBase, Term, TermKind};
 
@@ -20,15 +22,27 @@ impl Fresh {
     }
 }
 
-/// The most nodes one definition may lower to. Terms share their parts, but each
-/// element's formula is a tree, so nested calls and reshapes can multiply its size.
-pub(crate) const MAX_LOWERED: usize = 100_000;
+/// The formula of `term`'s element at `index`, one index expression per axis, or `None`
+/// when it has more than `MAX_FORMULA_NODES` nodes. An integer term stays an integer, so
+/// subscripts can read it.
+pub(super) fn lower(fresh: &mut Fresh, term: &Term, index: &[IndexExpr]) -> Option<SpecExpr> {
+    let mut lowering = Lowering {
+        fresh,
+        budget: MAX_FORMULA_NODES,
+    };
+    let lowered = match term.domain {
+        Domain::Integer => SpecExpr::Integer(lowering.integer(term, index)),
+        Domain::Value => lowering.value(term, index),
+    };
+    (lowering.budget > 0).then_some(lowered)
+}
 
-pub(crate) struct Lowering<'a> {
-    pub fresh: &'a mut Fresh,
-    /// The nodes left to build; at 0 the rest lower to placeholders and the definition
-    /// is rejected as too large.
-    pub budget: usize,
+/// Terms share their parts, but each element's formula is a tree, so nested calls and
+/// reshapes can multiply its size.
+struct Lowering<'a> {
+    fresh: &'a mut Fresh,
+    /// The nodes left to build; at 0 the rest lower to placeholders.
+    budget: usize,
 }
 
 impl Lowering<'_> {
@@ -45,7 +59,7 @@ impl Lowering<'_> {
 
     /// The value of `term` at `index`, one index expression per axis. Once the budget
     /// is spent, every result is a placeholder, so no caller copies a large one.
-    pub(crate) fn value(&mut self, term: &Term, index: &[IndexExpr]) -> SpecExpr {
+    fn value(&mut self, term: &Term, index: &[IndexExpr]) -> SpecExpr {
         debug_assert_eq!(term.rank(), index.len());
         if !self.spend(index) {
             return SpecExpr::Int(0);
@@ -141,7 +155,7 @@ impl Lowering<'_> {
     }
 
     /// The integer `term` is at `index`, a placeholder once the budget is spent.
-    pub(crate) fn integer(&mut self, term: &Term, index: &[IndexExpr]) -> IndexExpr {
+    fn integer(&mut self, term: &Term, index: &[IndexExpr]) -> IndexExpr {
         debug_assert_eq!(term.domain, Domain::Integer);
         if !self.spend(index) {
             return IndexExpr::Int(0);

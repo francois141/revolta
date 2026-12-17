@@ -123,9 +123,6 @@ impl Spec {
     }
 }
 
-/// The largest exponent `x ** n` accepts; it unrolls to `n` factors.
-pub const MAX_EXPONENT: i64 = 64;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum IndexOp {
     Add,

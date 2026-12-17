@@ -134,10 +134,10 @@ A line break ends a statement, except inside brackets, after a line that ends wi
 operator, `=` or `,`, and before a line that starts with an operator. `#` starts a
 comment.
 
-Limits keep a spec from exhausting the checker's stack or memory. Brackets and unary
-operators nest at most 64 levels. An expression, with the functions it calls inlined, and
-an element's computation, through the definitions it reads, nest at most 128 levels.
-An element's formula has at most 100,000 nodes.
+Limits, all in [`limits.rs`](src/limits.rs), keep a spec from exhausting the checker's
+stack or memory. Brackets and unary operators nest at most 64 levels. An expression, with
+the functions it calls inlined, and an element's computation, through the definitions it
+reads, nest at most 128 levels. An element's formula has at most 100,000 nodes.
 
 ### Errors
 
@@ -160,13 +160,15 @@ source ──parse──▶ SpecAst ──resolve──▶ Spec ──instantiat
 | `src/syntax/` | `lexer.rs` turns text into tokens and decides where statements end; `parser.rs` builds the syntax tree of `ast.rs`. No names are resolved here. |
 | `src/resolve/mod.rs` | Walks the statements: declarations, functions, definitions, and the final checks for outputs never defined and names never read. |
 | `src/resolve/scope.rs` | What each name refers to. |
-| `src/resolve/check.rs` | Expressions to typed terms (`term.rs`): names resolved, shapes computed (`shape.rs`), ranges inferred. |
-| `src/resolve/calls.rs` | Builtins, methods, and calls to prelude and spec functions. |
+| `src/resolve/check/` | Expressions to typed terms: names resolved, shapes computed, ranges inferred. `calls.rs` checks builtins, methods, and calls to prelude and spec functions. |
+| `src/resolve/term.rs` | Typed terms, and the shape rules of the operations that build them; `shape.rs` compares extents. |
 | `src/resolve/lower.rs` | A tensor-level term to the formula for one element, given an index per axis. |
+| `src/resolve/formula.rs` | Checks on a lowered formula: where `unwritten` appears, and how deeply an element's computation nests. |
 | `src/core.rs` | The resolved spec: declared tensors and one `Definition` per output or intermediate. |
 | `src/instantiate.rs` | Values for every dim and index tensor; concrete shapes. |
 | `src/unfold/` | `evaluator.rs` builds each element's expression, memoizing intermediates and reductions; `integers.rs` computes subscripts and conditions on indices; `footprint.rs` finds the elements each output writes. |
 | `src/error.rs` | The one error type, its kinds grouped by stage. |
+| `src/limits.rs` | Every bound on a spec's size, which keeps each stage's stack, memory and time bounded. |
 
 ## Use
 
