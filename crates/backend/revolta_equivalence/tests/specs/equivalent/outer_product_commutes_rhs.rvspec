@@ -1,0 +1,6 @@
+# x_i y_j = y_j x_i. (right side)
+dims N
+input x[N], y[N]
+output P[N, N]
+
+P[i, j] = y[j] * x[i]

@@ -1,0 +1,6 @@
+# Sigmoid: the formula the AMD and NKI kernels' outputs are stated against.
+dims N
+input a[N]
+output out[N]
+
+out = sigmoid(a)

@@ -1,0 +1,6 @@
+# a(b + c) = ab + ca. (right side)
+dims N
+input a[N], b[N], c[N]
+output out[N]
+
+out[i] = a[i] * b[i] + c[i] * a[i]

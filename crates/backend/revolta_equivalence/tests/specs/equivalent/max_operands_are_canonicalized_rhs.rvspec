@@ -1,0 +1,6 @@
+# max(a + b, c) = max(c, b + a). (right side)
+dims N
+input a[N], b[N], c[N]
+output out[N]
+
+out[i] = max(c[i], b[i] + a[i])

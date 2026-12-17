@@ -1,0 +1,6 @@
+# e^a / e^b = e^(a - b). (right side)
+dims N
+input a[N], b[N]
+output out[N]
+
+out[i] = exp(a[i] - b[i])

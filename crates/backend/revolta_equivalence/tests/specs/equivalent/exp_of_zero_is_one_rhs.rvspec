@@ -1,0 +1,6 @@
+# e^(a - a) b = b. (right side)
+dims N
+input b[N]
+output out[N]
+
+out[i] = b[i]

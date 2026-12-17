@@ -1,0 +1,6 @@
+# -(a - b) = b - a. (left side)
+dims N
+input a[N], b[N]
+output out[N]
+
+out[i] = -(a[i] - b[i])

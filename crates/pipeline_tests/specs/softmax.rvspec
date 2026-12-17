@@ -1,0 +1,6 @@
+# Softmax over a 1D vector.
+dims N
+input x[N]
+output y[N]
+
+y[i] = exp(x[i]) / sum(exp(x[k]) for k)

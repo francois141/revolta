@@ -1,0 +1,6 @@
+# A 3-tap convolution as a reduction vs unrolled out of order. (left side)
+dims N, K, M
+input x[M], w[K]
+output out[N]
+
+out[i] = sum(x[i + k] * w[k] for k)

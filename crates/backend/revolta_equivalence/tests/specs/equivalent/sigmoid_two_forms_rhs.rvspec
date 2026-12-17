@@ -1,0 +1,6 @@
+# 1/(1 + e^-a) = e^a/(e^a + 1). (right side)
+dims N
+input a[N]
+output out[N]
+
+out[i] = exp(a[i]) / (exp(a[i]) + 1)

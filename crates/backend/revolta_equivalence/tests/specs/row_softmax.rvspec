@@ -1,0 +1,7 @@
+# Normalize each row independently, subtracting its maximum before exponentiation.
+dims R, C
+input input[R, C]
+output output[R, C]
+
+output[i, j] = exp(input[i, j] - max(input[i, k] for k))
+             / sum(exp(input[i, k] - max(input[i, m] for m)) for k)

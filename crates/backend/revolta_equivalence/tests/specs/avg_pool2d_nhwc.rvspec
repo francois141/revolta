@@ -1,0 +1,10 @@
+# Average pooling of an NHWC tensor: each output is the sum of its KH x KW window over the
+# window size. Windows step by SH and SW, their taps lie DH and DW apart, and PH rows and PW
+# columns of zeros precede the input. A tap outside the input adds 0 and still counts.
+dims N, H, W, C, HOUT, WOUT, KH, KW, SH, SW, DH, DW, PH, PW
+input padded input[N, H, W, C]
+output output[N, HOUT, WOUT, C]
+
+output[n, i, j, c] =
+    sum(sum(input[n, i * SH + a * DH - PH, j * SW + b * DW - PW, c] for b in range(KW)) for a in range(KH))
+    / (KH * KW)

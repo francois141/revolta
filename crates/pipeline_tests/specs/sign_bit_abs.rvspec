@@ -1,0 +1,6 @@
+# Elementwise L1 distance `|a[i] - b[i]|`.
+dims N
+input a[N], b[N]
+output out[N]
+
+out = abs(a - b)

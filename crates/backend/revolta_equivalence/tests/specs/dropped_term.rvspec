@@ -1,0 +1,6 @@
+# Sum of x[0..4] with the last term dropped.
+dims N, K
+input x[K]
+output out[N]
+
+out[i] = x[0] + x[1] + x[2]

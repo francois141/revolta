@@ -1,0 +1,6 @@
+# Softmax without max subtraction.
+dims N
+input x[N]
+output y[N]
+
+y[i] = exp(x[i]) / sum(exp(x[k]) for k)

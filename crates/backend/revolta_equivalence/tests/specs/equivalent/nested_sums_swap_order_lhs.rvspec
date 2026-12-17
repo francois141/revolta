@@ -1,0 +1,6 @@
+# sum_i sum_j A_ij = sum_j sum_i A_ij. (left side)
+dims M, N, O
+input A[M, N]
+output out[O]
+
+out[o] = sum(sum(A[i, j] for j) for i)

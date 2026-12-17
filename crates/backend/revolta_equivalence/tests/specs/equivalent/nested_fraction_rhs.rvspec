@@ -1,0 +1,6 @@
+# (a/b)/(c/d) = (ad)/(bc). (right side)
+dims N
+input a[N], b[N], c[N], d[N]
+output out[N]
+
+out[i] = (a[i] * d[i]) / (b[i] * c[i])

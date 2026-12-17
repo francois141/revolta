@@ -1,0 +1,9 @@
+# softmax(QK^T)V: safe softmax with one division vs naive weights each divided. (left side)
+dims N, D
+input Q[N, D], K[N, D], V[N, D]
+output O[N, D]
+
+O[i, e] = sum(exp(sum(Q[i, d] * K[j, d] for d)
+                            - max(sum(Q[i, d] * K[m, d] for d) for m)) * V[j, e] for j)
+        / sum(exp(sum(Q[i, d] * K[j, d] for d)
+                            - max(sum(Q[i, d] * K[m, d] for d) for m)) for j)

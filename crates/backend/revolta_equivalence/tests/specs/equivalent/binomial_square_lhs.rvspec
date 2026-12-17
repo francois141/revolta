@@ -1,0 +1,6 @@
+# (a + b)^2 = a^2 + 2ab + b^2. (left side)
+dims N
+input a[N], b[N]
+output out[N]
+
+out[i] = (a[i] + b[i]) ** 2

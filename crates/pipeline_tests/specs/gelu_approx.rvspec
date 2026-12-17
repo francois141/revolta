@@ -1,0 +1,6 @@
+# PyTorch tanh-approximated GELU over 1D inputs.
+dims N
+input x[N]
+output y[N]
+
+y = gelu_tanh(x)

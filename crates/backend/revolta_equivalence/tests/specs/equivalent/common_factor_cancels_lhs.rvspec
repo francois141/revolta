@@ -1,0 +1,6 @@
+# (ab)/b = a (canon's field model). (left side)
+dims N
+input a[N], b[N]
+output out[N]
+
+out[i] = (a[i] * b[i]) / b[i]

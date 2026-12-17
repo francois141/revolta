@@ -1,0 +1,6 @@
+# min(x0, x1).
+dims N, K
+input x[K]
+output out[N]
+
+out[i] = min(x[0], x[1])

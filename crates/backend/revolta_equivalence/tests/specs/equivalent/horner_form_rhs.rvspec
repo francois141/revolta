@@ -1,0 +1,6 @@
+# ad^2 + bd + c in Horner form. (right side)
+dims N
+input a[N], b[N], c[N], d[N]
+output out[N]
+
+out[i] = c[i] + d[i] * (b[i] + d[i] * a[i])

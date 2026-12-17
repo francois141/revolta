@@ -1,0 +1,6 @@
+# e^(x0 * x1).
+dims N, K
+input x[K]
+output out[N]
+
+out[i] = exp(x[0] * x[1])

@@ -1,0 +1,6 @@
+# sqrt(ab) = sqrt(ba). (left side)
+dims N
+input a[N], b[N]
+output out[N]
+
+out[i] = sqrt(a[i] * b[i])

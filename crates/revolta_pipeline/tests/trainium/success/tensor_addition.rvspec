@@ -1,0 +1,7 @@
+# The NKI samples' tensor addition tutorial, transcribing tensor_addition_torch.py's
+# reference `a + b` over its kernel's names.
+dims M, N
+input a_input[M, N], b_input[M, N]
+output c_output[M, N]
+
+c_output = a_input + b_input

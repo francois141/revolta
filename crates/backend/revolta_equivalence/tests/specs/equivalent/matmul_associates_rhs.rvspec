@@ -1,0 +1,6 @@
+# (AB)C = A(BC). (right side)
+dims N
+input A[N, N], B[N, N], C[N, N]
+output D[N, N]
+
+D[i, j] = sum(A[i, k] * sum(B[k, l] * C[l, j] for l) for k)

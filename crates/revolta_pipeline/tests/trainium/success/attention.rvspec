@@ -1,0 +1,7 @@
+# Attention in the NKI samples' layout, transcribing test_attention.py's numpy_attention:
+# q, k and v are [D, N] (d_head by seqlen), and row i of the output is softmax(q.T @ k)[i] @ v.T.
+dims D, N
+input q[D, N], k[D, N], v[D, N]
+output kernel_out[N, D]
+
+kernel_out = softmax(q.T @ k) @ v.T

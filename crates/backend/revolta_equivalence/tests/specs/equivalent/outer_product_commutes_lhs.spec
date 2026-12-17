@@ -1,7 +1,0 @@
-// x_i y_j = y_j x_i. (left side)
-dim N;
-array x[N];
-array y[N];
-array P[N, N];
-
-P[i, j] = x[i] * y[j];

@@ -1,0 +1,6 @@
+# C = A @ B as a reduction over k.
+dims M, N, K
+input A[M, K], B[K, N]
+output C[M, N]
+
+C[i, j] = sum(A[i, k] * B[k, j] for k)

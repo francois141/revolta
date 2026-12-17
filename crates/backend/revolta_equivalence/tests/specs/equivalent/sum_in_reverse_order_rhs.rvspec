@@ -1,0 +1,6 @@
+# sum x_k = sum x_(N-1-k). (right side)
+dims N, O
+input x[N]
+output out[O]
+
+out[o] = sum(x[N - 1 - k] for k in range(N))

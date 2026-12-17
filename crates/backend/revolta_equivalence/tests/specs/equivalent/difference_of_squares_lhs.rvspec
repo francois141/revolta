@@ -1,0 +1,6 @@
+# (a - b)(a + b) = a^2 - b^2. (left side)
+dims N
+input a[N], b[N]
+output out[N]
+
+out[i] = (a[i] - b[i]) * (a[i] + b[i])

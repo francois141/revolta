@@ -1,0 +1,6 @@
+# (ab)/b = a (canon's field model). (right side)
+dims N
+input a[N]
+output out[N]
+
+out[i] = a[i]

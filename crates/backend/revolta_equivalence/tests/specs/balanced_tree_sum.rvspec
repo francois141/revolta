@@ -1,0 +1,6 @@
+# Sum of x[0..4] as a balanced tree.
+dims N, K
+input x[K]
+output out[N]
+
+out[i] = (x[0] + x[1]) + (x[2] + x[3])

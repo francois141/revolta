@@ -1,0 +1,6 @@
+# Softmax along each row, max-subtracted, as softmax_isa computes it over a [P, F] tile.
+dims P, F
+input x[P, F]
+output kernel_out[P, F]
+
+kernel_out = softmax(x)

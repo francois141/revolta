@@ -1,0 +1,6 @@
+# Row maxima as a max reduction (identity -inf).
+dims M, N
+input A[M, N]
+output m[M]
+
+m[i] = max(A[i, j] for j)

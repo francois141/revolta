@@ -1,0 +1,6 @@
+# sum a_k b_k = sum b_k a_k. (left side)
+dims N, O
+input a[N], b[N]
+output out[O]
+
+out[o] = sum(a[k] * b[k] for k)

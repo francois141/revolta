@@ -1,0 +1,6 @@
+# sum 2x_k = 2 sum x_k. (right side)
+dims N, O
+input x[N]
+output out[O]
+
+out[o] = 2 * sum(x[k] for k)

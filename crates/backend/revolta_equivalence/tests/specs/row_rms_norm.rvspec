@@ -1,0 +1,8 @@
+# Scale each element of one row by gamma over the row's root mean square, with epsilon 2^-20
+# under the root. y uses local indices; the caller checks the row's global output footprint.
+dims M, N, Row
+input x[M, N], gamma[N]
+output y[N]
+
+y[j] = x[Row, j] * gamma[j]
+     / sqrt(sum(x[Row, k] * x[Row, k] for k) / N + 0.00000095367431640625)

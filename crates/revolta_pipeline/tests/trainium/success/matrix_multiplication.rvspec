@@ -1,0 +1,7 @@
+# The NKI samples' matrix multiplication tutorial, transcribing its torch driver's
+# `torch.matmul(lhs, rhs)` over its kernels' names: they take `lhsT`, lhs transposed.
+dims M, N, K
+input lhsT[K, M], rhs[K, N]
+output result[M, N]
+
+result = lhsT.T @ rhs

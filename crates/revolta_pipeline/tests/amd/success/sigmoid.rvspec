@@ -1,0 +1,6 @@
+# The formula sigmoid.cl computes: the baseline of its Lean challenge.
+dims N
+input a[N]
+output out[N]
+
+out = sigmoid(a)
