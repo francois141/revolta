@@ -6,12 +6,12 @@ use crate::cli::{CanonicalBackendArgs, KernelArgs, LeanBackendArgs};
 
 pub(crate) fn parse_kernel_input(args: &KernelArgs) -> KernelInput {
     KernelInput {
-        path: args.file.clone(),
-        kernel: args.kernel_name.clone(),
-        launch: args
+        kernel_path: args.file.clone(),
+        kernel_name: args.kernel_name.clone(),
+        launch_source: args
             .config_path
             .clone()
-            .map_or(LaunchSource::None, LaunchSource::File),
+            .map_or(LaunchSource::None, LaunchSource::JsonFile),
     }
 }
 

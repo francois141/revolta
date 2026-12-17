@@ -3,7 +3,9 @@
 use std::time::Duration;
 
 use pyo3::prelude::*;
-use revolta_pipeline::{AnalyzedKernel, CanonicalSolution, KernelVerification, LeanSolution};
+use revolta_pipeline::{
+    AnalyzedKernel, CanonicalSolution, KernelVerification, LeanSolution, format_canonical_report,
+};
 use serde::Serialize;
 
 use super::lean_proof::LeanProofPy;
@@ -37,7 +39,7 @@ impl KernelVerificationPy {
         py: Python<'_>,
         verification: KernelVerification<CanonicalSolution>,
     ) -> PyResult<Py<Self>> {
-        let report = &verification.solution.report;
+        let report = &verification.solution.equiv_report;
         let spec_verdict = if report.elements_checked == report.elements_total {
             "EQUIVALENT"
         } else {
@@ -47,7 +49,7 @@ impl KernelVerificationPy {
         SolverResult {
             backend: "canonical",
             spec_verdict,
-            solver_report: verification.report().to_string(),
+            solver_report: format_canonical_report(&verification),
             lean_module: None,
             statement_count: None,
             proof: None,
@@ -72,8 +74,8 @@ impl KernelVerificationPy {
             backend: "lean",
             spec_verdict,
             solver_report,
-            lean_module: Some(solution.challenge.module),
-            statement_count: Some(solution.challenge.statements),
+            lean_module: Some(solution.challenge.lean_source),
+            statement_count: Some(solution.challenge.statement_count),
             proof: solution
                 .proof
                 .map(|proof| LeanProofPy::from_proof(*proof, total_elapsed)),

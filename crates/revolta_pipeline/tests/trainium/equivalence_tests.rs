@@ -122,7 +122,7 @@ fn nki_matmul_matches_its_specification() {
 #[test]
 fn nki_kernel_equal_to_its_spec_and_race_free_is_accepted() {
     let spec = SpecInput {
-        source: SpecSource::Text(MATMUL_SPEC.to_string()),
+        source: SpecSource::SpecTextOrFilePath(MATMUL_SPEC.to_string()),
         dims: HashMap::from([
             ("M".to_string(), 2),
             ("N".to_string(), 3),
@@ -135,8 +135,8 @@ fn nki_kernel_equal_to_its_spec_and_race_free_is_accepted() {
         &CanonicalBackend::default(),
     )
     .unwrap();
-    assert_eq!(verified.solution.report.elements_checked, 6);
-    assert_eq!(verified.solution.report.elements_total, 6);
+    assert_eq!(verified.solution.equiv_report.elements_checked, 6);
+    assert_eq!(verified.solution.equiv_report.elements_total, 6);
 }
 
 // Test that an NKI kernel whose two DMAs write one tile with no read between them is rejected
@@ -145,12 +145,12 @@ fn nki_kernel_equal_to_its_spec_and_race_free_is_accepted() {
 #[test]
 fn nki_kernel_with_a_race_is_rejected() {
     let error = verify_race(&fixture("check_failure/back_to_back_dmas.py")).unwrap_err();
-    let PipelineError::GraphCheck(kernel) = error else {
+    let PipelineError::GraphCheckFailed(kernel) = error else {
         panic!("expected a graph check failure, got {error}");
     };
-    assert!(kernel.run.outputs.is_ok());
+    assert!(kernel.outputs.is_ok());
     assert!(matches!(
-        kernel.run.report.conclusion(),
+        kernel.graph_report.conclusion(),
         GraphConclusion::Rejected { .. }
     ));
 }
@@ -158,11 +158,11 @@ fn nki_kernel_with_a_race_is_rejected() {
 /// The NKI fixture at `path` under `tests/trainium/`, its shapes from its own `assert`s.
 fn fixture(path: &str) -> KernelInput {
     KernelInput {
-        path: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        kernel_path: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/trainium")
             .join(path),
-        kernel: None,
-        launch: LaunchSource::None,
+        kernel_name: None,
+        launch_source: LaunchSource::None,
     }
 }
 

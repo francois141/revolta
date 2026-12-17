@@ -1,5 +1,4 @@
-//! Stage 1, the inputs: a kernel file, its launch file and the spec to check it against, each
-//! loaded from where the caller says it is.
+//! Load kernel, launch configuration, and specification inputs.
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -8,68 +7,82 @@ use std::path::{Path, PathBuf};
 use revolta_common::launch::LaunchFile;
 
 use crate::error::PipelineError;
-use crate::spec::Spec;
 
-/// A kernel to verify: the file holding it, which kernel of the file, and its launch.
 #[derive(Debug, Clone)]
 pub struct KernelInput {
-    /// `.ptx`, `.s` (AMD gfx950) or `.py` (Trainium NKI): the extension names the ISA.
-    pub path: PathBuf,
+    /// Kernel file path (e.g., `.ptx` for NVIDIA, `.s` for AMD, or `.py` for Trainium).
+    pub kernel_path: PathBuf,
 
-    /// Else the launch file's `kernel`, else the file's default kernel.
-    pub kernel: Option<String>,
+    /// Kernel name to run. If omitted, uses the launch file's `kernel` field or the default.
+    pub kernel_name: Option<String>,
 
-    pub launch: LaunchSource,
+    pub launch_source: LaunchSource,
 }
 
-/// Where a kernel's launch file comes from (`revolta_common::launch`).
 #[derive(Debug, Clone, Default)]
 pub enum LaunchSource {
-    /// No launch file: an NKI kernel stating its shapes in `assert`s needs none.
+    /// No launch configuration. Valid for NKI kernels that assert their tensor shapes.
     #[default]
     None,
 
-    /// A launch file on disk; its `spec` is relative to its directory.
-    File(PathBuf),
+    /// Path to a JSON launch file. Relative `spec` paths resolve from its directory.
+    JsonFile(PathBuf),
 
-    /// A launch file's JSON text; its `spec` is relative to the working directory.
-    Json(String),
+    /// Inline JSON launch text. Relative `spec` paths resolve from the working directory.
+    InlineJson(String),
 }
 
-/// The spec `verify_kernel` checks a kernel's outputs against.
 #[derive(Debug, Clone)]
 pub struct SpecInput {
     pub source: SpecSource,
 
-    /// Values of the spec's dims, over the launch file's.
+    /// Dimension values for the spec; these override any dims defined in the launch file.
     pub dims: HashMap<String, u64>,
 }
 
-/// Where a spec's text comes from. A launch file naming a spec as well is an error.
+/// Where to load the specification from. Giving a spec both here and in the launch file fails.
 #[derive(Debug, Clone)]
 pub enum SpecSource {
-    Text(String),
-    PathOrText(String),
-    Launch,
+    /// Inline spec text, or a path to a `.spec` file if it does not parse as inline text.
+    SpecTextOrFilePath(String),
+
+    /// Load the spec path and dims declared in the JSON launch file.
+    FromLaunchFile,
+}
+
+// Resolved spec source and merged dimension values ready to load and parse.
+pub(crate) enum ResolvedSpec {
+    File {
+        spec_text: String,
+        spec_path: PathBuf,
+        dims: HashMap<String, u64>,
+    },
+    TextOrPath {
+        spec_arg: String,
+        dims: HashMap<String, u64>,
+    },
 }
 
 impl LaunchSource {
     pub(crate) fn load(&self) -> Result<LaunchFile, PipelineError> {
-        let parsed = |text: &str, file: Option<&Path>| {
-            LaunchFile::from_json(text).map_err(|message| PipelineError::Launch {
-                file: file.map(Path::to_path_buf),
+        let parse_launch = |launch_json: &str, launch_path: Option<&Path>| {
+            LaunchFile::from_json(launch_json).map_err(|message| PipelineError::InvalidLaunch {
+                file: launch_path.map(Path::to_path_buf),
                 message,
             })
         };
 
         match self {
             LaunchSource::None => Ok(LaunchFile::default()),
-            LaunchSource::Json(text) => parsed(text, None),
-            LaunchSource::File(path) => {
-                let mut launch = parsed(&read(path)?, Some(path))?;
+            LaunchSource::InlineJson(launch_json) => parse_launch(launch_json, None),
+            LaunchSource::JsonFile(launch_path) => {
+                let mut launch = parse_launch(&read_file(launch_path)?, Some(launch_path))?;
 
-                if let (Some(spec), Some(dir)) = (&mut launch.spec, path.parent()) {
-                    spec.path = dir.join(&spec.path);
+                // Resolve relative spec paths against the launch file's own directory.
+                if let (Some(spec_entry), Some(launch_dir)) =
+                    (&mut launch.spec, launch_path.parent())
+                {
+                    spec_entry.path = launch_dir.join(&spec_entry.path);
                 }
 
                 Ok(launch)
@@ -79,55 +92,46 @@ impl LaunchSource {
 }
 
 impl SpecInput {
-    pub(crate) fn load(&self, launch: &LaunchFile) -> Result<Spec, PipelineError> {
-        let mut dims = HashMap::new();
+    pub(crate) fn resolve(&self, launch: &LaunchFile) -> Result<ResolvedSpec, PipelineError> {
+        match (&self.source, &launch.spec) {
+            (SpecSource::FromLaunchFile, None) => Err(PipelineError::NoSpec),
+            (SpecSource::FromLaunchFile, Some(launch_spec)) => {
+                // Explicit dims on SpecInput override any dims declared in the launch file.
+                let mut dims: HashMap<String, u64> = launch_spec.dims.clone().into_iter().collect();
+                dims.extend(self.dims.clone());
 
-        let (text, path, note) = match (&self.source, &launch.spec) {
-            (SpecSource::Launch, None) => return Err(PipelineError::NoSpec),
-            (SpecSource::Launch, Some(file)) => {
-                dims.extend(file.dims.clone());
-                (read(&file.path)?, Some(file.path.clone()), None)
+                Ok(ResolvedSpec::File {
+                    spec_text: read_file(&launch_spec.path)?,
+                    spec_path: launch_spec.path.clone(),
+                    dims,
+                })
             }
-            (_, Some(file)) => {
-                let launch = file.path.clone();
-                return Err(PipelineError::TwoSpecs { launch });
-            }
-            (SpecSource::Text(text), None) => (text.clone(), None, None),
-            (SpecSource::PathOrText(argument), None) => path_or_text(argument)?,
-        };
-
-        dims.extend(self.dims.clone());
-
-        let parsed = revolta_spec::parse_spec(&text).map_err(|e| {
-            let message = Some(e.error.to_string());
-            PipelineError::parse("spec parse error", message, path, &text, e.span, note)
-        })?;
-
-        Spec::new(&parsed, &dims).map_err(PipelineError::Spec)
+            (_, Some(launch_spec)) => Err(PipelineError::ConflictingSpecs {
+                launch_spec_path: launch_spec.path.clone(),
+            }),
+            (SpecSource::SpecTextOrFilePath(spec_arg), None) => Ok(ResolvedSpec::TextOrPath {
+                spec_arg: spec_arg.clone(),
+                dims: self.dims.clone(),
+            }),
+        }
     }
 }
 
-/// The text of the `.spec` file `argument` names, else `argument` itself when no such file
-/// exists, with a note for its parse errors.
-fn path_or_text(
-    argument: &str,
-) -> Result<(String, Option<PathBuf>, Option<String>), PipelineError> {
-    match std::fs::read_to_string(argument) {
-        Ok(text) => Ok((text, Some(PathBuf::from(argument)), None)),
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidFilename) => {
-            let note =
-                format!("'{argument}' is not an existing file, so it was parsed as spec text");
-            Ok((argument.to_string(), None, Some(note)))
+pub(crate) fn read_file_if_exists(path: &str) -> Result<Option<String>, PipelineError> {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::InvalidFilename) => {
+            Ok(None)
         }
-        Err(error) => Err(PipelineError::Read {
-            path: PathBuf::from(argument),
+        Err(error) => Err(PipelineError::ReadFile {
+            path: PathBuf::from(path),
             error,
         }),
     }
 }
 
-pub(crate) fn read(path: &Path) -> Result<String, PipelineError> {
-    std::fs::read_to_string(path).map_err(|error| PipelineError::Read {
+pub(crate) fn read_file(path: &Path) -> Result<String, PipelineError> {
+    std::fs::read_to_string(path).map_err(|error| PipelineError::ReadFile {
         path: path.to_path_buf(),
         error,
     })

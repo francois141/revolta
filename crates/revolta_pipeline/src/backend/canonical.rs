@@ -1,6 +1,4 @@
-//! The canonical decision procedure: `revolta_equivalence` decides each element of the kernel
-//! against the spec's, after both sides' activation rewrites. It sees symbolic outputs only,
-//! never a graph.
+//! Canonical equivalence backend using `revolta_equivalence` and activation rewrites.
 
 use std::time::{Duration, Instant};
 
@@ -17,35 +15,27 @@ use revolta_expr::symbolic_simplified::rewrite;
 use super::{Backend, Element, EquivalenceVerdict, Equivalent, NotProved};
 use crate::spec::Spec;
 
-/// The canonical decision procedure, deciding each element.
 #[derive(Debug, Clone, Default)]
 pub struct CanonicalBackend {
     pub options: EquivCheckOptions,
 }
 
-/// The canonical backend's proof that a kernel's outputs equal the spec's.
 #[derive(Debug)]
 pub struct CanonicalSolution {
-    /// Its `elements_checked` of `elements_total` were each proved equal.
-    pub report: EquivCheckReport,
-
-    pub times: SpecCheckTimes,
+    pub equiv_report: EquivCheckReport,
+    pub prep_times: SpecCheckTimes,
 }
 
-/// The canonical backend's stages before its decision procedure; pairing and the procedure
-/// itself are `EquivCheckReport`'s `pair_time` and `check_time()`.
+/// Timings for spec unfolding and activation rewrites before solving.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SpecCheckTimes {
-    /// Unfolding the spec into the reference outputs, lowered.
     pub unfold: Duration,
-
-    /// Rewriting activations on both sides.
     pub rewrite: Duration,
 }
 
 impl CanonicalBackend {
-    /// Each element decided, after the activation rewrites when `rewrite`: the first `sample`
-    /// of each array (0 for all), each verdict confirmed by the f64 oracle when `verify_numeric`.
+    /// Create a canonical backend. Set `sample` to 0 to check every element, `verify_numeric`
+    /// to cross-check verdicts in f64, and `rewrite` to enable activation pattern rewrites.
     pub fn new(sample: u64, verify_numeric: bool, rewrite: bool) -> CanonicalBackend {
         let options = EquivCheckOptions {
             sample,
@@ -63,8 +53,6 @@ impl Backend for CanonicalBackend {
 
     const LOWERING: Lowering = Lowering::Folded;
 
-    /// `options.sample` also caps the spec's unfolding, so `kernel` is compared on that prefix
-    /// of each array, then restored.
     fn solve(
         &self,
         kernel: &mut SymbolicOutputs,
@@ -73,7 +61,7 @@ impl Backend for CanonicalBackend {
         let options = &self.options;
         let arrays = spec.arrays();
 
-        let untruncated: u64 = kernel
+        let total_elements: u64 = kernel
             .outputs
             .iter()
             .filter(|(name, _)| arrays.contains(name))
@@ -81,12 +69,14 @@ impl Backend for CanonicalBackend {
             .sum();
 
         let (baseline, unfold) = timed(|| spec.unfold(options.sample, Self::LOWERING));
-        let baseline = baseline.map_err(|e| NotProved::Failed {
-            reason: format!("building spec: {e}"),
+        let baseline = baseline.map_err(|err| NotProved::Failed {
+            reason: format!("building spec: {err}"),
         })?;
 
-        let written = (options.sample > 0).then(|| {
-            let written = kernel.outputs.clone();
+        // Temporarily truncate `kernel.outputs` to match the sampled spec prefix without cloning
+        // the expression arena, then restore the full output list afterward.
+        let saved_outputs = (options.sample > 0).then(|| {
+            let original = kernel.outputs.clone();
 
             for (name, elements) in &mut kernel.outputs {
                 if arrays.contains(name) {
@@ -94,25 +84,27 @@ impl Backend for CanonicalBackend {
                 }
             }
 
-            written
+            original
         });
 
         let (decided, rewrite) = decide(kernel, &baseline, arrays, options);
 
-        if let Some(written) = written {
-            kernel.outputs = written;
+        if let Some(original) = saved_outputs {
+            kernel.outputs = original;
         }
 
-        let mut report = decided?;
-        report.elements_total = untruncated;
-        let times = SpecCheckTimes { unfold, rewrite };
+        let mut equiv_report = decided?;
+        equiv_report.elements_total = total_elements;
+        let prep_times = SpecCheckTimes { unfold, rewrite };
 
-        Ok(CanonicalSolution { report, times })
+        Ok(CanonicalSolution {
+            equiv_report,
+            prep_times,
+        })
     }
 }
 
-/// `optimized` against `reference` on `arrays`, outside any kernel run: two kernels' outputs,
-/// or one's against a spec's unfolding.
+/// Compare two `SymbolicOutputs` directly on `arrays` without running the full pipeline.
 pub fn check_equivalence(
     reference: &SymbolicOutputs,
     optimized: &SymbolicOutputs,
@@ -120,97 +112,95 @@ pub fn check_equivalence(
     options: &EquivCheckOptions,
 ) -> EquivalenceVerdict {
     let (decided, _) = decide(reference, optimized, arrays, options);
-
     decided.map(|report| Equivalent::from(&report))
 }
 
-/// The decision procedure's report when it proves every compared element, after both sides'
-/// activation rewrites, and the time those took.
 fn decide(
-    reference: &SymbolicOutputs,
-    optimized: &SymbolicOutputs,
+    left_outputs: &SymbolicOutputs,
+    right_outputs: &SymbolicOutputs,
     arrays: &[String],
     options: &EquivCheckOptions,
 ) -> (Result<EquivCheckReport, NotProved>, Duration) {
     info!("[equivalence] checking arrays {}", arrays.join(", "));
     let start = Instant::now();
 
-    let rewritten = |outputs| match options.rewrite {
-        true => rewrite::rewrite_activations(outputs),
-        false => None,
+    let maybe_rewrite = |outputs| {
+        if options.rewrite {
+            rewrite::rewrite_activations(outputs)
+        } else {
+            None
+        }
     };
 
-    let reference_rewritten = rewritten(reference);
-    let optimized_rewritten = rewritten(optimized);
+    let left_rewritten = maybe_rewrite(left_outputs);
+    let right_rewritten = maybe_rewrite(right_outputs);
     let rewrite_time = start.elapsed();
 
-    let reference = reference_rewritten.as_ref().unwrap_or(reference);
-    let optimized = optimized_rewritten.as_ref().unwrap_or(optimized);
-    let decided = decide_outputs(reference, optimized, arrays, options);
+    let left_outputs = left_rewritten.as_ref().unwrap_or(left_outputs);
+    let right_outputs = right_rewritten.as_ref().unwrap_or(right_outputs);
+
+    let outcome = check_output_equivalence_with(left_outputs, right_outputs, arrays, options)
+        .map_err(|err| NotProved::Failed {
+            reason: err.to_string(),
+        })
+        .and_then(|report| {
+            let EquivOutcome::NotEquivalent { mismatches } = &report.outcome else {
+                return Ok(report);
+            };
+
+            let mismatched_elements: Vec<Element> = mismatches
+                .iter()
+                .map(|mismatch| (mismatch.array.clone(), mismatch.index))
+                .collect();
+
+            // Run the numeric oracle on reported mismatches to separate counterexamples from
+            // unproven elements.
+            let (refuted, unproven) =
+                confirm_differences(left_outputs, right_outputs, &mismatched_elements);
+            if refuted.is_empty() {
+                Err(NotProved::Unproven { elements: unproven })
+            } else {
+                Err(NotProved::Refuted { elements: refuted })
+            }
+        });
 
     let elapsed = start.elapsed().as_secs_f64();
-    match &decided {
+    match &outcome {
         Ok(report) => info!(
             "[equivalence] {} in {elapsed:.3}s",
             Equivalent::from(report)
         ),
-        Err(why) => info!("[equivalence] {why} in {elapsed:.3}s"),
+        Err(reason) => info!("[equivalence] {reason} in {elapsed:.3}s"),
     }
 
-    (decided, rewrite_time)
+    (outcome, rewrite_time)
 }
 
-fn decide_outputs(
-    reference: &SymbolicOutputs,
-    optimized: &SymbolicOutputs,
-    arrays: &[String],
-    options: &EquivCheckOptions,
-) -> Result<EquivCheckReport, NotProved> {
-    let report =
-        check_output_equivalence_with(reference, optimized, arrays, options).map_err(|e| {
-            NotProved::Failed {
-                reason: e.to_string(),
-            }
-        })?;
-
-    let EquivOutcome::NotEquivalent { mismatches } = &report.outcome else {
-        return Ok(report);
-    };
-
-    let claimed: Vec<Element> = mismatches
-        .iter()
-        .map(|mismatch| (mismatch.array.clone(), mismatch.index))
-        .collect();
-
-    let (refuted, unproven) = confirm_differences(reference, optimized, &claimed);
-
-    Err(match refuted.is_empty() {
-        true => NotProved::Unproven { elements: unproven },
-        false => NotProved::Refuted { elements: refuted },
-    })
-}
-
-/// Split elements the decision procedure claimed different into those the numeric oracle separates
-/// (refuted) and the rest (unproven).
 fn confirm_differences(
-    reference: &SymbolicOutputs,
-    optimized: &SymbolicOutputs,
-    elements: &[Element],
+    left_outputs: &SymbolicOutputs,
+    right_outputs: &SymbolicOutputs,
+    mismatched_elements: &[Element],
 ) -> (Vec<Element>, Vec<Element>) {
     info!(
         "[equivalence] numeric oracle: confirming {} claimed difference(s)",
-        elements.len()
+        mismatched_elements.len()
     );
 
-    let separated = |(array, index): &Element| {
-        let sides = reference
+    let is_refuted = |(array, index): &Element| {
+        left_outputs
             .element(array, *index)
-            .zip(optimized.element(array, *index));
-
-        sides.is_some_and(|(a, b)| {
-            verify_verdict(&reference.arena, a, &optimized.arena, b, false).is_ok()
-        })
+            .zip(right_outputs.element(array, *index))
+            .is_some_and(|(left_expr, right_expr)| {
+                verify_verdict(
+                    &left_outputs.arena,
+                    left_expr,
+                    &right_outputs.arena,
+                    right_expr,
+                    false,
+                )
+                .is_ok()
+            })
     };
 
-    elements.iter().cloned().partition(separated)
+    mismatched_elements.iter().cloned().partition(is_refuted)
 }

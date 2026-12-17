@@ -1,6 +1,4 @@
-//! Stage 2, the kernel executed: each instruction set's interpreter runs a kernel's source
-//! under its own analysis config into a `KernelExecution`, its outputs and its unchecked event
-//! graph. `verify` checks that graph and lowers the outputs.
+//! Run the ISA frontend to produce symbolic outputs and an event graph.
 
 use std::fmt;
 use std::path::Path;
@@ -15,7 +13,6 @@ mod amd;
 mod nki;
 mod ptx;
 
-/// An instruction set Revolta interprets, named by its kernel files' extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Isa {
     Ptx,
@@ -23,19 +20,16 @@ pub enum Isa {
     Trainium,
 }
 
-/// One kernel's execution by its ISA's interpreter, before any check.
 pub(crate) struct KernelExecution {
-    /// The outputs as the interpreter built them, or why the run has none.
     pub(crate) outputs: Result<FullOutputs, String>,
 
-    /// Partial when the run aborted.
+    // Only a prefix if execution aborted.
     pub(crate) graph: EventGraph,
 
     pub(crate) parse: Duration,
     pub(crate) execute: Duration,
 }
 
-/// Why a frontend could not run a kernel at all.
 #[derive(Debug)]
 pub enum FrontendError {
     Parse {
@@ -51,28 +45,15 @@ pub enum FrontendError {
 }
 
 impl Isa {
-    pub const ALL: [Isa; 3] = [Isa::Ptx, Isa::Amd, Isa::Trainium];
-
-    /// The ISA whose kernel files carry `path`'s extension.
-    pub fn of_path(path: &Path) -> Option<Isa> {
-        let extension = path.extension()?.to_str()?;
-
-        Isa::ALL
-            .into_iter()
-            .find(|isa| isa.extension() == extension)
-    }
-
-    pub fn extension(self) -> &'static str {
-        match self {
-            Isa::Ptx => "ptx",
-            Isa::Amd => "s",
-            Isa::Trainium => "py",
+    pub(crate) fn of_path(path: &Path) -> Option<Isa> {
+        match path.extension()?.to_str()? {
+            "ptx" => Some(Isa::Ptx),
+            "s" => Some(Isa::Amd),
+            "py" => Some(Isa::Trainium),
+            _ => None,
         }
     }
 
-    /// Run `kernel` of `source`, or the source's default kernel, checking nothing. `launch` is
-    /// a launch file's keys after the shared ones (`LaunchFile::config`): the ISA's analysis
-    /// config reads them, rejecting every key its ISA lacks.
     pub(crate) fn execute(
         self,
         source: &str,
@@ -87,8 +68,7 @@ impl Isa {
     }
 }
 
-/// `kernel`, else the one kernel of those `defined` lists, the kernels a source defines.
-fn kernel_name(
+fn select_kernel_name(
     kernel: Option<&str>,
     defined: impl FnOnce() -> Vec<String>,
 ) -> Result<String, FrontendError> {
@@ -96,9 +76,11 @@ fn kernel_name(
         return Ok(kernel.to_string());
     }
 
-    match <[String; 1]>::try_from(defined()) {
-        Ok([kernel]) => Ok(kernel),
-        Err(found) => Err(FrontendError::NoDefaultKernel { found }),
+    let mut found = defined();
+    if found.len() == 1 {
+        Ok(found.remove(0))
+    } else {
+        Err(FrontendError::NoDefaultKernel { found })
     }
 }
 

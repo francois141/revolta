@@ -1,5 +1,4 @@
-//! NVIDIA PTX: `revolta_ptx_analysis`'s abstract interpreter, which records the event graph of
-//! its candidate execution.
+//! Execute NVIDIA PTX kernels symbolically and record their event graph.
 
 use revolta_common::logging::info;
 use revolta_common::timing::timed;
@@ -18,7 +17,7 @@ pub(super) fn execute(
 ) -> Result<KernelExecution, FrontendError> {
     let config = PtxAnalysisConfig::from_launch(launch).map_err(FrontendError::Launch)?;
 
-    let ascii = source
+    let ascii_source = source
         .as_bytes()
         .as_ascii_slice()
         .ok_or_else(|| FrontendError::Parse {
@@ -27,7 +26,7 @@ pub(super) fn execute(
             span: None,
         })?;
 
-    let (module, parse) = timed(|| Parser::new(ascii).parse_module());
+    let (module, parse) = timed(|| Parser::new(ascii_source).parse_module());
     let module = module.map_err(|e| FrontendError::Parse {
         title: e.error.title().into(),
         message: e.error.message(),
@@ -42,11 +41,11 @@ pub(super) fn execute(
     let (analysis, execute) = timed(|| analyze(&module, kernel, config));
     let analysis = analysis.map_err(|e| FrontendError::Analysis(e.to_string()))?;
 
-    let parts = analysis.into_parts();
+    let analysis_parts = analysis.into_parts();
 
     Ok(KernelExecution {
-        outputs: parts.outputs.map_err(|why| why.to_string()),
-        graph: parts.graph,
+        outputs: analysis_parts.outputs.map_err(|why| why.to_string()),
+        graph: analysis_parts.graph,
         parse,
         execute,
     })

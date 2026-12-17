@@ -1,6 +1,6 @@
-//! Lean: `revolta_lean` states each element of the kernel against the spec's over the reals,
-//! and a prover, when the backend has one, attempts the statements.
+//! Generate Lean 4 proof obligations over the reals and optionally run a prover.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use revolta_common::logging::info;
@@ -12,10 +12,8 @@ use rug::Rational;
 use super::{Backend, NotProved};
 use crate::spec::Spec;
 
-/// The namespace of the Lean module the Lean backend writes, unless the caller names one.
-pub const DEFAULT_LEAN_NAMESPACE: &str = "RevoltaChallenge";
+const DEFAULT_LEAN_NAMESPACE: &str = "RevoltaChallenge";
 
-/// Lean statements of `claim` over `domain`, one per element, proved when given a `prover`.
 #[derive(Debug, Clone)]
 pub struct LeanBackend {
     pub claim: Claim,
@@ -24,47 +22,52 @@ pub struct LeanBackend {
     pub prover: Option<LeanProver>,
 }
 
-/// A Claude Code agent proving the statements, with Revolta's final check as the verdict.
+/// Settings for running Claude Code to prove generated Lean statements.
 #[derive(Debug, Clone)]
 pub struct LeanProver {
-    /// Where `challenge.lean`, `proof.lean` and the agent's transcript go.
-    pub directory: PathBuf,
+    /// Directory where `challenge.lean`, `proof.lean`, and transcripts are written.
+    pub output_dir: PathBuf,
 
-    /// A Lake project with Mathlib built.
-    pub project: PathBuf,
+    /// Lake project directory with Mathlib already built.
+    pub lean_project: PathBuf,
 
     pub agent: ClaudeCode,
-
-    /// The command serving the proving tools to the agent.
-    pub server: ToolServer,
+    pub tool_server: ToolServer,
 }
 
-/// The Lean backend's statements of a kernel's outputs against the spec, and the prover's
-/// attempt at them when it has one.
 #[derive(Debug)]
 pub struct LeanSolution {
     pub challenge: LeanChallenge,
     pub proof: Option<Box<LeanProof>>,
 }
 
-/// A Lean 4 module of one `Prop` per distinct output-element statement.
+/// Generated Lean 4 module with one `Prop` per distinct output statement.
 #[derive(Debug)]
 pub struct LeanChallenge {
-    pub module: String,
-    pub statements: usize,
+    pub lean_source: String,
+    pub statement_count: usize,
 }
 
 impl LeanBackend {
-    /// Statements within the rational `tolerance` (`1/1000`; else of equality) for the inputs
-    /// within the rational `input_bound` (`88`; else every real), proved by `prover` if given.
+    /// Create a Lean backend. Omit `tolerance` to check exact equality, and omit `input_bound`
+    /// to quantify over all real numbers.
     pub fn new(
         tolerance: Option<&str>,
         input_bound: Option<&str>,
         prover: Option<LeanProver>,
     ) -> Result<LeanBackend, String> {
+        let claim = match tolerance {
+            None => Claim::Equal,
+            Some(raw) => Claim::Within(parse_rational(raw, "tolerance", "1/1000")?),
+        };
+        let domain = match input_bound {
+            None => Domain::AllReals,
+            Some(raw) => Domain::InputsWithin(parse_rational(raw, "input bound", "88")?),
+        };
+
         Ok(LeanBackend {
-            claim: claim(tolerance)?,
-            domain: domain(input_bound)?,
+            claim,
+            domain,
             namespace: DEFAULT_LEAN_NAMESPACE.to_string(),
             prover,
         })
@@ -72,19 +75,18 @@ impl LeanBackend {
 }
 
 impl LeanProver {
-    /// `agent` proving into `directory` against `project`, else `$REVOLTA_LEAN_PROJECT`, its
-    /// tools served by `server`. The project is resolved now, before any kernel runs.
+    /// Create a prover, resolving `project` (or `$REVOLTA_LEAN_PROJECT`) before running kernels.
     pub fn new(
-        directory: PathBuf,
+        output_dir: PathBuf,
         project: Option<&Path>,
         agent: ClaudeCode,
-        server: ToolServer,
+        tool_server: ToolServer,
     ) -> Result<LeanProver, revolta_lean::Error> {
         Ok(LeanProver {
-            directory,
-            project: lean_project(project)?,
+            output_dir,
+            lean_project: lean_project(project)?,
             agent,
-            server,
+            tool_server,
         })
     }
 }
@@ -92,37 +94,36 @@ impl LeanProver {
 impl Backend for LeanBackend {
     type Solution = LeanSolution;
 
-    /// A Lean claim is about the kernel's own arithmetic: no constant is read as another.
+    // Keep exact constants so Lean proves claims about the kernel's actual arithmetic.
     const LOWERING: Lowering = Lowering::Exact;
 
-    /// A prover's attempt is a solution whether or not it proved the statements: its verdict is
-    /// `proof.check.proved`.
     fn solve(&self, kernel: &mut SymbolicOutputs, spec: &Spec) -> Result<LeanSolution, NotProved> {
         let failed = |reason: String| NotProved::Failed { reason };
 
-        let baseline = spec
+        let spec_outputs = spec
             .unfold(0, Self::LOWERING)
-            .map_err(|e| failed(format!("building spec: {e}")))?;
+            .map_err(|err| failed(format!("building spec: {err}")))?;
 
-        let module = to_lean(
+        let generated_module = to_lean(
             kernel,
-            &baseline,
+            &spec_outputs,
             spec.arrays(),
             &self.claim,
             &self.domain,
             &self.namespace,
         )
-        .map_err(|e| failed(format!("no Lean statements: {e}")))?;
-        drop(baseline);
+        .map_err(|err| failed(format!("no Lean statements: {err}")))?;
+        drop(spec_outputs);
 
         let challenge = LeanChallenge {
-            module: module.text,
-            statements: module.statements,
+            lean_source: generated_module.text,
+            statement_count: generated_module.statements,
         };
 
+        // An unproved agent run still returns Ok(LeanSolution); callers check `proof.check.proved`.
         let proof = match &self.prover {
             Some(prover) => Some(Box::new(
-                prove(&challenge, &self.claim, prover).map_err(failed)?,
+                run_lean_prover(&challenge, &self.claim, prover).map_err(failed)?,
             )),
             None => None,
         };
@@ -131,54 +132,51 @@ impl Backend for LeanBackend {
     }
 }
 
-/// `Domain::InputsWithin` the rational `bound` (`88`), or `Domain::AllReals` without one.
-fn domain(bound: Option<&str>) -> Result<Domain, String> {
-    match bound {
-        None => Ok(Domain::AllReals),
-        Some(text) => text
-            .parse::<Rational>()
-            .map(Domain::InputsWithin)
-            .map_err(|_| format!("input bound `{text}` is not a rational such as 88")),
+impl fmt::Display for LeanSolution {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let statement_count = self.challenge.statement_count;
+
+        match &self.proof {
+            Some(proof) => write!(f, "{statement_count} Lean statement(s); {proof}"),
+            None => write!(
+                f,
+                "{statement_count} Lean statement(s), not given to a prover"
+            ),
+        }
     }
 }
 
-/// `Claim::Within` the rational `tolerance` (`1/1000`), or `Claim::Equal` without one.
-fn claim(tolerance: Option<&str>) -> Result<Claim, String> {
-    match tolerance {
-        None => Ok(Claim::Equal),
-        Some(text) => text
-            .parse::<Rational>()
-            .map(Claim::Within)
-            .map_err(|_| format!("tolerance `{text}` is not a rational such as 1/1000")),
-    }
+fn parse_rational(raw_value: &str, label: &str, example: &str) -> Result<Rational, String> {
+    raw_value
+        .parse::<Rational>()
+        .map_err(|_| format!("{label} `{raw_value}` is not a rational such as {example}"))
 }
 
-/// `prover`'s attempt at `challenge`, a module stating `claim` of each output.
-fn prove(
+fn run_lean_prover(
     challenge: &LeanChallenge,
     claim: &Claim,
     prover: &LeanProver,
 ) -> Result<LeanProof, String> {
-    let claimed = match claim {
+    let claim_description = match claim {
         Claim::Equal => "equal to".to_string(),
         Claim::Within(tolerance) => format!("within {tolerance} of"),
     };
 
     info!(
-        "[lean] challenge generated: {} proof obligations, each output {claimed} the spec",
-        challenge.statements
+        "[lean] challenge generated: {} proof obligations, each output {claim_description} \
+         the spec",
+        challenge.statement_count
     );
 
-    // `prove` logs each step itself.
     let proof = revolta_lean::prove(
-        &challenge.module,
-        &prover.directory,
-        Some(&prover.project),
+        &challenge.lean_source,
+        &prover.output_dir,
+        Some(&prover.lean_project),
         &prover.agent,
-        &prover.server,
+        &prover.tool_server,
         &|_| {},
     )
-    .map_err(|e| format!("Lean prover: {e}"))?;
+    .map_err(|err| format!("Lean prover: {err}"))?;
 
     info!("[lean] {proof}");
     info!("[lean] tokens: {}", proof.agent.usage);

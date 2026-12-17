@@ -21,9 +21,6 @@ revolta_ptx_analysis.workspace = true
 revolta_spec.workspace = true
 revolta_trainium_analysis.workspace = true
 
-[dev-dependencies]
-revolta_trainium_analysis.workspace = true
-
 [[test]]
 name = "ptx_tests"
 path = "tests/ptx/main.rs"

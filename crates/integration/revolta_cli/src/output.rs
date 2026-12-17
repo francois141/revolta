@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use revolta_pipeline::{
     AnalyzedKernel, CanonicalSolution, KernelVerification, LeanSolution, ListedChecks,
-    OutputsRendering,
+    format_canonical_report, format_graph, format_outputs,
 };
 
 use crate::cli::KernelArgs;
@@ -28,7 +28,7 @@ pub(crate) fn report_canonical_verified(
 ) -> io::Result<ExitCode> {
     let footer = format!(
         "{}\nVERIFIED: every graph check passed and the outputs equal the spec",
-        verified.report()
+        format_canonical_report(verified)
     );
     report_verified(out, args, &verified.kernel, &footer)
 }
@@ -49,14 +49,14 @@ pub(crate) fn report_lean_extracted(
         Path::to_path_buf,
     );
 
-    if let Err(err) = std::fs::write(&path, &challenge.module) {
+    if let Err(err) = std::fs::write(&path, &challenge.lean_source) {
         return emit_error(out, &format!("failed to write {}: {err}", path.display()));
     }
 
     writeln!(
         out,
         "Wrote {} Lean proof obligation(s) to {} (proofs still required)",
-        challenge.statements,
+        challenge.statement_count,
         path.display()
     )?;
     Ok(ExitCode::SUCCESS)
@@ -67,18 +67,16 @@ pub(crate) fn report_kernel(
     args: &KernelArgs,
     kernel: &AnalyzedKernel,
 ) -> io::Result<Option<ExitCode>> {
-    let run = &kernel.run;
-
-    let times = &run.times;
+    let times = &kernel.stage_times;
     let frontend_secs = (times.parse + times.execute + times.graph + times.lift).as_secs_f64();
-    let outputs = OutputsRendering::new(&run.outputs, args.print_outputs);
+    let outputs = format_outputs(&kernel.outputs, args.print_outputs);
 
     writeln!(out, "{}: {} kernel", args.file.display(), kernel.isa)?;
     writeln!(out, "  time: {frontend_secs:.3}s")?;
     writeln!(out, "{outputs}")?;
-    writeln!(out, "{}", kernel.graph(ListedChecks::Every))?;
+    writeln!(out, "{}", format_graph(kernel, ListedChecks::Every))?;
 
-    if let (Some(path), Ok(exprs)) = (&args.emit_exprs_path, &run.outputs) {
+    if let (Some(path), Ok(exprs)) = (&args.emit_exprs_path, &kernel.outputs) {
         let written = File::create(path).and_then(|file| {
             let mut writer = BufWriter::new(file);
             revolta_expr::text::write_text(&mut writer, exprs)?;

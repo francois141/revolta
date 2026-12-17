@@ -29,25 +29,25 @@ pub(crate) fn parse_kernel_input(
     kernel: Option<String>,
     config: Option<LaunchConfig>,
 ) -> PyResult<KernelInput> {
-    let launch = match config {
+    let launch_source = match config {
         None => LaunchSource::None,
-        Some(LaunchConfig::Path(launch_path)) => LaunchSource::File(launch_path),
+        Some(LaunchConfig::Path(launch_path)) => LaunchSource::JsonFile(launch_path),
         Some(LaunchConfig::Dict(dict)) => {
             let json_text = py.import("json")?.call_method1("dumps", (dict.bind(py),))?;
-            LaunchSource::Json(json_text.extract()?)
+            LaunchSource::InlineJson(json_text.extract()?)
         }
     };
 
     Ok(KernelInput {
-        path,
-        kernel,
-        launch,
+        kernel_path: path,
+        kernel_name: kernel,
+        launch_source,
     })
 }
 
 pub(crate) fn parse_spec_input(spec: String, dims: Option<HashMap<String, u64>>) -> SpecInput {
     SpecInput {
-        source: SpecSource::PathOrText(spec),
+        source: SpecSource::SpecTextOrFilePath(spec),
         dims: dims.unwrap_or_default(),
     }
 }
