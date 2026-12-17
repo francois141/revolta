@@ -1,0 +1,92 @@
+//! Integer expressions at one element: subscripts, range bounds and conditions on
+//! indices, each element of an integer intermediate computed once.
+
+use std::collections::HashMap;
+
+use crate::core::{IndexExpr, SpecExpr, TensorName};
+use crate::error::SpecError;
+use crate::instantiate::Instance;
+
+use super::evaluator::{Bindings, checked_offset, within_definition};
+
+pub(super) struct Integers<'a> {
+    instance: &'a Instance,
+    elements: HashMap<(TensorName, Vec<i64>), i64>,
+}
+
+impl<'a> Integers<'a> {
+    pub(super) fn new(instance: &'a Instance) -> Self {
+        Self {
+            instance,
+            elements: HashMap::new(),
+        }
+    }
+
+    /// The value of `expr` when it is an integer, as a condition on indices is.
+    pub(super) fn of_value(
+        &mut self,
+        expr: &SpecExpr,
+        bindings: &Bindings,
+    ) -> Result<Option<i64>, SpecError> {
+        match expr {
+            SpecExpr::Int(value) => Ok(Some(*value)),
+            SpecExpr::Integer(index) => self.value(index, bindings).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    /// The value of an integer expression under `bindings`.
+    pub(super) fn value(
+        &mut self,
+        expr: &IndexExpr,
+        bindings: &Bindings,
+    ) -> Result<i64, SpecError> {
+        match expr {
+            IndexExpr::Int(value) => Ok(*value),
+            IndexExpr::Var(var) => Ok(bindings[var]),
+            IndexExpr::Dim(dim) => Ok(self.instance.dims[dim]),
+            IndexExpr::Read { tensor, indices } => {
+                let index = indices
+                    .iter()
+                    .map(|i| self.value(i, bindings))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.element(tensor, &index)
+            }
+            IndexExpr::Binary(op, left, right) => {
+                let (left, right) = (self.value(left, bindings)?, self.value(right, bindings)?);
+                Ok(op.apply(left, right)?)
+            }
+        }
+    }
+
+    /// An element of an index tensor, or of an intermediate computed from index tensors.
+    fn element(&mut self, tensor: &TensorName, index: &[i64]) -> Result<i64, SpecError> {
+        let instance = self.instance;
+        if let Some(values) = instance.indices.get(tensor) {
+            let extents = instance.tensors[tensor].shape.extents();
+            let flat = checked_offset(tensor, index, extents)?;
+            return Ok(values[flat as usize]);
+        }
+
+        let key = (tensor.clone(), index.to_vec());
+        if let Some(&value) = self.elements.get(&key) {
+            return Ok(value);
+        }
+
+        within_definition(instance, tensor, index)?;
+        let definition = &instance.definitions[tensor];
+        let SpecExpr::Integer(body) = &definition.body else {
+            unreachable!("resolve reads only integer definitions in subscripts")
+        };
+        let bindings = definition
+            .vars
+            .iter()
+            .cloned()
+            .zip(index.iter().copied())
+            .collect();
+        let value = self.value(body, &bindings)?;
+
+        self.elements.insert(key, value);
+        Ok(value)
+    }
+}

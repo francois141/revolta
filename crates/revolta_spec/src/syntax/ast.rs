@@ -66,6 +66,58 @@ pub struct Expr {
     pub span: Span,
 }
 
+impl Expr {
+    /// The expressions this one is built from, in source order.
+    pub fn children(&self) -> Vec<&Expr> {
+        match &self.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Name(_) => Vec::new(),
+            ExprKind::Tuple(items) => items.iter().collect(),
+            ExprKind::Unary(_, operand) => vec![operand],
+            ExprKind::Binary(_, left, right) | ExprKind::Compare(_, left, right) => {
+                vec![left, right]
+            }
+            ExprKind::Subscript { base, items } => {
+                let positions = items.iter().flat_map(|item| match item {
+                    SubscriptItem::At(at) => vec![at],
+                    SubscriptItem::Slice { start, end } => start.iter().chain(end).collect(),
+                });
+                std::iter::once(base.as_ref()).chain(positions).collect()
+            }
+            ExprKind::Attribute { base, .. } => vec![base],
+            ExprKind::Call {
+                callee,
+                args,
+                generators,
+            } => {
+                let values = args.iter().map(|arg| &arg.value);
+                let bounds = generators.iter().flat_map(|g| g.range.iter().flatten());
+                std::iter::once(callee.as_ref())
+                    .chain(values)
+                    .chain(bounds)
+                    .collect()
+            }
+        }
+    }
+
+    /// Whether the expression nests more than `limit` levels deep, found without
+    /// recursing past the limit.
+    pub fn deeper_than(&self, limit: usize) -> bool {
+        limit == 0
+            || self
+                .children()
+                .iter()
+                .any(|child| child.deeper_than(limit - 1))
+    }
+
+    /// Whether the expression reads any of `names`.
+    pub fn reads_any(&self, names: &[&str]) -> bool {
+        match &self.kind {
+            ExprKind::Name(name) => names.contains(&name.as_str()),
+            _ => self.children().iter().any(|child| child.reads_any(names)),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ExprKind {
     Int(u64),

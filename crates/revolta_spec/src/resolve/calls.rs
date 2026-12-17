@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use revolta_common::span::Span;
 
-use crate::core::{BinaryOp, IndexOp, ReduceOp, SizeCheck, UnaryOp};
+use crate::core::{BinaryOp, ExtentCheck, IndexOp, ReduceOp, Requirement, UnaryOp};
 use crate::error::{ErrorKind, SpecError};
 use crate::syntax::ast::{Argument, Expr, ExprKind, Generator, Ident, UnaryOperator};
 
@@ -39,9 +39,14 @@ fn arguments<'a>(
 
     for arg in args {
         match &arg.keyword {
+            None if !sorted.keywords.is_empty() => {
+                return Err(err(arg.value.span, ErrorKind::PositionalAfterKeyword));
+            }
             None => sorted.positional.push(&arg.value),
             Some(keyword) if allowed.contains(&keyword.name.as_str()) => {
-                sorted.keywords.insert(&keyword.name, &arg.value);
+                if sorted.keywords.insert(&keyword.name, &arg.value).is_some() {
+                    return Err(repeated(function, &keyword.name, keyword.span));
+                }
             }
             Some(keyword) => {
                 let (function, keyword) = (function.to_string(), keyword.name.clone());
@@ -53,6 +58,14 @@ fn arguments<'a>(
         }
     }
     Ok(sorted)
+}
+
+/// The most parts a `cat` joins: an element's formula chooses among them one by one.
+const MAX_CAT_PARTS: usize = 64;
+
+fn repeated(function: &str, argument: &str, span: Span) -> SpecError {
+    let (function, argument) = (function.to_string(), argument.to_string());
+    err(span, ErrorKind::RepeatedArgument { function, argument })
 }
 
 fn count(function: &str, expected: &str, found: usize, span: Span) -> SpecError {
@@ -70,7 +83,7 @@ fn count(function: &str, expected: &str, found: usize, span: Span) -> SpecError 
 /// An integer literal, possibly negated, as an axis is written.
 fn literal(expr: &Expr) -> Option<i64> {
     match &expr.kind {
-        ExprKind::Int(value) => Some(*value as i64),
+        ExprKind::Int(value) => i64::try_from(*value).ok(),
         ExprKind::Unary(UnaryOperator::Neg, operand) => literal(operand).map(|v| -v),
         _ => None,
     }
@@ -97,12 +110,15 @@ fn axes(expr: &Expr, rank: usize) -> Result<Vec<usize>, SpecError> {
         _ => vec![expr],
     };
 
-    let mut axes = listed
-        .into_iter()
-        .map(|item| axis(item, rank))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut axes = Vec::with_capacity(listed.len());
+    for item in listed {
+        let axis = axis(item, rank)?;
+        if axes.contains(&axis) {
+            return Err(err(item.span, ErrorKind::RepeatedAxis(axis)));
+        }
+        axes.push(axis);
+    }
     axes.sort_unstable();
-    axes.dedup();
     Ok(axes)
 }
 
@@ -163,6 +179,13 @@ impl Checker {
             let [arg] = args else {
                 return Err(count(name, "one body and", args.len(), span));
             };
+            if let Some(keyword) = &arg.keyword {
+                let (function, keyword) = (name.to_string(), keyword.name.clone());
+                return Err(err(
+                    arg.value.span,
+                    ErrorKind::UnknownKeyword { function, keyword },
+                ));
+            }
             return self.generate(op, mean, &arg.value, generators);
         }
 
@@ -256,11 +279,7 @@ impl Checker {
             op: *op,
             operands: Box::new(operands),
         };
-        Ok(Term {
-            kind,
-            shape,
-            domain: Domain::Value,
-        })
+        Ok(Term::new(kind, shape, Domain::Value))
     }
 
     fn softmax(&mut self, args: &[Argument], span: Span) -> Result<Term, SpecError> {
@@ -280,11 +299,7 @@ impl Checker {
             arg: Box::new(arg),
             axis,
         };
-        Ok(Term {
-            kind,
-            shape,
-            domain: Domain::Value,
-        })
+        Ok(Term::new(kind, shape, Domain::Value))
     }
 
     /// `gather(source, index, dim=d)`, as `torch.gather`: `index` gives, at each element,
@@ -314,18 +329,15 @@ impl Checker {
             index: Box::new(index),
             axis,
         };
-        Ok(Term {
-            kind,
-            shape,
-            domain: Domain::Value,
-        })
+        Ok(Term::new(kind, shape, Domain::Value))
     }
 
     /// `cat(a, b, ..., dim=d)`: the parts laid end to end along `d`.
     fn cat(&mut self, args: &[Argument], span: Span) -> Result<Term, SpecError> {
         let call = arguments("cat", args, &["dim"])?;
-        if call.positional.is_empty() {
-            return Err(count("cat", "at least 1", 0, span));
+        let parts = call.positional.len();
+        if !(1..=MAX_CAT_PARTS).contains(&parts) {
+            return Err(count("cat", &format!("1 to {MAX_CAT_PARTS}"), parts, span));
         }
 
         let parts = call
@@ -353,11 +365,7 @@ impl Checker {
             Extent::binary(IndexOp::Add, &total, &part.shape[axis])
         });
         let kind = TermKind::Cat { parts, axis };
-        Ok(Term {
-            kind,
-            shape,
-            domain: Domain::Value,
-        })
+        Ok(Term::new(kind, shape, Domain::Value))
     }
 
     fn method(
@@ -394,23 +402,22 @@ impl Checker {
             }
             "reshape" => {
                 let base = self.term(base)?;
-                let shape = listed
-                    .iter()
-                    .map(|extent| self.extent(extent, "an extent"))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let mut shape = Vec::with_capacity(listed.len());
+                for expr in &listed {
+                    let extent = self.extent(expr, "an extent")?;
+                    self.require_non_negative(&extent, expr.span)?;
+                    shape.push(extent);
+                }
 
                 let (before, after) = (Extent::product(&base.shape), Extent::product(&shape));
                 if before != after {
                     let (left, right) = (before.expr().clone(), after.expr().clone());
-                    self.size_checks.push(SizeCheck { left, right, span });
+                    let requirement = Requirement::SameSize(left, right);
+                    self.extent_checks.push(ExtentCheck { requirement, span });
                 }
                 let domain = base.domain;
                 let kind = TermKind::Reshape(Box::new(base));
-                Ok(Term {
-                    kind,
-                    shape,
-                    domain,
-                })
+                Ok(Term::new(kind, shape, domain))
             }
             other => Err(err(
                 name.span,
@@ -449,11 +456,11 @@ impl Checker {
 
         let mut bound = Vec::with_capacity(function.params.len());
         for (position, param) in function.params.iter().enumerate() {
-            let given = call
-                .positional
-                .get(position)
-                .copied()
-                .or_else(|| call.keywords.get(param.name.name.as_str()).copied());
+            let keyword = call.keywords.get(param.name.name.as_str()).copied();
+            let given = match (call.positional.get(position).copied(), keyword) {
+                (Some(_), Some(again)) => return Err(repeated(name, &param.name.name, again.span)),
+                (positional, keyword) => positional.or(keyword),
+            };
             let value = match given {
                 Some(arg) => Some(self.term(arg)?),
                 None => None,
@@ -481,8 +488,15 @@ impl Checker {
                 (Some(value), _) => value,
                 (None, Some(default)) => self.term(default)?,
                 (None, None) => {
-                    let expected = function.params.len().to_string();
-                    return Err(count(&function.name.name, &expected, 0, span));
+                    let (function, parameter) =
+                        (function.name.name.clone(), param.name.name.clone());
+                    return Err(err(
+                        span,
+                        ErrorKind::MissingArgument {
+                            function,
+                            parameter,
+                        },
+                    ));
                 }
             };
             self.scope.bind(&param.name.name, Local::Argument(value));
@@ -494,21 +508,13 @@ impl Checker {
 fn unary(op: UnaryOp, operand: Term) -> Term {
     let shape = operand.shape.clone();
     let kind = TermKind::Unary(op, Box::new(operand));
-    Term {
-        kind,
-        shape,
-        domain: Domain::Value,
-    }
+    Term::new(kind, shape, Domain::Value)
 }
 
 /// `(exp(2x) - 1) / (exp(2x) + 1)`: the arena has no tanh of its own.
 fn tanh(x: Term) -> Term {
     let shape = x.shape.clone();
-    let value = |kind| Term {
-        kind,
-        shape: shape.clone(),
-        domain: Domain::Value,
-    };
+    let value = |kind| Term::new(kind, shape.clone(), Domain::Value);
     let int = |v| Term::scalar(TermKind::Int(v), Domain::Integer);
 
     let doubled = value(TermKind::Binary(

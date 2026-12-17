@@ -6,12 +6,21 @@ use revolta_common::span::Span;
 use revolta_expr::lower::LowerError;
 use revolta_expr::symbolic_full::NanError;
 
-use crate::core::{DimName, IndexVar, TensorName};
+use crate::core::{DimName, IndexVar, MAX_EXPONENT, TensorName};
 
 #[derive(Debug)]
 pub struct SpecError {
     pub kind: ErrorKind,
     pub span: Option<Span>,
+    /// What was being evaluated, for an error raised once dims have values.
+    pub context: Option<Box<Context>>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Context {
+    Dim(DimName),
+    Shape(TensorName),
+    Element { tensor: TensorName, index: Vec<i64> },
 }
 
 impl SpecError {
@@ -19,13 +28,26 @@ impl SpecError {
         Self {
             kind,
             span: Some(span),
+            context: None,
         }
+    }
+
+    /// The error, located at `context` unless it is located already.
+    pub fn within(mut self, context: Context) -> Self {
+        if self.span.is_none() {
+            self.context.get_or_insert(Box::new(context));
+        }
+        self
     }
 }
 
 impl From<ErrorKind> for SpecError {
     fn from(kind: ErrorKind) -> Self {
-        Self { kind, span: None }
+        Self {
+            kind,
+            span: None,
+            context: None,
+        }
     }
 }
 
@@ -46,6 +68,8 @@ pub enum ErrorKind {
     // Syntax.
     UnexpectedChar(char),
     InvalidNumber(String),
+    TooDeep,
+    TooLarge,
     UnexpectedToken {
         expected: String,
         found: String,
@@ -64,6 +88,16 @@ pub enum ErrorKind {
         function: String,
         keyword: String,
     },
+    RepeatedArgument {
+        function: String,
+        argument: String,
+    },
+    PositionalAfterKeyword,
+    MissingArgument {
+        function: String,
+        parameter: String,
+    },
+    NoOutputs,
     MissingDefinition(TensorName),
     UsedBeforeDefinition(String),
     Unused(String),
@@ -85,7 +119,9 @@ pub enum ErrorKind {
         axis: i64,
         rank: usize,
     },
+    RepeatedAxis(usize),
     NotAnInteger(&'static str),
+    NotAnExtent(&'static str),
     UnknownRange(IndexVar),
     ConflictingRanges {
         var: IndexVar,
@@ -94,6 +130,8 @@ pub enum ErrorKind {
     },
     UnknownShape(String),
     TwoTensorSubscripts,
+    ReorderedGather,
+    SubscriptedExpression,
     InvalidPermutation(Vec<i64>),
     TransposeRank(usize),
     ComparisonOutsideWhere,
@@ -101,6 +139,8 @@ pub enum ErrorKind {
     MisplacedTuple,
     MisplacedGenerator,
     InvalidExponent,
+    DependentMeanRange,
+    MisplacedUnwritten,
     RecursiveFunction(String),
 
     // Instantiation.
@@ -120,29 +160,44 @@ pub enum ErrorKind {
         left: i64,
         right: i64,
     },
+    NegativeSize(i64),
+    SliceBeyondAxis {
+        end: i64,
+        extent: i64,
+    },
 
     // Unfolding.
     UnwrittenInExpression {
         tensor: TensorName,
         index: u64,
     },
+    /// `shape` has no extent for an intermediate's axis no subscript bounds.
     IndexOutOfBounds {
         tensor: TensorName,
         index: Vec<i64>,
-        shape: Vec<u64>,
+        shape: Vec<Option<u64>>,
     },
     NegativeRangeStart {
         var: IndexVar,
         start: i64,
     },
     DivisionByZero,
+    IntegerOverflow,
     Nan(NanError),
     Lower(LowerError),
 }
 
 impl fmt::Display for SpecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.kind)
+        match self.context.as_deref() {
+            None => write!(f, "{}", self.kind),
+            Some(Context::Dim(dim)) => write!(f, "dim '{dim}': {}", self.kind),
+            Some(Context::Shape(tensor)) => write!(f, "the shape of '{tensor}': {}", self.kind),
+            Some(Context::Element { tensor, index }) => {
+                let index: Vec<String> = index.iter().map(i64::to_string).collect();
+                write!(f, "{tensor}[{}]: {}", index.join(", "), self.kind)
+            }
+        }
     }
 }
 
@@ -153,6 +208,11 @@ impl fmt::Display for ErrorKind {
         match self {
             Self::UnexpectedChar(c) => write!(f, "unexpected character '{c}'"),
             Self::InvalidNumber(text) => write!(f, "invalid number '{text}'"),
+            Self::TooDeep => write!(f, "the expression nests too deeply"),
+            Self::TooLarge => write!(
+                f,
+                "one element of this definition expands to a formula too large to check"
+            ),
             Self::UnexpectedToken { expected, found } => {
                 write!(f, "expected {expected}, found {found}")
             }
@@ -170,6 +230,17 @@ impl fmt::Display for ErrorKind {
             Self::UnknownKeyword { function, keyword } => {
                 write!(f, "'{function}' has no argument '{keyword}'")
             }
+            Self::RepeatedArgument { function, argument } => {
+                write!(f, "argument '{argument}' of '{function}' is given twice")
+            }
+            Self::PositionalAfterKeyword => {
+                write!(f, "a positional argument cannot follow a keyword argument")
+            }
+            Self::MissingArgument {
+                function,
+                parameter,
+            } => write!(f, "'{function}' needs a value for '{parameter}'"),
+            Self::NoOutputs => write!(f, "the spec declares no output"),
             Self::MissingDefinition(tensor) => {
                 write!(f, "output '{tensor}' is declared but never defined")
             }
@@ -195,10 +266,14 @@ impl fmt::Display for ErrorKind {
             Self::ShapeMismatch { left, right } => {
                 write!(f, "shapes {left} and {right} do not match")
             }
+            Self::RepeatedAxis(axis) => write!(f, "axis {axis} is listed twice"),
             Self::InvalidAxis { axis, rank } => {
                 write!(f, "axis {axis} does not exist in a tensor of {rank} axes")
             }
             Self::NotAnInteger(context) => write!(f, "{context} must be an integer expression"),
+            Self::NotAnExtent(context) => {
+                write!(f, "{context} must be built from dims and integer literals")
+            }
             Self::UnknownRange(var) => write!(
                 f,
                 "the range of '{var}' cannot be inferred: no subscript is '{var}' alone, so \
@@ -219,6 +294,16 @@ impl fmt::Display for ErrorKind {
                     "only one subscript of a tensor read can itself be a tensor"
                 )
             }
+            Self::SubscriptedExpression => write!(
+                f,
+                "only a named tensor can be read element by element; name this expression \
+                 first, as in 'r = x.reshape(...)' and then 'r[i]'"
+            ),
+            Self::ReorderedGather => write!(
+                f,
+                "a tensor subscript and an integer subscript separated by a slice would \
+                 put the gathered axes first, as NumPy does; write the read element by element"
+            ),
             Self::InvalidPermutation(axes) => {
                 write!(f, "{axes:?} is not a permutation of the tensor's axes")
             }
@@ -241,9 +326,20 @@ impl fmt::Display for ErrorKind {
                     "the condition of a 'where' must be a comparison, such as 'x > 0'"
                 )
             }
-            Self::InvalidExponent => {
-                write!(f, "an exponent must be a non-negative integer literal")
-            }
+            Self::InvalidExponent => write!(
+                f,
+                "an exponent must be a constant integer from 1 to {MAX_EXPONENT}"
+            ),
+            Self::DependentMeanRange => write!(
+                f,
+                "a 'mean' range cannot depend on another of its variables; divide a 'sum' \
+                 by the count instead"
+            ),
+            Self::MisplacedUnwritten => write!(
+                f,
+                "'unwritten' can only be an output element's whole value, or a branch of a \
+                 'where' on integers that is"
+            ),
             Self::RecursiveFunction(name) => write!(f, "function '{name}' calls itself"),
             Self::MissingDimValue(dim) => write!(f, "no value given for dim '{dim}'"),
             Self::MissingIndices(tensor) => {
@@ -269,6 +365,12 @@ impl fmt::Display for ErrorKind {
             Self::SizeMismatch { left, right } => {
                 write!(f, "a reshape from {left} elements to {right} elements")
             }
+            Self::SliceBeyondAxis { end, extent } => {
+                write!(f, "a slice ends at {end}, past its axis of size {extent}")
+            }
+            Self::NegativeSize(size) => {
+                write!(f, "a slice bound or reshaped extent is negative ({size})")
+            }
             Self::UnwrittenInExpression { tensor, index } => write!(
                 f,
                 "'unwritten' inside an expression of {tensor}[{index}] (it must be the \
@@ -278,14 +380,22 @@ impl fmt::Display for ErrorKind {
                 tensor,
                 index,
                 shape,
-            } => write!(
-                f,
-                "'{tensor}': index {index:?} is outside its shape {shape:?}"
-            ),
+            } => {
+                let extents: Vec<String> = shape
+                    .iter()
+                    .map(|extent| extent.map_or("?".to_string(), |e| e.to_string()))
+                    .collect();
+                write!(
+                    f,
+                    "'{tensor}': index {index:?} is outside its shape [{}]",
+                    extents.join(", ")
+                )
+            }
             Self::NegativeRangeStart { var, start } => {
                 write!(f, "the range of '{var}' starts at {start}, below 0")
             }
-            Self::DivisionByZero => write!(f, "an integer division by 0"),
+            Self::DivisionByZero => write!(f, "a division by 0"),
+            Self::IntegerOverflow => write!(f, "an integer outside the 64-bit range"),
             Self::Nan(_) => write!(f, "the spec contains a NaN literal"),
             Self::Lower(e) => write!(f, "{e}"),
         }

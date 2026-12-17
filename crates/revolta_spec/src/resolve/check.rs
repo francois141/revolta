@@ -5,10 +5,14 @@ use std::collections::{HashMap, HashSet};
 
 use revolta_common::span::Span;
 
-use crate::core::{BinaryOp, IndexOp, IndexVar, ReduceOp, SizeCheck, UnaryOp};
+use crate::core::{
+    BinaryOp, ExtentCheck, IndexExpr, IndexOp, IndexVar, MAX_EXPONENT, ReduceOp, Requirement,
+    UnaryOp,
+};
 use crate::error::{ErrorKind, SpecError};
 use crate::syntax::ast::{BinaryOperator, Expr, ExprKind, Generator, SubscriptItem, UnaryOperator};
 
+use super::calls::BUILTINS;
 use super::lower::Fresh;
 use super::scope::{Definedness, Found, Local, Scope, Symbol, TensorInfo};
 use super::shape::{Extent, broadcast, render};
@@ -23,8 +27,17 @@ pub(crate) struct Checker {
     pub calls: Vec<String>,
     /// For each variable, the extents of the axes it is the whole subscript of.
     pub observed: HashMap<IndexVar, Vec<Extent>>,
-    pub size_checks: Vec<SizeCheck>,
+    /// The expressions left to check; functions are checked at each call, so nested
+    /// calls can multiply the work.
+    pub budget: usize,
+    /// How deeply `term` is recursing, function bodies included.
+    pub depth: usize,
+    pub extent_checks: Vec<ExtentCheck>,
 }
+
+/// The deepest a term may be, and the deepest checking may recurse, so that neither
+/// checking nor lowering exhausts the stack.
+const MAX_TERM_DEPTH: usize = 128;
 
 pub(crate) fn err(span: Span, kind: ErrorKind) -> SpecError {
     SpecError::at(span, kind)
@@ -32,8 +45,30 @@ pub(crate) fn err(span: Span, kind: ErrorKind) -> SpecError {
 
 impl Checker {
     pub(crate) fn term(&mut self, expr: &Expr) -> Result<Term, SpecError> {
+        self.budget = self.budget.saturating_sub(1);
+        if self.budget == 0 {
+            return Err(err(expr.span, ErrorKind::TooLarge));
+        }
+        if self.depth == MAX_TERM_DEPTH {
+            return Err(err(expr.span, ErrorKind::TooDeep));
+        }
+
+        self.depth += 1;
+        let term = self.unbounded_term(expr);
+        self.depth -= 1;
+        match term? {
+            term if term.depth > MAX_TERM_DEPTH => Err(err(expr.span, ErrorKind::TooDeep)),
+            term => Ok(term),
+        }
+    }
+
+    fn unbounded_term(&mut self, expr: &Expr) -> Result<Term, SpecError> {
         match &expr.kind {
-            ExprKind::Int(value) => Ok(Term::scalar(TermKind::Int(*value as i64), Domain::Integer)),
+            ExprKind::Int(value) => {
+                let value = i64::try_from(*value)
+                    .map_err(|_| err(expr.span, ErrorKind::IntegerOverflow))?;
+                Ok(Term::scalar(TermKind::Int(value), Domain::Integer))
+            }
             ExprKind::Float(value) => Ok(Term::scalar(TermKind::Real(*value), Domain::Value)),
             ExprKind::Name(name) => self.name(name, expr.span),
             ExprKind::Tuple(_) => Err(err(expr.span, ErrorKind::MisplacedTuple)),
@@ -71,7 +106,42 @@ impl Checker {
     ) -> Result<Extent, SpecError> {
         self.integer_scalar(expr, context)?
             .as_extent()
-            .ok_or_else(|| err(expr.span, ErrorKind::NotAnInteger(context)))
+            .ok_or_else(|| err(expr.span, ErrorKind::NotAnExtent(context)))
+    }
+
+    /// Requires a slice's `end` not to pass the `axis` it slices: now when both are
+    /// constants, otherwise once dims have values.
+    fn require_within(&mut self, end: &Extent, axis: &Extent, span: Span) -> Result<(), SpecError> {
+        match (end.constant(), axis.constant()) {
+            (Some(end), Some(extent)) if end > extent => {
+                Err(err(span, ErrorKind::SliceBeyondAxis { end, extent }))
+            }
+            (Some(_), Some(_)) => Ok(()),
+            _ => {
+                let (end, extent) = (end.expr().clone(), axis.expr().clone());
+                let requirement = Requirement::WithinAxis { end, extent };
+                self.extent_checks.push(ExtentCheck { requirement, span });
+                Ok(())
+            }
+        }
+    }
+
+    /// Requires `extent` not to be negative: now when it is a constant, otherwise once
+    /// dims have values.
+    pub(crate) fn require_non_negative(
+        &mut self,
+        extent: &Extent,
+        span: Span,
+    ) -> Result<(), SpecError> {
+        match extent.constant() {
+            Some(value) if value < 0 => Err(err(span, ErrorKind::NegativeSize(value))),
+            Some(_) => Ok(()),
+            None => {
+                let requirement = Requirement::NonNegative(extent.expr().clone());
+                self.extent_checks.push(ExtentCheck { requirement, span });
+                Ok(())
+            }
+        }
     }
 
     fn name(&mut self, name: &str, span: Span) -> Result<Term, SpecError> {
@@ -101,11 +171,7 @@ impl Checker {
                     .collect::<Option<Vec<_>>>()
                     .ok_or_else(|| err(span, ErrorKind::UnknownShape(name.to_string())))?;
                 let kind = TermKind::Tensor(info.name.clone());
-                Ok(Term {
-                    kind,
-                    shape,
-                    domain: info.domain,
-                })
+                Ok(Term::new(kind, shape, info.domain))
             }
         }
     }
@@ -124,7 +190,7 @@ impl Checker {
         let operand = self.term(operand)?;
         let shape = operand.shape.clone();
 
-        let (kind, domain) = match (op, &operand.kind, operand.domain) {
+        let (kind, domain) = match (op, operand.kind.as_ref(), operand.domain) {
             (UnaryOperator::Neg, TermKind::Int(value), _) => {
                 (TermKind::Int(-value), Domain::Integer)
             }
@@ -142,11 +208,7 @@ impl Checker {
                 Domain::Value,
             ),
         };
-        Ok(Term {
-            kind,
-            shape,
-            domain,
-        })
+        Ok(Term::new(kind, shape, domain))
     }
 
     fn binary(
@@ -202,22 +264,18 @@ impl Checker {
         }
     }
 
-    /// `base ** n` for an integer literal `n`: `n` factors of `base`.
+    /// `base ** n` for a constant integer `n`: `n` factors of `base`.
     fn power(&mut self, base: &Expr, exponent: &Expr) -> Result<Term, SpecError> {
-        let ExprKind::Int(n) = exponent.kind else {
-            return Err(err(exponent.span, ErrorKind::InvalidExponent));
-        };
+        let invalid = || err(exponent.span, ErrorKind::InvalidExponent);
+        let n = self
+            .integer_scalar(exponent, "an exponent")
+            .ok()
+            .and_then(|n| n.as_extent())
+            .and_then(|n| n.constant())
+            .filter(|n| (1..=MAX_EXPONENT).contains(n))
+            .ok_or_else(invalid)?;
 
         let base = self.term(base)?;
-        if n == 0 {
-            let (shape, domain) = (base.shape, Domain::Integer);
-            return Ok(Term {
-                kind: TermKind::Int(1),
-                shape,
-                domain,
-            });
-        }
-
         let mut product = base.clone();
         for _ in 1..n {
             let kind = match base.domain {
@@ -228,11 +286,7 @@ impl Checker {
                     TermKind::Binary(BinaryOp::Mul, Box::new(product), Box::new(base.clone()))
                 }
             };
-            product = Term {
-                kind,
-                shape: base.shape.clone(),
-                domain: base.domain,
-            };
+            product = Term::new(kind, base.shape.clone(), base.domain);
         }
         Ok(product)
     }
@@ -282,6 +336,13 @@ impl Checker {
         if gathers > 1 {
             return Err(err(span, ErrorKind::TwoTensorSubscripts));
         }
+        if gathers == 1 && !positions_adjacent(&checked) {
+            return Err(err(span, ErrorKind::ReorderedGather));
+        }
+        let reads_elements = checked.iter().any(|i| !matches!(i, Item::Slice { .. }));
+        if matches!(base, SubscriptBase::Term(_)) && reads_elements {
+            return Err(err(span, ErrorKind::SubscriptedExpression));
+        }
 
         for axis in &base_shape[items.len()..] {
             let extent = axis
@@ -294,11 +355,7 @@ impl Checker {
             base,
             items: checked,
         };
-        Ok(Term {
-            kind,
-            shape,
-            domain,
-        })
+        Ok(Term::new(kind, shape, domain))
     }
 
     fn subscript_item(
@@ -315,7 +372,7 @@ impl Checker {
                     return Err(err(expr.span, ErrorKind::NotAnInteger("a subscript")));
                 }
 
-                if let (TermKind::Var(var), Some(extent)) = (&position.kind, axis) {
+                if let (TermKind::Var(var), Some(extent)) = (position.kind.as_ref(), axis) {
                     self.observed
                         .entry(var.clone())
                         .or_default()
@@ -331,11 +388,21 @@ impl Checker {
             }
             SubscriptItem::Slice { start, end } => {
                 let start = match start {
-                    Some(start) => self.extent(start, "a slice bound")?,
+                    Some(start) => {
+                        let bound = self.extent(start, "a slice bound")?;
+                        self.require_non_negative(&bound, start.span)?;
+                        bound
+                    }
                     None => Extent::int(0),
                 };
                 let end = match end {
-                    Some(end) => self.extent(end, "a slice bound")?,
+                    Some(bound) => {
+                        let end = self.extent(bound, "a slice bound")?;
+                        if let Some(axis) = axis {
+                            self.require_within(&end, axis, bound.span)?;
+                        }
+                        end
+                    }
                     None => axis.cloned().ok_or_else(|| {
                         err(
                             span,
@@ -344,10 +411,12 @@ impl Checker {
                     })?,
                 };
 
-                shape.push(match start.expr() {
-                    crate::core::IndexExpr::Int(0) => end,
+                let extent = match start.expr() {
+                    IndexExpr::Int(0) => end,
                     _ => Extent::binary(IndexOp::Sub, &end, &start),
-                });
+                };
+                self.require_non_negative(&extent, span)?;
+                shape.push(extent);
                 Ok(Item::Slice {
                     start: start.expr().clone(),
                 })
@@ -382,6 +451,10 @@ impl Checker {
         body: &Expr,
         generators: &[Generator],
     ) -> Result<Term, SpecError> {
+        if mean == Mean::Average {
+            independent_ranges(generators)?;
+        }
+
         self.scope.push(super::scope::Boundary::Open);
         let loops = self.bind_generators(generators);
         let body = loops.and_then(|loops| Ok((loops, self.term(body)?)));
@@ -404,9 +477,13 @@ impl Checker {
             ranges.push((var, start, end));
         }
 
-        let count = ranges.iter().map(|(_, start, end)| match &start.kind {
-            TermKind::Int(0) => end.clone(),
-            _ => integer_term(IndexOp::Sub, end.clone(), start.clone()),
+        let count = ranges.iter().map(|(_, start, end)| {
+            let length = match start.kind.as_ref() {
+                TermKind::Int(0) => end.clone(),
+                _ => integer_term(IndexOp::Sub, end.clone(), start.clone()),
+            };
+            let zero = Term::scalar(TermKind::Int(0), Domain::Integer);
+            integer_term(IndexOp::Max, length, zero)
         });
         let count = count.reduce(|a, b| integer_term(IndexOp::Mul, a, b));
 
@@ -414,16 +491,15 @@ impl Checker {
         let reduced = ranges
             .into_iter()
             .rev()
-            .fold(body, |body, (var, start, end)| Term {
-                kind: TermKind::Generate {
+            .fold(body, |body, (var, start, end)| {
+                let kind = TermKind::Generate {
                     op,
                     var,
                     start: Box::new(start),
                     end: Box::new(end),
                     body: Box::new(body),
-                },
-                shape: shape.clone(),
-                domain: Domain::Value,
+                };
+                Term::new(kind, shape.clone(), Domain::Value)
             });
 
         match (mean, count) {
@@ -462,12 +538,13 @@ impl Checker {
         Ok(loops)
     }
 
-    /// Binds `ident` to a fresh variable; a global of the same name would be ambiguous.
+    /// Binds `ident` to a fresh variable; a global or builtin of the same name would be
+    /// ambiguous.
     pub(crate) fn local_var(
         &mut self,
         ident: &crate::syntax::ast::Ident,
     ) -> Result<IndexVar, SpecError> {
-        if self.scope.global(&ident.name).is_some() {
+        if self.scope.global(&ident.name).is_some() || reserved(&ident.name) {
             return Err(err(
                 ident.span,
                 ErrorKind::DuplicateName(ident.name.clone()),
@@ -487,7 +564,7 @@ impl Checker {
     ) -> Result<Extent, SpecError> {
         let observed = self.observed.remove(var).unwrap_or_default();
         let Some(first) = observed.first() else {
-            return Err(err(span, ErrorKind::UnknownRange(source_name(var))));
+            return Err(err(span, ErrorKind::UnknownRange(var.written())));
         };
 
         match observed.iter().find(|extent| *extent != first) {
@@ -495,7 +572,7 @@ impl Checker {
             Some(other) => Err(err(
                 span,
                 ErrorKind::ConflictingRanges {
-                    var: source_name(var),
+                    var: var.written(),
                     first: first.to_string(),
                     second: other.to_string(),
                 },
@@ -527,11 +604,7 @@ impl Checker {
             axes,
             arg: Box::new(arg),
         };
-        let reduced = Term {
-            kind,
-            shape,
-            domain: Domain::Value,
-        };
+        let reduced = Term::new(kind, shape, Domain::Value);
         match mean {
             Mean::Average => {
                 let count = Term::scalar(TermKind::Extent(count), Domain::Integer);
@@ -549,10 +622,37 @@ pub(crate) enum Mean {
     Average,
 }
 
-/// The name a fresh variable was made from, for messages.
-fn source_name(var: &IndexVar) -> IndexVar {
-    let name = var.0.split('#').next().unwrap_or(&var.0);
-    IndexVar(name.to_string())
+/// Whether `name` means something to the language itself, so a spec cannot bind it.
+pub(crate) fn reserved(name: &str) -> bool {
+    BUILTINS.contains(&name) || name == "unwritten"
+}
+
+/// Whether a read's integer and tensor subscripts are adjacent. NumPy moves the gathered
+/// axes first when a slice separates them, which no spec should leave to the reader.
+fn positions_adjacent(items: &[Item]) -> bool {
+    let positions: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| !matches!(item, Item::Slice { .. }))
+        .map(|(position, _)| position)
+        .collect();
+    positions.windows(2).all(|pair| pair[1] == pair[0] + 1)
+}
+
+/// A `mean` divides by its number of terms, a product of range lengths only when no
+/// range reads another of its variables.
+fn independent_ranges(generators: &[Generator]) -> Result<(), SpecError> {
+    for (position, generator) in generators.iter().enumerate() {
+        let earlier: Vec<&str> = generators[..position]
+            .iter()
+            .map(|g| g.var.name.as_str())
+            .collect();
+        let bounds = generator.range.iter().flatten();
+        if bounds.into_iter().any(|bound| bound.reads_any(&earlier)) {
+            return Err(err(generator.span, ErrorKind::DependentMeanRange));
+        }
+    }
+    Ok(())
 }
 
 fn base_name(base: &SubscriptBase) -> String {
@@ -565,11 +665,7 @@ fn base_name(base: &SubscriptBase) -> String {
 fn divided(total: Term, count: Term) -> Term {
     let shape = total.shape.clone();
     let kind = TermKind::Binary(BinaryOp::Div, Box::new(total), Box::new(count));
-    Term {
-        kind,
-        shape,
-        domain: Domain::Value,
-    }
+    Term::new(kind, shape, Domain::Value)
 }
 
 fn integer_term(op: IndexOp, left: Term, right: Term) -> Term {
@@ -584,11 +680,7 @@ pub(crate) fn permute(base: Term, axes: Vec<usize>) -> Term {
         base: Box::new(base),
         axes,
     };
-    Term {
-        kind,
-        shape,
-        domain,
-    }
+    Term::new(kind, shape, domain)
 }
 
 pub(crate) fn broadcast_all(terms: &[&Term], span: Span) -> Result<Vec<Extent>, SpecError> {
@@ -610,11 +702,7 @@ pub(crate) fn elementwise(
 ) -> Result<Term, SpecError> {
     let shape = broadcast_all(&[&left, &right], span)?;
     let kind = TermKind::Binary(op, Box::new(left), Box::new(right));
-    Ok(Term {
-        kind,
-        shape,
-        domain: Domain::Value,
-    })
+    Ok(Term::new(kind, shape, Domain::Value))
 }
 
 fn elementwise_integer(
@@ -625,11 +713,7 @@ fn elementwise_integer(
 ) -> Result<Term, SpecError> {
     let shape = broadcast_all(&[&left, &right], span)?;
     let kind = TermKind::IntBinary(op, Box::new(left), Box::new(right));
-    Ok(Term {
-        kind,
-        shape,
-        domain: Domain::Integer,
-    })
+    Ok(Term::new(kind, shape, Domain::Integer))
 }
 
 /// `left @ right`, as `torch.matmul` without broadcasting batch axes.
@@ -659,9 +743,5 @@ pub(crate) fn matmul(left: Term, right: Term, span: Span) -> Result<Term, SpecEr
     };
 
     let kind = TermKind::MatMul(Box::new(left), Box::new(right));
-    Ok(Term {
-        kind,
-        shape,
-        domain: Domain::Value,
-    })
+    Ok(Term::new(kind, shape, Domain::Value))
 }

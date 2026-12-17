@@ -1,15 +1,17 @@
 //! Which elements of each output the kernel must write, decided without building values.
 
 use crate::core::{Comparison, SpecExpr, TensorName};
-use crate::error::SpecError;
+use crate::error::{Context, SpecError};
 use crate::instantiate::Instance;
 
-use super::evaluator::{Bindings, integer};
+use super::evaluator::Bindings;
+use super::integers::Integers;
 
 /// The flat indices each output writes: every element of its shape but those whose value
 /// is `unwritten`, as `where`s on integer values decide.
 pub fn footprint(instance: &Instance) -> Result<Vec<(TensorName, Vec<u64>)>, SpecError> {
     let mut footprint = Vec::with_capacity(instance.outputs.len());
+    let mut integers = Integers::new(instance);
 
     for tensor in &instance.outputs {
         let definition = &instance.definitions[tensor];
@@ -17,8 +19,17 @@ pub fn footprint(instance: &Instance) -> Result<Vec<(TensorName, Vec<u64>)>, Spe
 
         let mut written = Vec::new();
         for (flat, index) in shape.indices().enumerate() {
-            let bindings = definition.vars.iter().cloned().zip(index).collect();
-            if writes(instance, &definition.body, &bindings)? {
+            let bindings = definition
+                .vars
+                .iter()
+                .cloned()
+                .zip(index.iter().copied())
+                .collect();
+            let within = |e: SpecError| {
+                let (tensor, index) = (tensor.clone(), index.clone());
+                e.within(Context::Element { tensor, index })
+            };
+            if writes(&mut integers, &definition.body, &bindings).map_err(within)? {
                 written.push(flat as u64);
             }
         }
@@ -28,15 +39,19 @@ pub fn footprint(instance: &Instance) -> Result<Vec<(TensorName, Vec<u64>)>, Spe
     Ok(footprint)
 }
 
-fn writes(instance: &Instance, expr: &SpecExpr, bindings: &Bindings) -> Result<bool, SpecError> {
+fn writes(
+    integers: &mut Integers,
+    expr: &SpecExpr,
+    bindings: &Bindings,
+) -> Result<bool, SpecError> {
     let SpecExpr::Where(select) = expr else {
         return Ok(!matches!(expr, SpecExpr::Unwritten));
     };
 
     let condition = &select.condition;
     let (Some(lhs), Some(rhs)) = (
-        integer_value(instance, &condition.lhs, bindings)?,
-        integer_value(instance, &condition.rhs, bindings)?,
+        integers.of_value(&condition.lhs, bindings)?,
+        integers.of_value(&condition.rhs, bindings)?,
     ) else {
         return Ok(true);
     };
@@ -54,17 +69,5 @@ fn writes(instance: &Instance, expr: &SpecExpr, bindings: &Bindings) -> Result<b
     } else {
         &select.otherwise
     };
-    writes(instance, taken, bindings)
-}
-
-fn integer_value(
-    instance: &Instance,
-    expr: &SpecExpr,
-    bindings: &Bindings,
-) -> Result<Option<i64>, SpecError> {
-    match expr {
-        SpecExpr::Int(value) => Ok(Some(*value)),
-        SpecExpr::Integer(index) => integer(instance, index, bindings).map(Some),
-        _ => Ok(None),
-    }
+    writes(integers, taken, bindings)
 }

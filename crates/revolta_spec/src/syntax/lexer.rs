@@ -119,22 +119,30 @@ impl Lexer<'_> {
         }
     }
 
+    /// Whether an exponent such as `e5` or `E-3` starts `offset` bytes ahead.
+    fn exponent_at(&self, offset: usize) -> bool {
+        let sign = matches!(self.peek(offset + 1), Some(b'+' | b'-')) as usize;
+        matches!(self.peek(offset), Some(b'e' | b'E'))
+            && matches!(self.peek(offset + 1 + sign), Some(b'0'..=b'9'))
+    }
+
     fn number(&mut self) -> Result<TokenKind, SpecError> {
         let start = self.pos;
         self.digits();
 
+        // `1.` and `1.e5` are floats, but `x.T` and a method's `.` follow names, never
+        // numbers.
         let mut is_float = false;
-        if self.peek(0) == Some(b'.') && matches!(self.peek(1), Some(b'0'..=b'9')) {
+        let letter_follows = matches!(self.peek(1), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'));
+        if self.peek(0) == Some(b'.') && (!letter_follows || self.exponent_at(1)) {
             is_float = true;
             self.pos += 1;
             self.digits();
         }
 
-        let sign = matches!(self.peek(1), Some(b'+' | b'-')) as usize;
-        if matches!(self.peek(0), Some(b'e' | b'E'))
-            && matches!(self.peek(1 + sign), Some(b'0'..=b'9'))
-        {
+        if self.exponent_at(0) {
             is_float = true;
+            let sign = matches!(self.peek(1), Some(b'+' | b'-')) as usize;
             self.pos += 1 + sign;
             self.digits();
         }
@@ -147,7 +155,10 @@ impl Lexer<'_> {
             )
         };
         match is_float {
-            true => text.parse().map(TokenKind::Float).map_err(|_| invalid()),
+            true => match text.parse::<f64>() {
+                Ok(value) if value.is_finite() => Ok(TokenKind::Float(value)),
+                _ => Err(invalid()),
+            },
             false => text.parse().map(TokenKind::Int).map_err(|_| invalid()),
         }
     }

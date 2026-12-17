@@ -146,16 +146,22 @@ fn unwritten_elements_leave_the_footprint() {
 }
 
 #[test]
-fn unwritten_inside_an_expression_is_an_error() {
-    let source = "dims N\ninput x[N]\noutput out[N]\nout[i] = x[i] + unwritten";
-    let error = extract(source, &[("N", 2)]).unwrap_err();
-    assert!(
-        matches!(
-            error.kind,
-            ErrorKind::UnwrittenInExpression { index: 0, .. }
-        ),
-        "{error}"
-    );
+fn unwritten_is_only_an_output_elements_whole_value() {
+    let misplaced = [
+        "out[i] = x[i] + unwritten",
+        "t[i] = where(i < 1, x[i], unwritten)\nout[i] = t[i]",
+        "out[i] = where(x[i] > 0, x[i], unwritten)",
+        "out[i] = where(i < 1.5, x[i], unwritten)",
+    ];
+    for body in misplaced {
+        let source = format!("dims N\ninput x[N]\noutput out[N]\n{body}");
+        let error = revolta_spec::compile(&source).unwrap_err();
+        assert!(
+            matches!(error.kind, ErrorKind::MisplacedUnwritten),
+            "{body}: {error}"
+        );
+        assert_eq!(common::pointed_at(&source, &error), "unwritten");
+    }
 }
 
 #[test]
@@ -226,4 +232,189 @@ fn a_row_reduction_is_built_once_per_row() {
     };
     assert_eq!(row_max(0), row_max(2));
     assert_ne!(row_max(0), row_max(3));
+}
+
+#[test]
+fn integer_division_rounds_toward_negative_infinity_as_in_python() {
+    let source = "dims N\ninput x[N]\noutput q[N], r[N]
+q[i] = x[(7 - i) // (0 - 2) + 4]
+r[i] = x[(i - 7) % 3 + 7 % (0 - 2) + 1]";
+    let outputs = unfolded(source, &[("N", 4)]);
+    assert_eq!(
+        printed(&outputs),
+        [
+            "q[0] = x[0]",
+            "q[1] = x[1]",
+            "q[2] = x[1]",
+            "q[3] = x[2]",
+            "r[0] = x[2]",
+            "r[1] = x[0]",
+            "r[2] = x[1]",
+            "r[3] = x[2]",
+        ]
+    );
+}
+
+#[test]
+fn integers_past_64_bits_are_errors() {
+    let overflowing = [
+        "input padded x[N]\noutput y[N]\ny[i] = x[(i + 4611686018427387904) * 4]",
+        "input x[N]\noutput y[N]\ny = x * 2 ** 64",
+        "input x[4611686018427387904 * 4]\noutput y\ny = sum(x)",
+    ];
+    for body in overflowing {
+        let error = extract(&format!("dims N\n{body}"), &[("N", 2)]).unwrap_err();
+        assert!(
+            matches!(error.kind, ErrorKind::IntegerOverflow),
+            "{body}: {error}"
+        );
+    }
+}
+
+#[test]
+fn reads_past_a_defined_tensors_shape_are_errors() {
+    let past_the_end = [
+        (
+            "dims N, M\ninput x[N, M]\noutput y[M]\nt = x.reshape(N * M)\ny[i] = t[i + 5]",
+            "t",
+        ),
+        (
+            "dims N\ninput x[N]\noutput y[N]\nt = x[:2]\ny[i] = t[i]",
+            "t",
+        ),
+        (
+            "dims N\ninput padded x[N]\noutput y[N]\nt[i] = x[i] * 2\ny[i] = t[i - 1]",
+            "t",
+        ),
+    ];
+    for (source, tensor) in past_the_end {
+        let error = extract(source, &[("N", 3), ("M", 2)]).unwrap_err();
+        assert!(
+            matches!(&error.kind, ErrorKind::IndexOutOfBounds { tensor: t, .. } if t.0 == tensor),
+            "{source}: {error}"
+        );
+    }
+
+    let shifted =
+        "dims N\ninput x[N]\nindex idx[N]\noutput y[N]\nk[j] = idx[j] + 1\ny[i] = x[k[i + 1]]";
+    let error = gather(shifted, &[("N", 3)], &[("idx", &[0, 1, 0])]).unwrap_err();
+    assert!(
+        matches!(&error.kind, ErrorKind::IndexOutOfBounds { tensor, .. } if tensor.0 == "k"),
+        "{error}"
+    );
+
+    let unbounded = "dims N\ninput x[N]\noutput y[N]\nr[k] = x[N - 1 - k]\ny[i] = r[i]";
+    assert_eq!(
+        printed(&unfolded(unbounded, &[("N", 2)])),
+        ["y[0] = x[1]", "y[1] = x[0]"]
+    );
+}
+
+#[test]
+fn a_mean_of_nothing_is_a_division_by_zero() {
+    let empty = [
+        (
+            "dims N\ninput x[N]\noutput y\ny = mean(x[k] for k in range(0))",
+            2,
+        ),
+        ("dims N\ninput x[N]\noutput y\ny = mean(x)", 0),
+        (
+            "dims N\ninput x[N]\noutput y[N]\ny[t] = mean(x[r] for r in range(1, t + 1))",
+            2,
+        ),
+    ];
+    for (source, n) in empty {
+        let error = extract(source, &[("N", n)]).unwrap_err();
+        assert!(
+            matches!(error.kind, ErrorKind::DivisionByZero),
+            "{source}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_range_below_zero_is_reported_by_its_written_name() {
+    let source = "dims N\ninput x[N]\noutput y\ny = sum(x[k] for k in range(-1, 2))";
+    let error = extract(source, &[("N", 2)]).unwrap_err();
+    assert!(
+        matches!(&error.kind, ErrorKind::NegativeRangeStart { var, start: -1 } if var.0 == "k"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_mean_of_a_reversed_range_is_a_division_by_zero() {
+    for source in [
+        "dims N\ninput x[N]\noutput y\ny = mean(x[k] for k in range(N, 1))",
+        "dims N\ninput x[N]\noutput y\ny = mean(x[a + b] for a in range(2, 0) for b in range(2, 0))",
+    ] {
+        let error = extract(source, &[("N", 3)]).unwrap_err();
+        assert!(
+            matches!(error.kind, ErrorKind::DivisionByZero),
+            "{source}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_division_by_a_value_that_is_zero_is_an_error() {
+    let header = "dims N\ninput x[N]\noutput y[N]\n";
+    for body in [
+        "y[i] = x[i] / where(i > 10, 1, 0)",
+        "y[i] = x[i] / min(i, 0)",
+    ] {
+        let error = extract(&format!("{header}{body}"), &[("N", 2)]).unwrap_err();
+        assert!(
+            matches!(error.kind, ErrorKind::DivisionByZero),
+            "{body}: {error}"
+        );
+        assert_eq!(error.to_string(), "y[0]: a division by 0");
+    }
+
+    let nonzero = format!("{header}y[i] = x[i] / where(i > 10, 0, 1)");
+    assert_eq!(
+        printed(&unfolded(&nonzero, &[("N", 1)])),
+        ["y[0] = (x[0] / 1)"]
+    );
+}
+
+#[test]
+fn tensors_too_large_to_address_are_errors() {
+    let source = "dims N\ninput x[N, N]\noutput y[N, N]\ny = x";
+    let error = extract(source, &[("N", 1 << 32)]).unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::IntegerOverflow), "{error}");
+    assert!(
+        error.to_string().starts_with("the shape of 'x': "),
+        "{error}"
+    );
+
+    let reshaped = "input x[4]\noutput y[4]\ny = x.reshape(4611686018427387904 * 4 + 4)";
+    let error = extract(reshaped, &[]).unwrap_err();
+    assert!(
+        matches!(error.kind, ErrorKind::ShapeMismatch { .. }),
+        "{error}"
+    );
+
+    let error = extract("dims N\ninput x[N]\noutput y[N]\ny = x", &[("N", u64::MAX)]).unwrap_err();
+    assert!(error.to_string().starts_with("dim 'N': "), "{error}");
+
+    let error = extract(
+        "dims N\ninput x[4]\noutput y[4 // (N - N)]\ny[i] = x[0]",
+        &[("N", 1)],
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "the shape of 'y': a division by 0");
+}
+
+#[test]
+fn an_integer_intermediate_read_many_times_is_computed_once() {
+    let doubled: String = (1..=30)
+        .map(|k| format!("t{k}[j] = t{}[j] + t{}[j]\n", k - 1, k - 1))
+        .collect();
+    let source = format!(
+        "dims N\ninput x[N]\nindex idx[N]\nt0[i] = idx[i]\n{doubled}output y[N]\ny[i] = x[t30[i] // 1073741824]"
+    );
+    let index = indices(&[("idx", &[1, 0])]);
+    let outputs = revolta_spec::extract_expressions(&source, &dims(&[("N", 2)]), &index).unwrap();
+    assert_eq!(printed(&outputs), ["y[0] = x[1]", "y[1] = x[0]"]);
 }
