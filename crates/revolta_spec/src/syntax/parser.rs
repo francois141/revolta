@@ -10,11 +10,7 @@ use super::lexer::tokenize;
 use super::token::{Token, TokenKind};
 use crate::core::{Comparison, Padding};
 use crate::error::{ErrorKind, SpecError};
-
-/// How deeply operators and brackets may nest, and how deep an expression's tree may
-/// grow, so that checking and unfolding it never exhaust the stack.
-const MAX_NESTING: usize = 64;
-const MAX_DEPTH: usize = 128;
+use crate::limits::{MAX_EXPRESSION_DEPTH, MAX_FOR_CLAUSES, MAX_NESTING};
 
 pub fn parse(source: &str) -> Result<SpecAst, SpecError> {
     let tokens = tokenize(source)?;
@@ -248,7 +244,7 @@ impl Parser {
 
     fn expr(&mut self) -> Result<Expr, SpecError> {
         let expr = self.comparison()?;
-        if expr.deeper_than(MAX_DEPTH) {
+        if expr.deeper_than(MAX_EXPRESSION_DEPTH) {
             return Err(SpecError::at(expr.span, ErrorKind::TooDeep));
         }
         Ok(expr)
@@ -288,7 +284,7 @@ impl Parser {
     /// deeper, so that a long chain is rejected before it is built.
     fn link(&self, links: usize) -> Result<usize, SpecError> {
         match links {
-            MAX_DEPTH => Err(SpecError::at(self.peek().span, ErrorKind::TooDeep)),
+            MAX_EXPRESSION_DEPTH => Err(SpecError::at(self.peek().span, ErrorKind::TooDeep)),
             _ => Ok(links + 1),
         }
     }
@@ -429,7 +425,7 @@ impl Parser {
             });
 
             while self.at_word("for") {
-                if generators.len() == MAX_NESTING {
+                if generators.len() == MAX_FOR_CLAUSES {
                     return Err(SpecError::at(self.peek().span, ErrorKind::TooDeep));
                 }
                 generators.push(self.generator()?);

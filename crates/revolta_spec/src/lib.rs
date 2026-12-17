@@ -10,6 +10,7 @@
 pub mod core;
 pub mod error;
 pub mod instantiate;
+mod limits;
 mod resolve;
 pub mod syntax;
 pub mod unfold;

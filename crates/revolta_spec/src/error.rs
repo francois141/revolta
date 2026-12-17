@@ -6,7 +6,8 @@ use revolta_common::span::Span;
 use revolta_expr::lower::LowerError;
 use revolta_expr::symbolic_full::NanError;
 
-use crate::core::{DimName, IndexVar, MAX_EXPONENT, TensorName};
+use crate::core::{DimName, IndexVar, TensorName};
+use crate::limits::MAX_EXPONENT;
 
 #[derive(Debug)]
 pub struct SpecError {

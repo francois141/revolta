@@ -2,54 +2,138 @@
 //! each bare `for` inferred from the subscripts its variable appears in.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use revolta_common::span::Span;
 
 use crate::core::{
-    BinaryOp, ExtentCheck, IndexExpr, IndexOp, IndexVar, MAX_EXPONENT, ReduceOp, Requirement,
-    UnaryOp,
+    BinaryOp, ExtentCheck, IndexExpr, IndexOp, IndexVar, ReduceOp, Requirement, SpecExpr, UnaryOp,
 };
 use crate::error::{ErrorKind, SpecError};
-use crate::syntax::ast::{BinaryOperator, Expr, ExprKind, Generator, SubscriptItem, UnaryOperator};
+use crate::limits::{MAX_CHECKED_EXPRESSIONS, MAX_EXPONENT, MAX_INLINED_DEPTH};
+use crate::syntax::ast::{
+    BinaryOperator, Expr, ExprKind, Generator, Ident, SubscriptItem, UnaryOperator,
+};
 
-use super::calls::BUILTINS;
-use super::lower::Fresh;
-use super::scope::{Definedness, Found, Local, Scope, Symbol, TensorInfo};
-use super::shape::{Extent, broadcast, render};
-use super::term::{Domain, Item, SubscriptBase, Term, TermKind};
+use super::lower::{Fresh, lower};
+use super::scope::{Boundary, Definedness, Found, FunctionDef, Local, Scope, Symbol, TensorInfo};
+use super::shape::Extent;
+use super::term::{
+    Domain, Item, SubscriptBase, Term, TermKind, divided, elementwise, elementwise_integer,
+    integer_term, matmul, permute,
+};
 
-pub(crate) struct Checker {
-    pub scope: Scope,
-    pub fresh: Fresh,
+use calls::BUILTINS;
+
+mod calls;
+
+pub(super) struct Checker {
+    scope: Scope,
+    fresh: Fresh,
     /// The names of the tensors and functions read so far.
-    pub reads: HashSet<String>,
+    reads: HashSet<String>,
     /// The functions being called, innermost last.
-    pub calls: Vec<String>,
+    calls: Vec<String>,
     /// For each variable, the extents of the axes it is the whole subscript of.
-    pub observed: HashMap<IndexVar, Vec<Extent>>,
+    observed: HashMap<IndexVar, Vec<Extent>>,
     /// The expressions left to check; functions are checked at each call, so nested
     /// calls can multiply the work.
-    pub budget: usize,
+    budget: usize,
     /// How deeply `term` is recursing, function bodies included.
-    pub depth: usize,
-    pub extent_checks: Vec<ExtentCheck>,
+    depth: usize,
+    extent_checks: Vec<ExtentCheck>,
 }
-
-/// The deepest a term may be, and the deepest checking may recurse, so that neither
-/// checking nor lowering exhausts the stack.
-const MAX_TERM_DEPTH: usize = 128;
 
 pub(crate) fn err(span: Span, kind: ErrorKind) -> SpecError {
     SpecError::at(span, kind)
 }
 
+/// What the resolver needs of the checker: the globals it declares, the definitions it
+/// checks and lowers, and what the checking found.
 impl Checker {
-    pub(crate) fn term(&mut self, expr: &Expr) -> Result<Term, SpecError> {
+    pub(super) fn new(prelude: Vec<Rc<FunctionDef>>) -> Self {
+        let mut checker = Self {
+            scope: Scope::default(),
+            fresh: Fresh::default(),
+            reads: HashSet::new(),
+            calls: Vec::new(),
+            observed: HashMap::new(),
+            budget: MAX_CHECKED_EXPRESSIONS,
+            depth: 0,
+            extent_checks: Vec::new(),
+        };
+        for function in prelude {
+            let name = function.name.name.clone();
+            checker.declare(&name, Symbol::Function(function));
+        }
+        checker
+    }
+
+    pub(super) fn declare(&mut self, name: &str, symbol: Symbol) {
+        self.scope.insert_global(name, symbol);
+    }
+
+    pub(super) fn global(&self, name: &str) -> Option<&Symbol> {
+        self.scope.global(name)
+    }
+
+    pub(super) fn globals(&self) -> impl Iterator<Item = &Symbol> {
+        self.scope.globals()
+    }
+
+    pub(super) fn was_read(&self, name: &str) -> bool {
+        self.reads.contains(name)
+    }
+
+    pub(super) fn fresh_var(&mut self, hint: &str) -> IndexVar {
+        self.fresh.var(hint)
+    }
+
+    /// `body` checked with each of `vars` bound to a new index variable.
+    pub(super) fn with_vars(
+        &mut self,
+        vars: &[Ident],
+        body: &Expr,
+    ) -> Result<(Vec<IndexVar>, Term), SpecError> {
+        self.scope.push(Boundary::Open);
+        let bound = vars
+            .iter()
+            .map(|var| self.local_var(var))
+            .collect::<Result<Vec<_>, _>>();
+        let term = bound.and_then(|bound| Ok((bound, self.term(body)?)));
+        self.scope.pop();
+        term
+    }
+
+    /// The extent of the axes `var` is the whole subscript of, or `None` when it is the
+    /// whole subscript of none.
+    pub(super) fn subscripted_extent(
+        &mut self,
+        var: &IndexVar,
+        span: Span,
+    ) -> Result<Option<Extent>, SpecError> {
+        match self.observed.contains_key(var) {
+            true => self.inferred_range(var, span).map(Some),
+            false => Ok(None),
+        }
+    }
+
+    pub(super) fn lower(&mut self, term: &Term, index: &[IndexExpr]) -> Option<SpecExpr> {
+        lower(&mut self.fresh, term, index)
+    }
+
+    pub(super) fn into_extent_checks(self) -> Vec<ExtentCheck> {
+        self.extent_checks
+    }
+}
+
+impl Checker {
+    pub(super) fn term(&mut self, expr: &Expr) -> Result<Term, SpecError> {
         self.budget = self.budget.saturating_sub(1);
         if self.budget == 0 {
             return Err(err(expr.span, ErrorKind::TooLarge));
         }
-        if self.depth == MAX_TERM_DEPTH {
+        if self.depth == MAX_INLINED_DEPTH {
             return Err(err(expr.span, ErrorKind::TooDeep));
         }
 
@@ -57,7 +141,7 @@ impl Checker {
         let term = self.unbounded_term(expr);
         self.depth -= 1;
         match term? {
-            term if term.depth > MAX_TERM_DEPTH => Err(err(expr.span, ErrorKind::TooDeep)),
+            term if term.depth > MAX_INLINED_DEPTH => Err(err(expr.span, ErrorKind::TooDeep)),
             term => Ok(term),
         }
     }
@@ -86,11 +170,7 @@ impl Checker {
     }
 
     /// A term that must be one integer, as a range bound is.
-    pub(crate) fn integer_scalar(
-        &mut self,
-        expr: &Expr,
-        context: &'static str,
-    ) -> Result<Term, SpecError> {
+    fn integer_scalar(&mut self, expr: &Expr, context: &'static str) -> Result<Term, SpecError> {
         let term = self.term(expr)?;
         match term.domain == Domain::Integer && term.rank() == 0 {
             true => Ok(term),
@@ -99,7 +179,7 @@ impl Checker {
     }
 
     /// An integer built from dims and integers alone, as an extent is.
-    pub(crate) fn extent(
+    pub(super) fn extent(
         &mut self,
         expr: &Expr,
         context: &'static str,
@@ -128,11 +208,7 @@ impl Checker {
 
     /// Requires `extent` not to be negative: now when it is a constant, otherwise once
     /// dims have values.
-    pub(crate) fn require_non_negative(
-        &mut self,
-        extent: &Extent,
-        span: Span,
-    ) -> Result<(), SpecError> {
+    fn require_non_negative(&mut self, extent: &Extent, span: Span) -> Result<(), SpecError> {
         match extent.constant() {
             Some(value) if value < 0 => Err(err(span, ErrorKind::NegativeSize(value))),
             Some(_) => Ok(()),
@@ -444,7 +520,7 @@ impl Checker {
     }
 
     /// `op(body for var ...)`: the first generator is the outermost loop.
-    pub(crate) fn generate(
+    fn generate(
         &mut self,
         op: ReduceOp,
         mean: Mean,
@@ -455,7 +531,7 @@ impl Checker {
             independent_ranges(generators)?;
         }
 
-        self.scope.push(super::scope::Boundary::Open);
+        self.scope.push(Boundary::Open);
         let loops = self.bind_generators(generators);
         let body = loops.and_then(|loops| Ok((loops, self.term(body)?)));
         self.scope.pop();
@@ -540,10 +616,7 @@ impl Checker {
 
     /// Binds `ident` to a fresh variable; a global or builtin of the same name would be
     /// ambiguous.
-    pub(crate) fn local_var(
-        &mut self,
-        ident: &crate::syntax::ast::Ident,
-    ) -> Result<IndexVar, SpecError> {
+    fn local_var(&mut self, ident: &crate::syntax::ast::Ident) -> Result<IndexVar, SpecError> {
         if self.scope.global(&ident.name).is_some() || reserved(&ident.name) {
             return Err(err(
                 ident.span,
@@ -557,11 +630,7 @@ impl Checker {
     }
 
     /// The one extent every axis `var` is the whole subscript of.
-    pub(crate) fn inferred_range(
-        &mut self,
-        var: &IndexVar,
-        span: Span,
-    ) -> Result<Extent, SpecError> {
+    fn inferred_range(&mut self, var: &IndexVar, span: Span) -> Result<Extent, SpecError> {
         let observed = self.observed.remove(var).unwrap_or_default();
         let Some(first) = observed.first() else {
             return Err(err(span, ErrorKind::UnknownRange(var.written())));
@@ -581,7 +650,7 @@ impl Checker {
     }
 
     /// `op(arg, dim=axes)`, every axis when `axes` is `None`.
-    pub(crate) fn reduce_axes(
+    fn reduce_axes(
         &mut self,
         op: ReduceOp,
         mean: Mean,
@@ -660,88 +729,4 @@ fn base_name(base: &SubscriptBase) -> String {
         SubscriptBase::Tensor(name) => name.0.clone(),
         SubscriptBase::Term(_) => "the subscripted expression".to_string(),
     }
-}
-
-fn divided(total: Term, count: Term) -> Term {
-    let shape = total.shape.clone();
-    let kind = TermKind::Binary(BinaryOp::Div, Box::new(total), Box::new(count));
-    Term::new(kind, shape, Domain::Value)
-}
-
-fn integer_term(op: IndexOp, left: Term, right: Term) -> Term {
-    let kind = TermKind::IntBinary(op, Box::new(left), Box::new(right));
-    Term::scalar(kind, Domain::Integer)
-}
-
-pub(crate) fn permute(base: Term, axes: Vec<usize>) -> Term {
-    let shape = axes.iter().map(|&axis| base.shape[axis].clone()).collect();
-    let domain = base.domain;
-    let kind = TermKind::Permute {
-        base: Box::new(base),
-        axes,
-    };
-    Term::new(kind, shape, domain)
-}
-
-pub(crate) fn broadcast_all(terms: &[&Term], span: Span) -> Result<Vec<Extent>, SpecError> {
-    let mut shape: Vec<Extent> = Vec::new();
-    for term in terms {
-        shape = broadcast(&shape, &term.shape).ok_or_else(|| {
-            let (left, right) = (render(&shape), render(&term.shape));
-            err(span, ErrorKind::ShapeMismatch { left, right })
-        })?;
-    }
-    Ok(shape)
-}
-
-pub(crate) fn elementwise(
-    op: BinaryOp,
-    left: Term,
-    right: Term,
-    span: Span,
-) -> Result<Term, SpecError> {
-    let shape = broadcast_all(&[&left, &right], span)?;
-    let kind = TermKind::Binary(op, Box::new(left), Box::new(right));
-    Ok(Term::new(kind, shape, Domain::Value))
-}
-
-fn elementwise_integer(
-    op: IndexOp,
-    left: Term,
-    right: Term,
-    span: Span,
-) -> Result<Term, SpecError> {
-    let shape = broadcast_all(&[&left, &right], span)?;
-    let kind = TermKind::IntBinary(op, Box::new(left), Box::new(right));
-    Ok(Term::new(kind, shape, Domain::Integer))
-}
-
-/// `left @ right`, as `torch.matmul` without broadcasting batch axes.
-pub(crate) fn matmul(left: Term, right: Term, span: Span) -> Result<Term, SpecError> {
-    let mismatch = || {
-        let (left, right) = (render(&left.shape), render(&right.shape));
-        err(span, ErrorKind::ShapeMismatch { left, right })
-    };
-    let (l, r) = (left.rank(), right.rank());
-    if l == 0 || r == 0 {
-        return Err(mismatch());
-    }
-
-    let inner_right = if r == 1 { 0 } else { r - 2 };
-    if left.shape[l - 1] != right.shape[inner_right] {
-        return Err(mismatch());
-    }
-
-    let shape = match (l, r) {
-        (1, 1) => Vec::new(),
-        (1, _) => [&right.shape[..r - 2], &right.shape[r - 1..]].concat(),
-        (_, 1) => left.shape[..l - 1].to_vec(),
-        _ if l == r && left.shape[..l - 2] == right.shape[..r - 2] => {
-            [&left.shape[..l - 1], &right.shape[r - 1..]].concat()
-        }
-        _ => return Err(mismatch()),
-    };
-
-    let kind = TermKind::MatMul(Box::new(left), Box::new(right));
-    Ok(Term::new(kind, shape, Domain::Value))
 }

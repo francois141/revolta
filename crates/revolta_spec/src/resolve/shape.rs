@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::core::{IndexExpr, IndexOp};
+use crate::limits::MAX_EXTENT_TERMS;
 
 /// One axis's size, as written and in normal form.
 #[derive(Debug, Clone)]
@@ -84,9 +85,6 @@ enum Atom {
     Whole(String),
 }
 
-/// The most terms a normal form expands to before it is kept whole.
-const MAX_TERMS: usize = 64;
-
 /// A sum of integer multiples of products of atoms.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Polynomial(BTreeMap<Vec<Atom>, i64>);
@@ -143,11 +141,11 @@ impl Polynomial {
             *sum = sum.checked_add(sign.checked_mul(*coefficient)?)?;
         }
         terms.retain(|_, coefficient| *coefficient != 0);
-        (terms.len() <= MAX_TERMS).then_some(Self(terms))
+        (terms.len() <= MAX_EXTENT_TERMS).then_some(Self(terms))
     }
 
     fn times(&self, other: &Self) -> Option<Self> {
-        if self.0.len() * other.0.len() > MAX_TERMS {
+        if self.0.len() * other.0.len() > MAX_EXTENT_TERMS {
             return None;
         }
         let mut product = Self::default();

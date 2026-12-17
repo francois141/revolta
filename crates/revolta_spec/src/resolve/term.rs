@@ -8,7 +8,11 @@ use crate::core::{
 
 use std::rc::Rc;
 
-use super::shape::Extent;
+use revolta_common::span::Span;
+
+use crate::error::{ErrorKind, SpecError};
+
+use super::shape::{Extent, broadcast, render};
 
 /// Whether a term's elements are integers, usable in subscripts, or values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,4 +193,123 @@ impl Item {
             Self::Slice { .. } => None,
         }
     }
+}
+
+pub(super) fn divided(total: Term, count: Term) -> Term {
+    let shape = total.shape.clone();
+    let kind = TermKind::Binary(BinaryOp::Div, Box::new(total), Box::new(count));
+    Term::new(kind, shape, Domain::Value)
+}
+
+pub(super) fn integer_term(op: IndexOp, left: Term, right: Term) -> Term {
+    let kind = TermKind::IntBinary(op, Box::new(left), Box::new(right));
+    Term::scalar(kind, Domain::Integer)
+}
+
+pub(super) fn permute(base: Term, axes: Vec<usize>) -> Term {
+    let shape = axes.iter().map(|&axis| base.shape[axis].clone()).collect();
+    let domain = base.domain;
+    let kind = TermKind::Permute {
+        base: Box::new(base),
+        axes,
+    };
+    Term::new(kind, shape, domain)
+}
+
+pub(super) fn broadcast_all(terms: &[&Term], span: Span) -> Result<Vec<Extent>, SpecError> {
+    let mut shape: Vec<Extent> = Vec::new();
+    for term in terms {
+        shape = broadcast(&shape, &term.shape).ok_or_else(|| {
+            let (left, right) = (render(&shape), render(&term.shape));
+            SpecError::at(span, ErrorKind::ShapeMismatch { left, right })
+        })?;
+    }
+    Ok(shape)
+}
+
+pub(super) fn elementwise(
+    op: BinaryOp,
+    left: Term,
+    right: Term,
+    span: Span,
+) -> Result<Term, SpecError> {
+    let shape = broadcast_all(&[&left, &right], span)?;
+    let kind = TermKind::Binary(op, Box::new(left), Box::new(right));
+    Ok(Term::new(kind, shape, Domain::Value))
+}
+
+pub(super) fn elementwise_integer(
+    op: IndexOp,
+    left: Term,
+    right: Term,
+    span: Span,
+) -> Result<Term, SpecError> {
+    let shape = broadcast_all(&[&left, &right], span)?;
+    let kind = TermKind::IntBinary(op, Box::new(left), Box::new(right));
+    Ok(Term::new(kind, shape, Domain::Integer))
+}
+
+/// `left @ right`, as `torch.matmul` without broadcasting batch axes.
+pub(super) fn matmul(left: Term, right: Term, span: Span) -> Result<Term, SpecError> {
+    let mismatch = || {
+        let (left, right) = (render(&left.shape), render(&right.shape));
+        SpecError::at(span, ErrorKind::ShapeMismatch { left, right })
+    };
+    let (l, r) = (left.rank(), right.rank());
+    if l == 0 || r == 0 {
+        return Err(mismatch());
+    }
+
+    let inner_right = if r == 1 { 0 } else { r - 2 };
+    if left.shape[l - 1] != right.shape[inner_right] {
+        return Err(mismatch());
+    }
+
+    let shape = match (l, r) {
+        (1, 1) => Vec::new(),
+        (1, _) => [&right.shape[..r - 2], &right.shape[r - 1..]].concat(),
+        (_, 1) => left.shape[..l - 1].to_vec(),
+        _ if l == r && left.shape[..l - 2] == right.shape[..r - 2] => {
+            [&left.shape[..l - 1], &right.shape[r - 1..]].concat()
+        }
+        _ => return Err(mismatch()),
+    };
+
+    let kind = TermKind::MatMul(Box::new(left), Box::new(right));
+    Ok(Term::new(kind, shape, Domain::Value))
+}
+
+pub(super) fn unary(op: UnaryOp, operand: Term) -> Term {
+    let shape = operand.shape.clone();
+    let kind = TermKind::Unary(op, Box::new(operand));
+    Term::new(kind, shape, Domain::Value)
+}
+
+/// `(exp(2x) - 1) / (exp(2x) + 1)`: the arena has no tanh of its own.
+pub(super) fn tanh(x: Term) -> Term {
+    let shape = x.shape.clone();
+    let value = |kind| Term::new(kind, shape.clone(), Domain::Value);
+    let int = |v| Term::scalar(TermKind::Int(v), Domain::Integer);
+
+    let doubled = value(TermKind::Binary(
+        BinaryOp::Mul,
+        Box::new(int(2)),
+        Box::new(x),
+    ));
+    let e2x = unary(UnaryOp::Exp, doubled);
+    let below = value(TermKind::Binary(
+        BinaryOp::Sub,
+        Box::new(e2x.clone()),
+        Box::new(int(1)),
+    ));
+    let above = value(TermKind::Binary(
+        BinaryOp::Add,
+        Box::new(e2x),
+        Box::new(int(1)),
+    ));
+    value(TermKind::Binary(
+        BinaryOp::Div,
+        Box::new(below),
+        Box::new(above),
+    ))
 }
