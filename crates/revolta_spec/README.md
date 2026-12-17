@@ -1,21 +1,168 @@
 # revolta_spec
 
-Turns a mathematical specification (`.spec`) into a symbolic expression for
-each output element.
+Turns a specification (`.rvspec`) into one symbolic expression per output element, built
+with the same constructors the kernel interpreters use, so a kernel is checked against its
+spec as against a second kernel.
 
-```text
-dim N;
-array a[N];
-array b[N];
-array out[N];
-out[i] = a[i] + b[i];
+```python
+dims M, N, K
+input  x[M, K], w[N, K], bias[N]
+output y[M, N]
+
+y = relu(x @ w.T + bias)
 ```
 
-Pass the text and a concrete value for each dimension to
-`extract_expressions_from_spec`. For example, `N = 256` produces 256 sums.
-For index arrays, use `extract_expressions_from_spec_with_indices` and supply
-their integer values in row-major order.
+The same spec, element by element:
+
+```python
+y[m, n] = max(sum(x[m, k] * w[n, k] for k) + bias[n], 0)
+```
+
+Both forms can be mixed freely; each tensor-level expression is rewritten to the
+element-by-element form before anything else happens.
+
+## The language
+
+### Declarations
+
+| Statement | Declares |
+| --- | --- |
+| `dims M, N` | Sizes, given values when the spec is instantiated (`--dim M=128`). |
+| `param alpha` | A symbolic scalar, matched to the kernel parameter of the same name. |
+| `input x[M, N]` | Values the kernel reads. `input padded x[...]` reads 0 outside its shape. |
+| `index idx[K]` | Integers the caller gives, used in subscripts (a gather's offsets). |
+| `output y[M, N]` | Values the kernel must write; the spec defines each one. |
+
+An extent is an integer expression over dims: `output y[C, H // S, W // S]`. A name with no
+brackets declares a scalar.
+
+### Definitions
+
+```python
+y[i, j] = a[i, j] + b[j]     # element by element: i and j range over y's axes
+y = a + b                    # the whole tensor at once
+eps = 1e-6                   # a scalar constant
+scores = q @ k.T / 8         # an intermediate, defined like an output
+```
+
+Every output is defined exactly once. Any other name a definition introduces is an
+intermediate: a formula, not a buffer. It is built once per element however often it is
+read. A name can be read only after its definition, so a spec reads top to bottom.
+
+An intermediate defined element by element gets its extents from the subscripts its
+variables appear in alone. In `k_prefix[j, c] = k_buffer[NB - 1 - j, c]`, `c` ranges over
+`k_buffer`'s second axis, while `j`'s range is unknown. Such a tensor can still be read
+element by element, or sliced with explicit bounds (`k_prefix[:P]`).
+
+### Expressions
+
+Operators bind as in Python, loosest first:
+
+| Operators | Meaning |
+| --- | --- |
+| `<` `<=` `>` `>=` `==` `!=` | Comparisons, only as the condition of `where`. |
+| `\|` `^` `&` `<<` `>>` | Opaque operations on 32-bit words. |
+| `+` `-` | |
+| `*` `/` `//` `%` `@` | `//` and `%` are on integers only; `@` is matrix product. |
+| `-x` `~x` | Negation and the complement of a 32-bit word. |
+| `x ** n` | A power with a non-negative integer literal exponent. |
+
+An expression is either an integer (built from integer literals, dims, index variables and
+`index` tensors) or a value. Subscripts, ranges and extents must be integers.
+
+Builtins: `exp`, `log`, `sqrt`, `abs`, `sign`, `erf`, `tanh`, `popc`, `min(a, b)`,
+`max(a, b)` and `where(condition, then, otherwise)`. A `where` whose condition compares
+integers is decided while unfolding, so the branch it does not take may read past a
+tensor.
+
+`unwritten` as an output element's whole value, chosen by a `where` on integers, marks an
+element the kernel does not write.
+
+### Reductions
+
+```python
+sum(q[d, i] * k[d, j] for d)               # d ranges over the axis it subscripts alone
+sum(x[k] for k in range(t + 1))            # an explicit range: 0, 1, ..., t
+sum(x[r] for r in range(s + 1, t + 1))     # s + 1, ..., t
+mean(x[c, i * S + a] for a in range(S) for b in range(S))
+```
+
+`sum`, `mean`, `max` and `min` take one or more `for` clauses; the first is the outermost
+loop. A bare `for k` needs `k` to be a whole subscript somewhere in the body, and every
+such axis must have the same extent; otherwise write its `range`.
+
+On whole tensors they reduce axes: `sum(x)` (every axis), `sum(x, dim=1)`,
+`mean(x, dim=(2, 4))`, `max(x, dim=-1)`.
+
+### Tensor-level operations
+
+- **Broadcasting**: an elementwise operation's shorter operand must equal the longer one's
+  trailing axes (`[M, N] + [N]`). Axes of size 1 are never stretched.
+- **Subscripts**: `x[i]` fixes the first axis and keeps the rest; `x[:, 0]`, `x[a:b]` slice;
+  a subscript that is itself an integer tensor gathers (`data[:, offsets[0]]`).
+- **Shape**: `x.T`, `x.permute(0, 2, 1)`, `x.reshape(C, H // S, S, W // S, S)`.
+  A reshape's element count is checked once dims have values.
+- **Products and rows**: `a @ b` (as `torch.matmul`, without broadcasting batch axes),
+  `softmax(x, dim=-1)`, `gather(x, index, dim=1)` (as `torch.gather`) and
+  `cat(a, b, dim=0)`.
+
+### Functions
+
+```python
+softplus(x, threshold=20) = where(x > threshold, x, log(1 + exp(x)))
+```
+
+A function applies elementwise to tensors of any shape, and sees only its parameters and
+other functions. The prelude, [`prelude.rvspec`](src/resolve/prelude.rvspec), defines
+`relu`, `sigmoid`, `silu`, `softplus`, `gelu` and `gelu_tanh`. A spec cannot redefine a
+builtin or a prelude function.
+
+### Lines and comments
+
+A line break ends a statement, except inside brackets, after a line that ends with an
+operator, `=` or `,`, and before a line that starts with an operator. `#` starts a
+comment.
+
+### Errors
+
+Each error is located at its cause. Besides syntax errors, a spec is rejected when a name
+is unknown or defined twice, an input or intermediate is never read, an output is never
+defined, shapes do not broadcast, or a bare `for` has no range to infer.
+
+## How it works
+
+Each stage is a function of the one before:
+
+```text
+source ──parse──▶ SpecAst ──resolve──▶ Spec ──instantiate──▶ Instance ──unfold──▶ FullOutputs
+```
+
+| File | Role |
+| --- | --- |
+| `src/lib.rs` | The public API and the stages in order. |
+| `src/syntax/` | `lexer.rs` turns text into tokens and decides where statements end; `parser.rs` builds the syntax tree of `ast.rs`. No names are resolved here. |
+| `src/resolve/mod.rs` | Walks the statements: declarations, functions, definitions, and the final checks for outputs never defined and names never read. |
+| `src/resolve/scope.rs` | What each name refers to. |
+| `src/resolve/check.rs` | Expressions to typed terms (`term.rs`): names resolved, shapes computed (`shape.rs`), ranges inferred. |
+| `src/resolve/calls.rs` | Builtins, methods, and calls to prelude and spec functions. |
+| `src/resolve/lower.rs` | A tensor-level term to the formula for one element, given an index per axis. |
+| `src/core.rs` | The resolved spec: declared tensors and one `Definition` per output or intermediate. |
+| `src/instantiate.rs` | Values for every dim and index tensor; concrete shapes. |
+| `src/unfold/` | `evaluator.rs` builds each element's expression, memoizing intermediates and reductions; `footprint.rs` finds the elements each output writes. |
+| `src/error.rs` | The one error type, its kinds grouped by stage. |
+
+## Use
+
+```rust
+let spec = revolta_spec::compile(source)?;              // parse and resolve once
+let instance = revolta_spec::instantiate(&spec, &dims, &indices)?;
+let outputs = revolta_spec::unfold(&instance, 0)?;      // 0 keeps every element
+```
+
+`extract_expressions(source, &dims, &indices)` runs all three.
 
 ## Tests
 
-Run `cargo test -p revolta_spec`.
+Run `cargo test -p revolta_spec`. `tests/gallery.rs` writes real kernels' specs both
+element by element and with tensor-level operations, and checks that each pair is
+equivalent.

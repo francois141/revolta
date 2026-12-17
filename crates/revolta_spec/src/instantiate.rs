@@ -1,203 +1,220 @@
-//! Turn a [`ParsedSpec`] (named, symbolic dims) into the concrete
-//! `(SpecEnv, Vec<OutputSpec>)` pair `crate::spec::unfold` needs, given a value
-//! for every declared `dim`. Separate from parsing so one parsed spec serves many sizes.
+//! A resolved spec at concrete sizes: every dim given a value, every declared tensor a
+//! concrete shape, every index tensor its integers. One spec serves many sizes.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 
-use crate::spec::{OutputSpec, Shape, SpecEnv};
+use crate::core::{Definition, DimName, IndexExpr, Padding, ParamName, Role, Spec, TensorName};
+use crate::error::{ErrorKind, SpecError};
 
-use crate::ast::{Elements, Padding, ParsedSpec};
+/// A row-major shape, flattening a multi-dimensional index as a kernel's address
+/// arithmetic does, so a spec's elements line up with the kernel's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shape(Vec<u64>);
 
-#[derive(Debug)]
-pub enum InstantiateErrorKind {
-    /// A `dim` the spec declares has no caller-supplied value.
-    MissingDimValue(String),
-    /// An `array`'s shape references a dim name never declared via `dim`.
-    UnknownDim(String),
-    DuplicateDim(String),
-    DuplicateParam(String),
-    DuplicateArray(String),
-    DuplicateOutput(String),
-    /// An output equation's LHS array was never declared via `array`.
-    UnknownArray(String),
-    /// An index array with no caller-supplied integers.
-    MissingIndices(String),
-    /// Integers supplied for an array that is not declared `index`.
-    NotAnIndexArray(String),
-    /// An index array's integers, not one per element of its shape.
-    IndicesLength {
-        array: String,
-        expected: u64,
-        found: usize,
-    },
-    /// An output equation defining an index array, whose integers the caller gives.
-    IndexArrayOutput(String),
+impl Shape {
+    pub fn new(extents: impl Into<Vec<u64>>) -> Self {
+        Self(extents.into())
+    }
+
+    pub fn extents(&self) -> &[u64] {
+        &self.0
+    }
+
+    pub fn rank(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn size(&self) -> u64 {
+        self.0.iter().product()
+    }
+
+    /// The flat offset of `index`, or `None` when it lies outside the shape.
+    pub fn flatten(&self, index: &[i64]) -> Option<u64> {
+        offset(&self.0, index)
+    }
+
+    /// Every multi-dimensional index, in ascending flat order.
+    pub fn indices(&self) -> impl Iterator<Item = Vec<i64>> + '_ {
+        (0..self.size()).map(move |mut flat| {
+            let mut index = vec![0; self.rank()];
+            for (slot, &extent) in index.iter_mut().zip(&self.0).rev() {
+                *slot = (flat % extent) as i64;
+                flat /= extent;
+            }
+            index
+        })
+    }
 }
 
-impl fmt::Display for InstantiateErrorKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::MissingDimValue(name) => {
-                write!(f, "no value given for dim '{}'", name)
+/// The row-major offset of `index` within `extents`, or `None` when it lies outside them.
+pub(crate) fn offset(extents: &[u64], index: &[i64]) -> Option<u64> {
+    debug_assert_eq!(index.len(), extents.len());
+    let inside = index
+        .iter()
+        .zip(extents)
+        .all(|(&i, &extent)| i >= 0 && (i as u64) < extent);
+
+    inside.then(|| {
+        index
+            .iter()
+            .zip(extents)
+            .fold(0, |flat, (&i, &extent)| flat * extent + i as u64)
+    })
+}
+
+/// A declared tensor at concrete sizes.
+#[derive(Debug, Clone)]
+pub struct ConcreteTensor {
+    pub role: Role,
+    pub shape: Shape,
+}
+
+impl ConcreteTensor {
+    pub fn padding(&self) -> Padding {
+        match self.role {
+            Role::Input(padding) => padding,
+            Role::Index | Role::Output => Padding::None,
+        }
+    }
+}
+
+/// Everything unfolding needs: a resolved spec with every size known.
+#[derive(Debug, Clone)]
+pub struct Instance {
+    pub dims: HashMap<DimName, i64>,
+    pub params: HashSet<ParamName>,
+    pub tensors: HashMap<TensorName, ConcreteTensor>,
+    pub indices: HashMap<TensorName, Vec<i64>>,
+    pub definitions: HashMap<TensorName, Definition>,
+    pub outputs: Vec<TensorName>,
+}
+
+impl Instance {
+    /// The value of an integer expression over dims alone, as an extent is.
+    pub fn size(&self, expr: &IndexExpr) -> Result<i64, SpecError> {
+        size_of(expr, &self.dims)
+    }
+}
+
+/// `spec` with each dim valued from `dims` and each index tensor's integers, row-major,
+/// from `indices`.
+pub fn instantiate(
+    spec: &Spec,
+    dims: &HashMap<String, u64>,
+    indices: &HashMap<String, Vec<i64>>,
+) -> Result<Instance, SpecError> {
+    let dims = dim_values(spec, dims)?;
+    let tensors = concrete_tensors(spec, &dims)?;
+    let indices = index_values(&tensors, indices)?;
+
+    for check in &spec.size_checks {
+        let (left, right) = (size_of(&check.left, &dims)?, size_of(&check.right, &dims)?);
+        if left != right {
+            return Err(SpecError::at(
+                check.span,
+                ErrorKind::SizeMismatch { left, right },
+            ));
+        }
+    }
+
+    Ok(Instance {
+        dims,
+        params: spec.params.iter().cloned().collect(),
+        tensors,
+        indices,
+        definitions: spec
+            .definitions
+            .iter()
+            .map(|d| (d.tensor.clone(), d.clone()))
+            .collect(),
+        outputs: spec.outputs().cloned().collect(),
+    })
+}
+
+fn dim_values(
+    spec: &Spec,
+    given: &HashMap<String, u64>,
+) -> Result<HashMap<DimName, i64>, SpecError> {
+    spec.dims
+        .iter()
+        .map(|dim| match given.get(&dim.0) {
+            Some(&value) => Ok((dim.clone(), value as i64)),
+            None => Err(ErrorKind::MissingDimValue(dim.clone()).into()),
+        })
+        .collect()
+}
+
+fn concrete_tensors(
+    spec: &Spec,
+    dims: &HashMap<DimName, i64>,
+) -> Result<HashMap<TensorName, ConcreteTensor>, SpecError> {
+    let mut tensors = HashMap::new();
+    for decl in &spec.tensors {
+        let mut extents = Vec::with_capacity(decl.shape.len());
+        for extent in &decl.shape {
+            let extent = size_of(extent, dims)?;
+            if extent < 0 {
+                let tensor = decl.name.clone();
+                return Err(ErrorKind::NegativeExtent { tensor, extent }.into());
             }
-            Self::UnknownDim(name) => {
-                write!(f, "reference to dim '{}', which was never declared", name)
-            }
-            Self::DuplicateDim(name) => write!(f, "dim '{}' declared more than once", name),
-            Self::DuplicateParam(name) => {
-                write!(
-                    f,
-                    "param '{}' declared more than once (or also as a dim)",
-                    name
-                )
-            }
-            Self::DuplicateArray(name) => write!(f, "array '{}' declared more than once", name),
-            Self::DuplicateOutput(name) => {
-                write!(f, "output array '{}' defined more than once", name)
-            }
-            Self::UnknownArray(name) => write!(
-                f,
-                "output equation for '{}', which was never declared as an array",
-                name
-            ),
-            Self::MissingIndices(name) => {
-                write!(f, "no integers given for index array '{name}'")
-            }
-            Self::NotAnIndexArray(name) => {
-                write!(
-                    f,
-                    "integers given for '{name}', which is not an index array"
-                )
-            }
-            Self::IndicesLength {
-                array,
+            extents.push(extent as u64);
+        }
+
+        let shape = Shape::new(extents);
+        tensors.insert(
+            decl.name.clone(),
+            ConcreteTensor {
+                role: decl.role,
+                shape,
+            },
+        );
+    }
+    Ok(tensors)
+}
+
+fn index_values(
+    tensors: &HashMap<TensorName, ConcreteTensor>,
+    given: &HashMap<String, Vec<i64>>,
+) -> Result<HashMap<TensorName, Vec<i64>>, SpecError> {
+    if let Some(name) = given.keys().find(|name| {
+        let tensor = tensors.get(&TensorName(name.to_string()));
+        !matches!(tensor, Some(t) if t.role == Role::Index)
+    }) {
+        return Err(ErrorKind::NotAnIndexTensor(name.clone()).into());
+    }
+
+    let mut values = HashMap::new();
+    for (name, tensor) in tensors.iter().filter(|(_, t)| t.role == Role::Index) {
+        let Some(integers) = given.get(&name.0) else {
+            return Err(ErrorKind::MissingIndices(name.clone()).into());
+        };
+
+        let expected = tensor.shape.size();
+        if integers.len() as u64 != expected {
+            let (tensor, found) = (name.clone(), integers.len());
+            return Err(ErrorKind::IndicesLength {
+                tensor,
                 expected,
                 found,
-            } => write!(
-                f,
-                "{found} integers given for index array '{array}' of {expected} elements"
-            ),
-            Self::IndexArrayOutput(name) => {
-                write!(f, "output equation for index array '{name}'")
             }
+            .into());
         }
+        values.insert(name.clone(), integers.clone());
     }
+    Ok(values)
 }
 
-impl std::error::Error for InstantiateErrorKind {}
-
-/// Resolve `spec` under `dim_values` (dim name -> concrete value) into the
-/// `(SpecEnv, Vec<OutputSpec>)` pair ready for `spec::unfold`; `spec` has no index arrays.
-pub fn instantiate(
-    spec: &ParsedSpec,
-    dim_values: &HashMap<String, u64>,
-) -> Result<(SpecEnv, Vec<OutputSpec>), InstantiateErrorKind> {
-    instantiate_with_indices(spec, dim_values, &HashMap::new())
-}
-
-/// `instantiate`, with each index array's integers, row-major, from `indices`.
-pub fn instantiate_with_indices(
-    spec: &ParsedSpec,
-    dim_values: &HashMap<String, u64>,
-    indices: &HashMap<String, Vec<i64>>,
-) -> Result<(SpecEnv, Vec<OutputSpec>), InstantiateErrorKind> {
-    let mut dims = HashMap::with_capacity(spec.dims.len());
-    for d in &spec.dims {
-        if dims.contains_key(&d.name) {
-            return Err(InstantiateErrorKind::DuplicateDim(d.name.clone()));
+fn size_of(expr: &IndexExpr, dims: &HashMap<DimName, i64>) -> Result<i64, SpecError> {
+    match expr {
+        IndexExpr::Int(value) => Ok(*value),
+        IndexExpr::Dim(dim) => Ok(dims[dim]),
+        IndexExpr::Binary(op, left, right) => {
+            let (left, right) = (size_of(left, dims)?, size_of(right, dims)?);
+            op.apply(left, right)
+                .ok_or_else(|| ErrorKind::DivisionByZero.into())
         }
-        let value = dim_values
-            .get(&d.name)
-            .copied()
-            .ok_or_else(|| InstantiateErrorKind::MissingDimValue(d.name.clone()))?;
-        dims.insert(d.name.clone(), value);
-    }
-
-    let mut params = HashSet::with_capacity(spec.params.len());
-    for p in &spec.params {
-        if dims.contains_key(&p.name) || !params.insert(p.name.clone()) {
-            return Err(InstantiateErrorKind::DuplicateParam(p.name.clone()));
+        IndexExpr::Var(_) | IndexExpr::Read { .. } => {
+            unreachable!("resolve builds extents from dims and integers alone")
         }
     }
-
-    let mut arrays = HashMap::with_capacity(spec.arrays.len());
-    for a in &spec.arrays {
-        if arrays.contains_key(&a.name) {
-            return Err(InstantiateErrorKind::DuplicateArray(a.name.clone()));
-        }
-        let resolved_dims: Vec<u64> = a
-            .dims
-            .iter()
-            .map(|d| {
-                dims.get(d)
-                    .copied()
-                    .ok_or_else(|| InstantiateErrorKind::UnknownDim(d.clone()))
-            })
-            .collect::<Result<_, _>>()?;
-        arrays.insert(a.name.clone(), Shape::new(resolved_dims));
-    }
-
-    let mut given = HashMap::new();
-    for a in &spec.arrays {
-        if a.elements != Elements::Indices {
-            continue;
-        }
-        let values = indices
-            .get(&a.name)
-            .ok_or_else(|| InstantiateErrorKind::MissingIndices(a.name.clone()))?;
-        let expected = arrays[&a.name].size();
-        if values.len() as u64 != expected {
-            return Err(InstantiateErrorKind::IndicesLength {
-                array: a.name.clone(),
-                expected,
-                found: values.len(),
-            });
-        }
-        given.insert(a.name.clone(), values.clone());
-    }
-    if let Some(name) = indices.keys().find(|name| !given.contains_key(*name)) {
-        return Err(InstantiateErrorKind::NotAnIndexArray(name.clone()));
-    }
-
-    let mut defined_outputs = HashSet::with_capacity(spec.outputs.len());
-    let outputs = spec
-        .outputs
-        .iter()
-        .map(|o| {
-            if given.contains_key(&o.array) {
-                return Err(InstantiateErrorKind::IndexArrayOutput(o.array.clone()));
-            }
-            let shape = arrays
-                .get(&o.array)
-                .cloned()
-                .ok_or_else(|| InstantiateErrorKind::UnknownArray(o.array.clone()))?;
-            if !defined_outputs.insert(o.array.as_str()) {
-                return Err(InstantiateErrorKind::DuplicateOutput(o.array.clone()));
-            }
-            Ok(OutputSpec {
-                array: o.array.clone(),
-                shape,
-                vars: o.vars.clone(),
-                body: o.body.clone(),
-            })
-        })
-        .collect::<Result<Vec<_>, InstantiateErrorKind>>()?;
-
-    let zero_padded = spec
-        .arrays
-        .iter()
-        .filter(|a| a.padding == Padding::Zero)
-        .map(|a| a.name.clone())
-        .collect();
-    Ok((
-        SpecEnv {
-            dims,
-            arrays,
-            params,
-            zero_padded,
-            indices: given,
-        },
-        outputs,
-    ))
 }

@@ -45,7 +45,7 @@ pub struct SpecInput {
 /// Where to load the specification from. Giving a spec both here and in the launch file fails.
 #[derive(Debug, Clone)]
 pub enum SpecSource {
-    /// Inline spec text, or a path to a `.spec` file if it does not parse as inline text.
+    /// Inline spec text, or a path to a `.rvspec` file if it does not parse as inline text.
     SpecTextOrFilePath(String),
 
     /// Load the spec path and dims declared in the JSON launch file.
@@ -123,7 +123,7 @@ impl SpecInput {
                     Err(SpecBuildError::Invalid(invalid)) => {
                         Err(PipelineError::InvalidSpec(invalid))
                     }
-                    Err(SpecBuildError::Parse(err)) => {
+                    Err(SpecBuildError::Compile(err)) => {
                         if let Some(file_text) = read_file_if_exists(spec_arg)? {
                             return parse_spec_file(
                                 &file_text,
@@ -136,8 +136,8 @@ impl SpecInput {
                             "'{spec_arg}' is not an existing file, so it was parsed as spec text"
                         );
                         Err(PipelineError::from_parse_error(
-                            "spec parse error",
-                            Some(err.error.to_string()),
+                            "spec error",
+                            Some(err.kind.to_string()),
                             None,
                             spec_arg,
                             err.span,
@@ -156,9 +156,9 @@ fn parse_spec_file(
     dims: &HashMap<String, u64>,
 ) -> Result<Spec, PipelineError> {
     Spec::parse(spec_text, dims).map_err(|err| match err {
-        SpecBuildError::Parse(err) => PipelineError::from_parse_error(
-            "spec parse error",
-            Some(err.error.to_string()),
+        SpecBuildError::Compile(err) => PipelineError::from_parse_error(
+            "spec error",
+            Some(err.kind.to_string()),
             Some(spec_path),
             spec_text,
             err.span,

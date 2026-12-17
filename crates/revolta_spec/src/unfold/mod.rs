@@ -1,0 +1,52 @@
+//! An instance unfolded into one expression per output element, built with the same
+//! [`ExprArena`](revolta_expr::symbolic_full::ExprArena) constructors the kernel
+//! interpreters use, so a kernel checks against its spec as against a second kernel.
+
+mod evaluator;
+mod footprint;
+
+use revolta_expr::FullOutputs;
+
+use crate::core::TensorName;
+use crate::error::{ErrorKind, SpecError};
+use crate::instantiate::Instance;
+
+pub use footprint::footprint;
+
+use evaluator::Evaluator;
+
+/// Every output element of `instance` over one shared arena, so repeated reads share
+/// identity. `sample` keeps each output's first `sample` elements (0 keeps all); sample
+/// the kernel's outputs the same way so their indices pair up.
+pub fn unfold(instance: &Instance, sample: u64) -> Result<FullOutputs, SpecError> {
+    let mut evaluator = Evaluator::new(instance);
+    let mut outputs = Vec::with_capacity(instance.outputs.len());
+
+    for tensor in &instance.outputs {
+        let shape = &instance.tensors[tensor].shape;
+        let limit = match sample {
+            0 => shape.size(),
+            n => shape.size().min(n),
+        };
+
+        let mut elements = Vec::with_capacity(limit as usize);
+        for (flat, index) in shape.indices().take(limit as usize).enumerate() {
+            let value = evaluator.element(tensor, &index)?;
+            if !evaluator.arena().is_undefined(value) {
+                elements.push((flat as u64, value));
+            }
+        }
+        outputs.push((tensor.0.clone(), elements));
+    }
+
+    let arena = evaluator.into_arena();
+    let dependence = arena.undefined_dependence();
+    for (tensor, elements) in &outputs {
+        if let Some(&(index, _)) = elements.iter().find(|&&(_, value)| dependence[value]) {
+            let tensor = TensorName(tensor.clone());
+            return Err(ErrorKind::UnwrittenInExpression { tensor, index }.into());
+        }
+    }
+
+    Ok(FullOutputs { arena, outputs })
+}
