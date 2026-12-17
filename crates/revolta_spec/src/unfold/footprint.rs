@@ -1,6 +1,6 @@
 //! Which elements of each output the kernel must write, decided without building values.
 
-use crate::core::{Comparison, SpecExpr, TensorName};
+use crate::core::{SpecExpr, TensorName};
 use crate::error::{Context, SpecError};
 use crate::instantiate::Instance;
 
@@ -19,12 +19,7 @@ pub fn footprint(instance: &Instance) -> Result<Vec<(TensorName, Vec<u64>)>, Spe
 
         let mut written = Vec::new();
         for (flat, index) in shape.indices().enumerate() {
-            let bindings = definition
-                .vars
-                .iter()
-                .cloned()
-                .zip(index.iter().copied())
-                .collect();
+            let bindings = definition.bindings(&index);
             let within = |e: SpecError| {
                 let (tensor, index) = (tensor.clone(), index.clone());
                 e.within(Context::Element { tensor, index })
@@ -56,15 +51,7 @@ fn writes(
         return Ok(true);
     };
 
-    let holds = match condition.op {
-        Comparison::Greater => lhs > rhs,
-        Comparison::GreaterEq => lhs >= rhs,
-        Comparison::Less => lhs < rhs,
-        Comparison::LessEq => lhs <= rhs,
-        Comparison::Equal => lhs == rhs,
-        Comparison::NotEqual => lhs != rhs,
-    };
-    let taken = if holds {
+    let taken = if condition.op.holds(lhs, rhs) {
         &select.then
     } else {
         &select.otherwise

@@ -161,6 +161,7 @@ impl TermKind {
             Self::Generate {
                 start, end, body, ..
             } => deepest(&[start, end, body]),
+            // Lowering chooses among the parts with nested `where`s, one per part.
             Self::Cat { parts, .. } => parts.len() + deepest(&parts.iter().collect::<Vec<_>>()),
         };
         below + 1
@@ -283,33 +284,4 @@ pub(super) fn unary(op: UnaryOp, operand: Term) -> Term {
     let shape = operand.shape.clone();
     let kind = TermKind::Unary(op, Box::new(operand));
     Term::new(kind, shape, Domain::Value)
-}
-
-/// `(exp(2x) - 1) / (exp(2x) + 1)`: the arena has no tanh of its own.
-pub(super) fn tanh(x: Term) -> Term {
-    let shape = x.shape.clone();
-    let value = |kind| Term::new(kind, shape.clone(), Domain::Value);
-    let int = |v| Term::scalar(TermKind::Int(v), Domain::Integer);
-
-    let doubled = value(TermKind::Binary(
-        BinaryOp::Mul,
-        Box::new(int(2)),
-        Box::new(x),
-    ));
-    let e2x = unary(UnaryOp::Exp, doubled);
-    let below = value(TermKind::Binary(
-        BinaryOp::Sub,
-        Box::new(e2x.clone()),
-        Box::new(int(1)),
-    ));
-    let above = value(TermKind::Binary(
-        BinaryOp::Add,
-        Box::new(e2x),
-        Box::new(int(1)),
-    ));
-    value(TermKind::Binary(
-        BinaryOp::Div,
-        Box::new(below),
-        Box::new(above),
-    ))
 }

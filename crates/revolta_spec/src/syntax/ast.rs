@@ -90,7 +90,7 @@ impl Expr {
                 generators,
             } => {
                 let values = args.iter().map(|arg| &arg.value);
-                let bounds = generators.iter().flat_map(|g| g.range.iter().flatten());
+                let bounds = generators.iter().flat_map(|g| g.range.bounds());
                 std::iter::once(callee.as_ref())
                     .chain(values)
                     .chain(bounds)
@@ -109,11 +109,14 @@ impl Expr {
                 .any(|child| child.deeper_than(limit - 1))
     }
 
-    /// Whether the expression reads any of `names`.
-    pub fn reads_any(&self, names: &[&str]) -> bool {
+    /// Where the expression first reads one of `names`.
+    pub fn find_name(&self, names: &[&str]) -> Option<Span> {
         match &self.kind {
-            ExprKind::Name(name) => names.contains(&name.as_str()),
-            _ => self.children().iter().any(|child| child.reads_any(names)),
+            ExprKind::Name(name) if names.contains(&name.as_str()) => Some(self.span),
+            _ => self
+                .children()
+                .into_iter()
+                .find_map(|child| child.find_name(names)),
         }
     }
 }
@@ -161,12 +164,33 @@ pub struct Argument {
     pub value: Expr,
 }
 
-/// `for var`, or `for var in range(...)` with one or two bounds.
+/// `for var`, or `for var in range(...)`.
 #[derive(Debug, Clone)]
 pub struct Generator {
     pub var: Ident,
-    pub range: Option<Vec<Expr>>,
+    pub range: ForRange,
     pub span: Span,
+}
+
+/// What a `for` variable ranges over.
+#[derive(Debug, Clone)]
+pub enum ForRange {
+    /// `for k`: the axis `k` is the whole subscript of.
+    Inferred,
+    /// `for k in range(end)`.
+    To(Expr),
+    /// `for k in range(start, end)`.
+    Between(Expr, Expr),
+}
+
+impl ForRange {
+    pub fn bounds(&self) -> Vec<&Expr> {
+        match self {
+            Self::Inferred => Vec::new(),
+            Self::To(end) => vec![end],
+            Self::Between(start, end) => vec![start, end],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

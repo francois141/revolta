@@ -109,33 +109,8 @@ pub fn instantiate(
 ) -> Result<Instance, SpecError> {
     let dims = dim_values(spec, dims)?;
     let tensors = concrete_tensors(spec, &dims)?;
-    let indices = index_values(&tensors, indices)?;
-
-    for check in &spec.extent_checks {
-        let at = |error: SpecError| SpecError::at(check.span, error.kind);
-        match &check.requirement {
-            Requirement::SameSize(left, right) => {
-                let left = size_of(left, &dims).map_err(at)?;
-                let right = size_of(right, &dims).map_err(at)?;
-                if left != right {
-                    return Err(at(ErrorKind::SizeMismatch { left, right }.into()));
-                }
-            }
-            Requirement::NonNegative(extent) => {
-                let size = size_of(extent, &dims).map_err(at)?;
-                if size < 0 {
-                    return Err(at(ErrorKind::NegativeSize(size).into()));
-                }
-            }
-            Requirement::WithinAxis { end, extent } => {
-                let end = size_of(end, &dims).map_err(at)?;
-                let extent = size_of(extent, &dims).map_err(at)?;
-                if end > extent {
-                    return Err(at(ErrorKind::SliceBeyondAxis { end, extent }.into()));
-                }
-            }
-        }
-    }
+    let indices = index_values(spec, &tensors, indices)?;
+    check_extents(spec, &dims)?;
     let defined_extents = defined_extents(spec, &dims)?;
 
     Ok(Instance {
@@ -151,6 +126,36 @@ pub fn instantiate(
         defined_extents,
         outputs: spec.outputs().cloned().collect(),
     })
+}
+
+/// Checks what resolving left for dims to decide, in the order the spec wrote it.
+fn check_extents(spec: &Spec, dims: &HashMap<DimName, i64>) -> Result<(), SpecError> {
+    for check in &spec.extent_checks {
+        let at = |error: SpecError| SpecError::at(check.span, error.kind);
+        match &check.requirement {
+            Requirement::SameSize(left, right) => {
+                let left = size_of(left, dims).map_err(at)?;
+                let right = size_of(right, dims).map_err(at)?;
+                if left != right {
+                    return Err(at(ErrorKind::SizeMismatch { left, right }.into()));
+                }
+            }
+            Requirement::NonNegative(extent) => {
+                let size = size_of(extent, dims).map_err(at)?;
+                if size < 0 {
+                    return Err(at(ErrorKind::NegativeSize(size).into()));
+                }
+            }
+            Requirement::WithinAxis { end, extent } => {
+                let end = size_of(end, dims).map_err(at)?;
+                let extent = size_of(extent, dims).map_err(at)?;
+                if end > extent {
+                    return Err(at(ErrorKind::SliceBeyondAxis { end, extent }.into()));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn dim_values(
@@ -235,19 +240,24 @@ fn concrete_tensors(
     Ok(tensors)
 }
 
+/// Each index tensor's integers, checked in declaration order; a name that is not an
+/// index tensor is reported first, the least such name.
 fn index_values(
+    spec: &Spec,
     tensors: &HashMap<TensorName, ConcreteTensor>,
     given: &HashMap<String, Vec<i64>>,
 ) -> Result<HashMap<TensorName, Vec<i64>>, SpecError> {
-    if let Some(name) = given.keys().find(|name| {
+    let unknown = given.keys().filter(|name| {
         let tensor = tensors.get(&TensorName(name.to_string()));
         !matches!(tensor, Some(t) if t.role == Role::Index)
-    }) {
+    });
+    if let Some(name) = unknown.min() {
         return Err(ErrorKind::NotAnIndexTensor(name.clone()).into());
     }
 
     let mut values = HashMap::new();
-    for (name, tensor) in tensors.iter().filter(|(_, t)| t.role == Role::Index) {
+    for decl in spec.tensors.iter().filter(|decl| decl.role == Role::Index) {
+        let (name, tensor) = (&decl.name, &tensors[&decl.name]);
         let Some(integers) = given.get(&name.0) else {
             return Err(ErrorKind::MissingIndices(name.clone()).into());
         };

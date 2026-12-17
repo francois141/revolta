@@ -6,31 +6,26 @@ use std::rc::Rc;
 
 use revolta_common::span::Span;
 
-use crate::core::{BinaryOp, ExtentCheck, IndexOp, ReduceOp, Requirement, UnaryOp};
-use crate::error::{ErrorKind, SpecError};
+use crate::core::{BinaryOp, IndexOp};
+use crate::error::{Arity, ErrorKind, SpecError};
 use crate::limits::MAX_CAT_PARTS;
-use crate::syntax::ast::{Argument, Expr, ExprKind, Generator, Ident, UnaryOperator};
+use crate::syntax::ast::{Argument, Expr, ExprKind, Generator, Parameter, UnaryOperator};
 
-use super::super::scope::{Boundary, Found, FunctionDef, Local, Symbol};
+use super::super::scope::{Boundary, Found, FunctionDef, Local, Origin, Symbol};
 use super::super::shape::{Extent, render};
-use super::super::term::{
-    Domain, Term, TermKind, broadcast_all, elementwise, matmul, permute, tanh, unary,
-};
-use super::{Checker, Mean, err};
-
-/// Every name the language itself gives a meaning to when called.
-pub(crate) const BUILTINS: &[&str] = &[
-    "exp", "log", "sqrt", "abs", "sign", "erf", "tanh", "popc", "where", "sum", "mean", "max",
-    "min", "matmul", "softmax", "gather", "cat", "range",
-];
+use super::super::term::{Domain, Term, TermKind, broadcast_all, elementwise, matmul, unary};
+use super::Checker;
+use super::builtin::Builtin;
 
 /// A call's arguments, positional in order and keyword by name.
-struct Arguments<'a> {
-    positional: Vec<&'a Expr>,
-    keywords: HashMap<&'a str, &'a Expr>,
+pub(super) struct Arguments<'a> {
+    pub positional: Vec<&'a Expr>,
+    pub keywords: HashMap<&'a str, &'a Expr>,
 }
 
-fn arguments<'a>(
+/// Sorts a call's arguments as Python does: positional ones first, each keyword one of
+/// `allowed` and given once.
+pub(super) fn arguments<'a>(
     function: &str,
     args: &'a [Argument],
     allowed: &[&str],
@@ -43,7 +38,10 @@ fn arguments<'a>(
     for arg in args {
         match &arg.keyword {
             None if !sorted.keywords.is_empty() => {
-                return Err(err(arg.value.span, ErrorKind::PositionalAfterKeyword));
+                return Err(SpecError::at(
+                    arg.value.span,
+                    ErrorKind::PositionalAfterKeyword,
+                ));
             }
             None => sorted.positional.push(&arg.value),
             Some(keyword) if allowed.contains(&keyword.name.as_str()) => {
@@ -53,7 +51,7 @@ fn arguments<'a>(
             }
             Some(keyword) => {
                 let (function, keyword) = (function.to_string(), keyword.name.clone());
-                return Err(err(
+                return Err(SpecError::at(
                     arg.value.span,
                     ErrorKind::UnknownKeyword { function, keyword },
                 ));
@@ -65,23 +63,32 @@ fn arguments<'a>(
 
 fn repeated(function: &str, argument: &str, span: Span) -> SpecError {
     let (function, argument) = (function.to_string(), argument.to_string());
-    err(span, ErrorKind::RepeatedArgument { function, argument })
+    SpecError::at(span, ErrorKind::RepeatedArgument { function, argument })
 }
 
-fn count(function: &str, expected: &str, found: usize, span: Span) -> SpecError {
-    let (function, expected) = (function.to_string(), expected.to_string());
-    err(
+fn count(function: &str, expected: Arity, found: usize, span: Span) -> SpecError {
+    let function = function.to_string();
+    let kind = ErrorKind::ArgumentCount {
+        function,
+        expected,
+        found,
+    };
+    SpecError::at(span, kind)
+}
+
+fn missing(function: &str, parameter: &str, span: Span) -> SpecError {
+    let (function, parameter) = (function.to_string(), parameter.to_string());
+    SpecError::at(
         span,
-        ErrorKind::ArgumentCount {
+        ErrorKind::MissingArgument {
             function,
-            expected,
-            found,
+            parameter,
         },
     )
 }
 
 /// An integer literal, possibly negated, as an axis is written.
-fn literal(expr: &Expr) -> Option<i64> {
+pub(super) fn literal(expr: &Expr) -> Option<i64> {
     match &expr.kind {
         ExprKind::Int(value) => i64::try_from(*value).ok(),
         ExprKind::Unary(UnaryOperator::Neg, operand) => literal(operand).map(|v| -v),
@@ -90,16 +97,31 @@ fn literal(expr: &Expr) -> Option<i64> {
 }
 
 /// An axis of a tensor of `rank` axes, counted from the end when negative.
-fn axis(expr: &Expr, rank: usize) -> Result<usize, SpecError> {
-    let value = literal(expr).ok_or_else(|| err(expr.span, ErrorKind::NotAnInteger("an axis")))?;
-    let normalized = if value < 0 {
-        value + rank as i64
-    } else {
-        value
+pub(super) fn axis(expr: &Expr, rank: usize) -> Result<usize, SpecError> {
+    let not_literal = || SpecError::at(expr.span, ErrorKind::NotAnInteger("an axis"));
+    let value = literal(expr).ok_or_else(not_literal)?;
+    existing_axis(value, rank, expr.span)
+}
+
+/// `dim=d` when given, else the axis `default`.
+fn axis_or(dim: Option<&&Expr>, default: i64, rank: usize, span: Span) -> Result<usize, SpecError> {
+    match dim {
+        Some(dim) => axis(dim, rank),
+        None => existing_axis(default, rank, span),
+    }
+}
+
+fn existing_axis(value: i64, rank: usize, span: Span) -> Result<usize, SpecError> {
+    let normalized = match value < 0 {
+        true => value + rank as i64,
+        false => value,
     };
     match (0..rank as i64).contains(&normalized) {
         true => Ok(normalized as usize),
-        false => Err(err(expr.span, ErrorKind::InvalidAxis { axis: value, rank })),
+        false => Err(SpecError::at(
+            span,
+            ErrorKind::InvalidAxis { axis: value, rank },
+        )),
     }
 }
 
@@ -114,7 +136,7 @@ fn axes(expr: &Expr, rank: usize) -> Result<Vec<usize>, SpecError> {
     for item in listed {
         let axis = axis(item, rank)?;
         if axes.contains(&axis) {
-            return Err(err(item.span, ErrorKind::RepeatedAxis(axis)));
+            return Err(SpecError::at(item.span, ErrorKind::RepeatedAxis(axis)));
         }
         axes.push(axis);
     }
@@ -122,7 +144,7 @@ fn axes(expr: &Expr, rank: usize) -> Result<Vec<usize>, SpecError> {
     Ok(axes)
 }
 
-impl Checker {
+impl Checker<'_> {
     pub(super) fn call(
         &mut self,
         callee: &Expr,
@@ -131,111 +153,88 @@ impl Checker {
         span: Span,
     ) -> Result<Term, SpecError> {
         match &callee.kind {
-            ExprKind::Name(name) => match self.scope.lookup(name) {
-                Found::Global(Symbol::Function(function)) => {
+            ExprKind::Name(name) => match (self.lookup(name), Builtin::named(name)) {
+                (Found::Global(Symbol::Function(function)), _) => {
                     let function = Rc::clone(function);
-                    if !generators.is_empty() {
-                        return Err(err(span, ErrorKind::MisplacedGenerator));
-                    }
+                    no_generators(generators, span)?;
                     self.apply(&function, args, span)
                 }
-                Found::Local(_) | Found::Global(_) => {
-                    Err(err(callee.span, ErrorKind::UnknownFunction(name.clone())))
+                (Found::Missing, Some(builtin)) => self.builtin(builtin, args, generators, span),
+                (Found::Missing, None) if name == "range" => {
+                    Err(SpecError::at(callee.span, ErrorKind::MisplacedRange))
                 }
-                Found::Missing => self.builtin(name, args, generators, span),
+                (Found::Local(_) | Found::Global(_) | Found::Missing, _) => {
+                    let name = name.clone();
+                    Err(SpecError::at(callee.span, ErrorKind::UnknownFunction(name)))
+                }
             },
             ExprKind::Attribute { base, name } => {
-                if !generators.is_empty() {
-                    return Err(err(span, ErrorKind::MisplacedGenerator));
-                }
+                no_generators(generators, span)?;
                 self.method(base, name, args, span)
             }
-            _ => Err(err(
-                callee.span,
-                ErrorKind::UnknownFunction("this expression".to_string()),
-            )),
+            _ => {
+                let name = "this expression".to_string();
+                Err(SpecError::at(callee.span, ErrorKind::UnknownFunction(name)))
+            }
         }
     }
 
     fn builtin(
         &mut self,
-        name: &str,
+        builtin: Builtin,
         args: &[Argument],
         generators: &[Generator],
         span: Span,
     ) -> Result<Term, SpecError> {
-        let reduction = match name {
-            "sum" => Some((ReduceOp::Sum, Mean::Total)),
-            "mean" => Some((ReduceOp::Sum, Mean::Average)),
-            "max" => Some((ReduceOp::Max, Mean::Total)),
-            "min" => Some((ReduceOp::Min, Mean::Total)),
-            _ => None,
-        };
-
+        let name = builtin.name();
         if !generators.is_empty() {
-            let Some((op, mean)) = reduction else {
-                return Err(err(span, ErrorKind::MisplacedGenerator));
+            let Some((op, mean)) = builtin.reduction() else {
+                return Err(SpecError::at(span, ErrorKind::MisplacedGenerator));
             };
-            let [arg] = args else {
-                return Err(count(name, "one body and", args.len(), span));
+            let [
+                Argument {
+                    keyword: None,
+                    value: body,
+                },
+            ] = args
+            else {
+                return Err(SpecError::at(span, ErrorKind::GeneratorWithArguments));
             };
-            if let Some(keyword) = &arg.keyword {
-                let (function, keyword) = (name.to_string(), keyword.name.clone());
-                return Err(err(
-                    arg.value.span,
-                    ErrorKind::UnknownKeyword { function, keyword },
-                ));
-            }
-            return self.generate(op, mean, &arg.value, generators);
+            return self.generate(op, mean, body, generators);
         }
 
-        if let Some((op, mean)) = reduction {
-            let call = arguments(name, args, &["dim"])?;
-            let elementwise_pair = matches!(name, "max" | "min") && call.positional.len() == 2;
-            if !elementwise_pair {
-                let [arg] = call.positional[..] else {
-                    return Err(count(name, "1", call.positional.len(), span));
-                };
-                let arg = self.term(arg)?;
-                let axes = match call.keywords.get("dim") {
-                    Some(dims) => Some(axes(dims, arg.rank())?),
-                    None => None,
-                };
-                return Ok(self.reduce_axes(op, mean, arg, axes));
-            }
+        if let Some(op) = builtin.unary() {
+            let [arg] = self.positional(name, args, span)?;
+            return Ok(unary(op, arg));
         }
 
-        match name {
-            "exp" | "log" | "sqrt" | "abs" | "sign" | "erf" | "popc" => {
-                let op = match name {
-                    "exp" => UnaryOp::Exp,
-                    "log" => UnaryOp::Log,
-                    "sqrt" => UnaryOp::Sqrt,
-                    "abs" => UnaryOp::Abs,
-                    "sign" => UnaryOp::Sign,
-                    "erf" => UnaryOp::Erf,
-                    _ => UnaryOp::Popc,
-                };
-                let [arg] = self.positional(name, args, span)?;
-                Ok(unary(op, arg))
-            }
-            "tanh" => {
-                let [x] = self.positional(name, args, span)?;
-                Ok(tanh(x))
-            }
-            "max" | "min" | "matmul" => {
+        match builtin {
+            Builtin::Max | Builtin::Min if positional_count(args) == 2 => {
                 let [a, b] = self.positional(name, args, span)?;
-                match name {
-                    "max" => elementwise(BinaryOp::Max, a, b, span),
-                    "min" => elementwise(BinaryOp::Min, a, b, span),
-                    _ => matmul(a, b, span),
-                }
+                let op = match builtin {
+                    Builtin::Max => BinaryOp::Max,
+                    _ => BinaryOp::Min,
+                };
+                elementwise(op, a, b, span)
             }
-            "where" => self.where_(args, span),
-            "softmax" => self.softmax(args, span),
-            "gather" => self.gather(args, span),
-            "cat" => self.cat(args, span),
-            _ => Err(err(span, ErrorKind::UnknownFunction(name.to_string()))),
+            Builtin::Sum | Builtin::Mean | Builtin::Max | Builtin::Min => {
+                self.reduce(builtin, args, span)
+            }
+            Builtin::Matmul => {
+                let [a, b] = self.positional(name, args, span)?;
+                matmul(a, b, span)
+            }
+            Builtin::Where => self.where_(args, span),
+            Builtin::Softmax => self.softmax(args, span),
+            Builtin::Gather => self.gather(args, span),
+            Builtin::Cat => self.cat(args, span),
+            Builtin::Exp
+            | Builtin::Log
+            | Builtin::Sqrt
+            | Builtin::Abs
+            | Builtin::Sign
+            | Builtin::Erf
+            | Builtin::Popc => unreachable!("one-argument builtins are applied above"),
         }
     }
 
@@ -248,7 +247,7 @@ impl Checker {
     ) -> Result<[Term; N], SpecError> {
         let call = arguments(name, args, &[])?;
         if call.positional.len() != N {
-            return Err(count(name, &N.to_string(), call.positional.len(), span));
+            return Err(count(name, Arity::Exactly(N), call.positional.len(), span));
         }
 
         let terms = call
@@ -259,13 +258,43 @@ impl Checker {
         Ok(terms.try_into().expect("N terms"))
     }
 
+    /// `sum(x)`, `mean(x, dim=1)`: a whole tensor reduced over some or all of its axes.
+    fn reduce(
+        &mut self,
+        builtin: Builtin,
+        args: &[Argument],
+        span: Span,
+    ) -> Result<Term, SpecError> {
+        let name = builtin.name();
+        let (op, mean) = builtin.reduction().expect("a reduction");
+        let call = arguments(name, args, &["dim"])?;
+        let [arg] = call.positional[..] else {
+            return Err(count(name, Arity::Exactly(1), call.positional.len(), span));
+        };
+
+        let arg = self.term(arg)?;
+        let axes = match call.keywords.get("dim") {
+            Some(dims) => Some(axes(dims, arg.rank())?),
+            None => None,
+        };
+        Ok(self.reduce_axes(op, mean, arg, axes))
+    }
+
     fn where_(&mut self, args: &[Argument], span: Span) -> Result<Term, SpecError> {
         let call = arguments("where", args, &[])?;
         let [condition, then, otherwise] = call.positional[..] else {
-            return Err(count("where", "3", call.positional.len(), span));
+            return Err(count(
+                "where",
+                Arity::Exactly(3),
+                call.positional.len(),
+                span,
+            ));
         };
         let ExprKind::Compare(op, lhs, rhs) = &condition.kind else {
-            return Err(err(condition.span, ErrorKind::ConditionNotComparison));
+            return Err(SpecError::at(
+                condition.span,
+                ErrorKind::ConditionNotComparison,
+            ));
         };
 
         let operands = [
@@ -285,14 +314,15 @@ impl Checker {
     fn softmax(&mut self, args: &[Argument], span: Span) -> Result<Term, SpecError> {
         let call = arguments("softmax", args, &["dim"])?;
         let [arg] = call.positional[..] else {
-            return Err(count("softmax", "1", call.positional.len(), span));
+            return Err(count(
+                "softmax",
+                Arity::Exactly(1),
+                call.positional.len(),
+                span,
+            ));
         };
         let arg = self.term(arg)?;
-        let last = minus_one(span);
-        let axis = axis(
-            call.keywords.get("dim").copied().unwrap_or(&last),
-            arg.rank(),
-        )?;
+        let axis = axis_or(call.keywords.get("dim"), -1, arg.rank(), span)?;
 
         let shape = arg.shape.clone();
         let kind = TermKind::Softmax {
@@ -306,13 +336,23 @@ impl Checker {
     /// the position along `d` to read.
     fn gather(&mut self, args: &[Argument], span: Span) -> Result<Term, SpecError> {
         let call = arguments("gather", args, &["dim"])?;
-        let (&[source, index], Some(dim)) = (&call.positional[..], call.keywords.get("dim")) else {
-            return Err(count("gather", "2 and 'dim='", call.positional.len(), span));
+        let [source, index] = call.positional[..] else {
+            return Err(count(
+                "gather",
+                Arity::Exactly(2),
+                call.positional.len(),
+                span,
+            ));
         };
+        let dim = call
+            .keywords
+            .get("dim")
+            .ok_or_else(|| missing("gather", "dim", span))?;
 
         let (source, index) = (self.term(source)?, self.term(index)?);
         if index.domain != Domain::Integer {
-            return Err(err(span, ErrorKind::NotAnInteger("the index of 'gather'")));
+            let error = ErrorKind::NotAnInteger("the index of 'gather'");
+            return Err(SpecError::at(span, error));
         }
 
         let axis = axis(dim, source.rank())?;
@@ -320,7 +360,10 @@ impl Checker {
             && (0..source.rank()).all(|a| a == axis || source.shape[a] == index.shape[a]);
         if !same_elsewhere {
             let (left, right) = (render(&source.shape), render(&index.shape));
-            return Err(err(span, ErrorKind::ShapeMismatch { left, right }));
+            return Err(SpecError::at(
+                span,
+                ErrorKind::ShapeMismatch { left, right },
+            ));
         }
 
         let shape = index.shape.clone();
@@ -335,9 +378,9 @@ impl Checker {
     /// `cat(a, b, ..., dim=d)`: the parts laid end to end along `d`.
     fn cat(&mut self, args: &[Argument], span: Span) -> Result<Term, SpecError> {
         let call = arguments("cat", args, &["dim"])?;
-        let parts = call.positional.len();
-        if !(1..=MAX_CAT_PARTS).contains(&parts) {
-            return Err(count("cat", &format!("1 to {MAX_CAT_PARTS}"), parts, span));
+        let found = call.positional.len();
+        if !(1..=MAX_CAT_PARTS).contains(&found) {
+            return Err(count("cat", Arity::Between(1, MAX_CAT_PARTS), found, span));
         }
 
         let parts = call
@@ -346,17 +389,17 @@ impl Checker {
             .map(|part| self.term(part))
             .collect::<Result<Vec<_>, _>>()?;
         let rank = parts[0].rank();
-        let axis = match call.keywords.get("dim") {
-            Some(dim) => axis(dim, rank)?,
-            None => axis(&zero(span), rank)?,
-        };
+        let axis = axis_or(call.keywords.get("dim"), 0, rank, span)?;
 
         for part in &parts[1..] {
             let matches = part.rank() == rank
                 && (0..rank).all(|a| a == axis || part.shape[a] == parts[0].shape[a]);
             if !matches {
                 let (left, right) = (render(&parts[0].shape), render(&part.shape));
-                return Err(err(span, ErrorKind::ShapeMismatch { left, right }));
+                return Err(SpecError::at(
+                    span,
+                    ErrorKind::ShapeMismatch { left, right },
+                ));
             }
         }
 
@@ -366,64 +409,6 @@ impl Checker {
         });
         let kind = TermKind::Cat { parts, axis };
         Ok(Term::new(kind, shape, Domain::Value))
-    }
-
-    fn method(
-        &mut self,
-        base: &Expr,
-        name: &Ident,
-        args: &[Argument],
-        span: Span,
-    ) -> Result<Term, SpecError> {
-        let call = arguments(&name.name, args, &[])?;
-        let listed: Vec<&Expr> = match call.positional[..] {
-            [single] if matches!(single.kind, ExprKind::Tuple(_)) => match &single.kind {
-                ExprKind::Tuple(items) => items.iter().collect(),
-                _ => unreachable!("matched a tuple"),
-            },
-            _ => call.positional,
-        };
-
-        match name.name.as_str() {
-            "permute" => {
-                let base = self.term(base)?;
-                let given: Vec<i64> = listed.iter().map(|a| literal(a).unwrap_or(-1)).collect();
-                let mut axes = Vec::with_capacity(listed.len());
-                for arg in &listed {
-                    axes.push(axis(arg, base.rank())?);
-                }
-
-                let mut sorted = axes.clone();
-                sorted.sort_unstable();
-                if sorted != (0..base.rank()).collect::<Vec<_>>() {
-                    return Err(err(span, ErrorKind::InvalidPermutation(given)));
-                }
-                Ok(permute(base, axes))
-            }
-            "reshape" => {
-                let base = self.term(base)?;
-                let mut shape = Vec::with_capacity(listed.len());
-                for expr in &listed {
-                    let extent = self.extent(expr, "an extent")?;
-                    self.require_non_negative(&extent, expr.span)?;
-                    shape.push(extent);
-                }
-
-                let (before, after) = (Extent::product(&base.shape), Extent::product(&shape));
-                if before != after {
-                    let (left, right) = (before.expr().clone(), after.expr().clone());
-                    let requirement = Requirement::SameSize(left, right);
-                    self.extent_checks.push(ExtentCheck { requirement, span });
-                }
-                let domain = base.domain;
-                let kind = TermKind::Reshape(Box::new(base));
-                Ok(Term::new(kind, shape, domain))
-            }
-            other => Err(err(
-                name.span,
-                ErrorKind::UnknownFunction(format!(".{other}")),
-            )),
-        }
     }
 
     /// A function's body checked with its parameters bound to the arguments, so it applies
@@ -436,7 +421,10 @@ impl Checker {
     ) -> Result<Term, SpecError> {
         let name = &function.name.name;
         if self.calls.contains(name) {
-            return Err(err(span, ErrorKind::RecursiveFunction(name.clone())));
+            return Err(SpecError::at(
+                span,
+                ErrorKind::RecursiveFunction(name.clone()),
+            ));
         }
 
         let allowed: Vec<&str> = function
@@ -445,13 +433,10 @@ impl Checker {
             .map(|p| p.name.name.as_str())
             .collect();
         let call = arguments(name, args, &allowed)?;
-        if call.positional.len() > function.params.len() {
-            return Err(count(
-                name,
-                &function.params.len().to_string(),
-                args.len(),
-                span,
-            ));
+        let found = call.positional.len();
+        if found > function.params.len() {
+            let expected = Arity::AtMost(function.params.len());
+            return Err(count(name, expected, found, span));
         }
 
         let mut bound = Vec::with_capacity(function.params.len());
@@ -468,57 +453,43 @@ impl Checker {
             bound.push((param, value));
         }
 
-        self.reads.insert(name.clone());
+        if function.origin == Origin::Spec {
+            self.findings.reads.insert(name.clone());
+        }
         self.calls.push(name.clone());
-        self.scope.push(Boundary::Function);
+        self.locals.push(Boundary::Function);
         let result = self.function_body(function, bound, span);
-        self.scope.pop();
+        self.locals.pop();
         self.calls.pop();
         result
     }
 
+    /// Binds each parameter to its argument, or else to its default, then checks the body.
     fn function_body(
         &mut self,
         function: &FunctionDef,
-        bound: Vec<(&crate::syntax::ast::Parameter, Option<Term>)>,
+        bound: Vec<(&Parameter, Option<Term>)>,
         span: Span,
     ) -> Result<Term, SpecError> {
         for (param, value) in bound {
             let value = match (value, &param.default) {
                 (Some(value), _) => value,
                 (None, Some(default)) => self.term(default)?,
-                (None, None) => {
-                    let (function, parameter) =
-                        (function.name.name.clone(), param.name.name.clone());
-                    return Err(err(
-                        span,
-                        ErrorKind::MissingArgument {
-                            function,
-                            parameter,
-                        },
-                    ));
-                }
+                (None, None) => return Err(missing(&function.name.name, &param.name.name, span)),
             };
-            self.scope.bind(&param.name.name, Local::Argument(value));
+            self.locals.bind(&param.name.name, Local::Argument(value));
         }
         self.term(&function.body)
     }
 }
 
-fn zero(span: Span) -> Expr {
-    Expr {
-        kind: ExprKind::Int(0),
-        span,
+fn no_generators(generators: &[Generator], span: Span) -> Result<(), SpecError> {
+    match generators.is_empty() {
+        true => Ok(()),
+        false => Err(SpecError::at(span, ErrorKind::MisplacedGenerator)),
     }
 }
 
-fn minus_one(span: Span) -> Expr {
-    let one = Box::new(Expr {
-        kind: ExprKind::Int(1),
-        span,
-    });
-    Expr {
-        kind: ExprKind::Unary(UnaryOperator::Neg, one),
-        span,
-    }
+fn positional_count(args: &[Argument]) -> usize {
+    args.iter().filter(|arg| arg.keyword.is_none()).count()
 }

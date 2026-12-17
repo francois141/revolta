@@ -16,18 +16,26 @@ pub use footprint::footprint;
 
 use evaluator::Evaluator;
 
-/// Every output element of `instance` over one shared arena, so repeated reads share
-/// identity. `sample` keeps each output's first `sample` elements (0 keeps all); sample
-/// the kernel's outputs the same way so their indices pair up.
-pub fn unfold(instance: &Instance, sample: u64) -> Result<FullOutputs, SpecError> {
+/// Which elements of each output to unfold. Sample a kernel's outputs the same way, so
+/// their indices pair up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sample {
+    All,
+    /// The first `n` elements in row-major order.
+    First(u64),
+}
+
+/// The sampled elements of every output of `instance`, over one shared arena so that
+/// repeated reads share identity.
+pub fn unfold(instance: &Instance, sample: Sample) -> Result<FullOutputs, SpecError> {
     let mut evaluator = Evaluator::new(instance);
     let mut outputs = Vec::with_capacity(instance.outputs.len());
 
     for tensor in &instance.outputs {
         let shape = &instance.tensors[tensor].shape;
         let limit = match sample {
-            0 => shape.size(),
-            n => shape.size().min(n),
+            Sample::All => shape.size(),
+            Sample::First(n) => shape.size().min(n),
         };
 
         let mut elements = Vec::with_capacity(limit as usize);

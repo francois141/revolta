@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use common::{dims, extract, indices, printed, unfolded};
 use revolta_expr::symbolic_full::ExprNode;
-use revolta_spec::{ErrorKind, SpecError};
+use revolta_spec::{ErrorKind, Sample, SpecError};
 
 const GATHER: &str = "dims P, F, K
 input data[P, F]
@@ -140,7 +140,7 @@ fn unwritten_elements_leave_the_footprint() {
 
     let footprint = revolta_spec::footprint(&instance).unwrap();
     assert_eq!(footprint[0].1, [0, 1]);
-    let outputs = revolta_spec::unfold(&instance, 0).unwrap();
+    let outputs = revolta_spec::unfold(&instance, Sample::All).unwrap();
     let written: Vec<u64> = outputs.outputs[0].1.iter().map(|&(i, _)| i).collect();
     assert_eq!(written, [0, 1]);
 }
@@ -200,7 +200,7 @@ fn a_spec_compiles_once_and_instantiates_at_many_sizes() {
     for (m, n) in [(2, 3), (4, 1)] {
         let instance =
             revolta_spec::instantiate(&spec, &dims(&[("M", m), ("N", n)]), &HashMap::new());
-        let outputs = revolta_spec::unfold(&instance.unwrap(), 0).unwrap();
+        let outputs = revolta_spec::unfold(&instance.unwrap(), Sample::All).unwrap();
         assert_eq!(outputs.outputs[0].1.len() as u64, m * n);
     }
 }
@@ -209,7 +209,7 @@ fn a_spec_compiles_once_and_instantiates_at_many_sizes() {
 fn a_sample_keeps_the_first_elements_of_each_output() {
     let spec = revolta_spec::compile("dims N\ninput a[N]\noutput y[N]\ny = exp(a)").unwrap();
     let instance = revolta_spec::instantiate(&spec, &dims(&[("N", 8)]), &HashMap::new()).unwrap();
-    let outputs = revolta_spec::unfold(&instance, 3).unwrap();
+    let outputs = revolta_spec::unfold(&instance, Sample::First(3)).unwrap();
     assert_eq!(outputs.outputs[0].1.len(), 3);
 }
 
@@ -337,7 +337,7 @@ fn a_range_below_zero_is_reported_by_its_written_name() {
     let source = "dims N\ninput x[N]\noutput y\ny = sum(x[k] for k in range(-1, 2))";
     let error = extract(source, &[("N", 2)]).unwrap_err();
     assert!(
-        matches!(&error.kind, ErrorKind::NegativeRangeStart { var, start: -1 } if var.0 == "k"),
+        matches!(&error.kind, ErrorKind::NegativeRangeStart { var, start: -1 } if var.name == "k"),
         "{error}"
     );
 }

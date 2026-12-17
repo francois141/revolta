@@ -3,8 +3,8 @@
 use revolta_common::span::Span;
 
 use super::ast::{
-    Argument, BinaryOperator, DeclKind, Expr, ExprKind, Generator, Ident, Parameter, SpecAst,
-    Statement, SubscriptItem, TensorShape, UnaryOperator,
+    Argument, BinaryOperator, DeclKind, Expr, ExprKind, ForRange, Generator, Ident, Parameter,
+    SpecAst, Statement, SubscriptItem, TensorShape, UnaryOperator,
 };
 use super::lexer::tokenize;
 use super::token::{Token, TokenKind};
@@ -66,7 +66,8 @@ fn joined(first: Span, last: Span) -> Span {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
-    /// The unary operands being parsed, outermost first.
+    /// How many operands enclose the one being parsed: each operator, parenthesis and
+    /// call nests one more.
     nesting: usize,
 }
 
@@ -270,7 +271,7 @@ impl Parser {
         while let Some((level, op)) = binary_operator(&self.peek().kind)
             && level >= min_level
         {
-            links = self.link(links)?;
+            links = self.chained(links)?;
             self.bump();
             let right = self.binary(level + 1)?;
             let span = joined(left.span, right.span);
@@ -282,7 +283,7 @@ impl Parser {
 
     /// Counts one more operator in a chain, each of which nests the expression one level
     /// deeper, so that a long chain is rejected before it is built.
-    fn link(&self, links: usize) -> Result<usize, SpecError> {
+    fn chained(&self, links: usize) -> Result<usize, SpecError> {
         match links {
             MAX_EXPRESSION_DEPTH => Err(SpecError::at(self.peek().span, ErrorKind::TooDeep)),
             _ => Ok(links + 1),
@@ -338,7 +339,7 @@ impl Parser {
                 self.peek().kind,
                 TokenKind::LBracket | TokenKind::Dot | TokenKind::LParen
             ) {
-                links = self.link(links)?;
+                links = self.chained(links)?;
             }
             let kind = match self.peek().kind {
                 TokenKind::LBracket => {
@@ -426,7 +427,10 @@ impl Parser {
 
             while self.at_word("for") {
                 if generators.len() == MAX_FOR_CLAUSES {
-                    return Err(SpecError::at(self.peek().span, ErrorKind::TooDeep));
+                    return Err(SpecError::at(
+                        self.peek().span,
+                        ErrorKind::TooManyForClauses,
+                    ));
                 }
                 generators.push(self.generator()?);
             }
@@ -447,14 +451,15 @@ impl Parser {
                 self.bump();
                 self.word("range")?;
                 self.expect(TokenKind::LParen)?;
-                let mut bounds = vec![self.expr()?];
-                if self.eat(&TokenKind::Comma) {
-                    bounds.push(self.expr()?);
-                }
+                let first = self.expr()?;
+                let range = match self.eat(&TokenKind::Comma) {
+                    true => ForRange::Between(first, self.expr()?),
+                    false => ForRange::To(first),
+                };
                 self.expect(TokenKind::RParen)?;
-                Some(bounds)
+                range
             }
-            false => None,
+            false => ForRange::Inferred,
         };
 
         let span = joined(start, self.previous_span());

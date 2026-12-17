@@ -15,26 +15,27 @@ use std::rc::Rc;
 use revolta_common::span::Span;
 
 use crate::core::{
-    Definition, DimName, IndexExpr, ParamName, Role, Spec, SpecExpr, TensorDecl, TensorName,
+    Definition, DimName, ExtentCheck, Fresh, IndexExpr, ParamName, Role, Spec, SpecExpr,
+    TensorDecl, TensorName,
 };
-use crate::error::{ErrorKind, SpecError};
+use crate::error::{ErrorKind, NameKind, SpecError};
 use crate::syntax::ast::{DeclKind, Expr, Ident, Parameter, SpecAst, Statement, TensorShape};
 use crate::syntax::parse;
 
-use check::{Checker, err, reserved};
-use formula::{ElementDepths, Target, find_name, unwritten_decidable};
-use scope::{Definedness, FunctionDef, Origin, Symbol, TensorInfo, TensorKind};
+use check::{Checker, Findings, agreed_extent, reserved};
+use formula::{ElementDepths, Target, unwritten_decidable};
+use scope::{Definedness, FunctionDef, Globals, Origin, Symbol, TensorInfo, TensorKind};
 use shape::{Extent, broadcast, render};
 use term::{Domain, Term};
 
 const PRELUDE: &str = include_str!("prelude.rvspec");
 
 pub fn resolve(ast: &SpecAst) -> Result<Spec, SpecError> {
-    let mut resolver = Resolver {
-        checker: Checker::new(prelude()),
-        spec: Spec::default(),
-        depths: ElementDepths::default(),
-    };
+    let mut resolver = Resolver::default();
+    for function in prelude() {
+        let name = function.name.name.clone();
+        resolver.globals.insert(&name, Symbol::Function(function));
+    }
 
     for statement in &ast.statements {
         resolver.statement(statement)?;
@@ -57,20 +58,42 @@ fn prelude() -> Vec<Rc<FunctionDef>> {
     ast.statements.into_iter().map(function).collect()
 }
 
+#[derive(Default)]
 struct Resolver {
-    checker: Checker,
-    spec: Spec,
+    globals: Globals,
+    fresh: Fresh,
+    /// The tensors and spec functions read so far.
+    reads: HashSet<String>,
+    extent_checks: Vec<ExtentCheck>,
     depths: ElementDepths,
+    spec: Spec,
 }
 
 impl Resolver {
+    /// Runs `check` with a checker of the globals declared so far, and keeps what it
+    /// found.
+    fn checked<T>(
+        &mut self,
+        check: impl FnOnce(&mut Checker) -> Result<T, SpecError>,
+    ) -> Result<T, SpecError> {
+        let mut checker = Checker::new(&self.globals, &mut self.fresh);
+        let result = check(&mut checker);
+        let Findings {
+            reads,
+            extent_checks,
+        } = checker.finish();
+        self.reads.extend(reads);
+        self.extent_checks.extend(extent_checks);
+        result
+    }
+
     fn statement(&mut self, statement: &Statement) -> Result<(), SpecError> {
         match statement {
             Statement::Dims(names) => {
                 for name in names {
                     self.declare_name(name)?;
                     let dim = DimName(name.name.clone());
-                    self.checker.declare(&name.name, Symbol::Dim(dim.clone()));
+                    self.globals.insert(&name.name, Symbol::Dim(dim.clone()));
                     self.spec.dims.push(dim);
                 }
                 Ok(())
@@ -79,8 +102,8 @@ impl Resolver {
                 for name in names {
                     self.declare_name(name)?;
                     let param = ParamName(name.name.clone());
-                    self.checker
-                        .declare(&name.name, Symbol::Param(param.clone()));
+                    self.globals
+                        .insert(&name.name, Symbol::Param(param.clone()));
                     self.spec.params.push(param);
                 }
                 Ok(())
@@ -93,22 +116,27 @@ impl Resolver {
         }
     }
 
-    /// Checks that `name` is new: not a builtin, not in the prelude, not declared.
+    /// Checks that `name` is new: not reserved, not in the prelude, not declared.
     fn declare_name(&self, name: &Ident) -> Result<(), SpecError> {
-        let taken = reserved(&name.name) || self.checker.global(&name.name).is_some();
-        match taken {
-            true => Err(err(name.span, ErrorKind::DuplicateName(name.name.clone()))),
-            false => Ok(()),
+        bindable(name)?;
+        match self.globals.get(&name.name) {
+            Some(_) => {
+                let kind = ErrorKind::DuplicateName(name.name.clone());
+                Err(SpecError::at(name.span, kind))
+            }
+            None => Ok(()),
         }
     }
 
     fn declare_tensor(&mut self, kind: DeclKind, tensor: &TensorShape) -> Result<(), SpecError> {
         self.declare_name(&tensor.name)?;
-        let shape = tensor
-            .extents
-            .iter()
-            .map(|extent| self.checker.extent(extent, "an extent"))
-            .collect::<Result<Vec<_>, _>>()?;
+        let shape = self.checked(|checker| {
+            tensor
+                .extents
+                .iter()
+                .map(|extent| checker.extent(extent, "an extent"))
+                .collect::<Result<Vec<_>, _>>()
+        })?;
 
         let (role, domain, definedness) = match kind {
             DeclKind::Input(padding) => (Role::Input(padding), Domain::Value, Definedness::Defined),
@@ -131,8 +159,7 @@ impl Resolver {
             domain,
             definedness,
         };
-        self.checker
-            .declare(&tensor.name.name, Symbol::Tensor(info));
+        self.globals.insert(&tensor.name.name, Symbol::Tensor(info));
         Ok(())
     }
 
@@ -152,8 +179,8 @@ impl Resolver {
             body: body.clone(),
             origin: Origin::Spec,
         };
-        let symbol = Symbol::Function(Rc::new(function));
-        self.checker.declare(&name.name, symbol);
+        self.globals
+            .insert(&name.name, Symbol::Function(Rc::new(function)));
         Ok(())
     }
 
@@ -174,12 +201,12 @@ impl Resolver {
         };
 
         if !unwritten_decidable(&definition.body, target) {
-            let span = find_name(body, "unwritten").unwrap_or(body.span);
-            return Err(err(span, ErrorKind::MisplacedUnwritten));
+            let span = body.find_name(&["unwritten"]).unwrap_or(body.span);
+            return Err(SpecError::at(span, ErrorKind::MisplacedUnwritten));
         }
         self.depths
             .record(&definition.tensor, &definition.body)
-            .map_err(|kind| err(body.span, kind))?;
+            .map_err(|kind| SpecError::at(body.span, kind))?;
         self.spec.definitions.push(definition);
 
         self.mark_defined(name, target, shape, domain);
@@ -189,26 +216,33 @@ impl Resolver {
     /// Checks that `name` can be defined now: a new name, or an output declared and not
     /// yet defined, whose shape is returned.
     fn definable(&self, name: &Ident) -> Result<Option<Vec<Extent>>, SpecError> {
-        match self.checker.global(&name.name) {
-            None => self.declare_name(name).map(|()| None),
-            Some(Symbol::Tensor(info))
-                if info.kind == TensorKind::Declared(Role::Output)
-                    && info.definedness == Definedness::Undefined =>
-            {
-                let shape: Option<Vec<Extent>> = info.shape.iter().cloned().collect();
-                Ok(Some(shape.expect("a declared output's shape is known")))
-            }
-            Some(Symbol::Tensor(info)) if info.definedness == Definedness::Defined => {
-                let kind = match info.kind {
-                    TensorKind::Declared(Role::Input(_) | Role::Index) => {
-                        ErrorKind::NotDefinable(name.name.clone())
-                    }
-                    _ => ErrorKind::DuplicateName(name.name.clone()),
-                };
-                Err(err(name.span, kind))
-            }
-            Some(_) => Err(err(name.span, ErrorKind::NotDefinable(name.name.clone()))),
-        }
+        let existing = match self.globals.get(&name.name) {
+            None => return self.declare_name(name).map(|()| None),
+            Some(existing) => existing,
+        };
+
+        let kind = match existing {
+            Symbol::Dim(_) => NameKind::Dim,
+            Symbol::Param(_) => NameKind::Param,
+            Symbol::Function(_) => NameKind::Function,
+            Symbol::Tensor(info) => match (info.kind, info.definedness) {
+                (TensorKind::Declared(Role::Input(_)), _) => NameKind::Input,
+                (TensorKind::Declared(Role::Index), _) => NameKind::Index,
+                (TensorKind::Declared(Role::Output), Definedness::Undefined) => {
+                    let shape: Option<Vec<Extent>> = info.shape.iter().cloned().collect();
+                    return Ok(Some(shape.expect("a declared output's shape is known")));
+                }
+                (TensorKind::Declared(Role::Output) | TensorKind::Intermediate, _) => {
+                    let kind = ErrorKind::DuplicateName(name.name.clone());
+                    return Err(SpecError::at(name.span, kind));
+                }
+            },
+        };
+        let error = ErrorKind::NotDefinable {
+            name: name.name.clone(),
+            kind,
+        };
+        Err(SpecError::at(name.span, error))
     }
 
     /// Records that `name` holds its value, so later statements can read it.
@@ -219,7 +253,7 @@ impl Resolver {
         shape: Vec<Option<Extent>>,
         domain: Domain,
     ) {
-        let (kind, span) = match (target, self.checker.global(&name.name)) {
+        let (kind, span) = match (target, self.globals.get(&name.name)) {
             (Target::Output, Some(Symbol::Tensor(declared))) => {
                 (TensorKind::Declared(Role::Output), declared.span)
             }
@@ -233,7 +267,7 @@ impl Resolver {
             domain,
             definedness: Definedness::Defined,
         };
-        self.checker.declare(&name.name, Symbol::Tensor(info));
+        self.globals.insert(&name.name, Symbol::Tensor(info));
     }
 
     /// `name[vars] = body`: each variable ranges over the declared axis, or, for an
@@ -249,36 +283,38 @@ impl Resolver {
             && shape.len() != vars.len()
         {
             let (tensor, rank, found) = (TensorName(name.name.clone()), shape.len(), vars.len());
-            return Err(err(
-                name.span,
-                ErrorKind::DefinitionArity {
-                    tensor,
-                    rank,
-                    found,
-                },
-            ));
+            let arity = ErrorKind::DefinitionArity {
+                tensor,
+                rank,
+                found,
+            };
+            return Err(SpecError::at(name.span, arity));
         }
 
         distinct_bindable(&vars.iter().collect::<Vec<_>>())?;
-        let (bound, term) = self.checker.with_vars(vars, body)?;
-
+        let (bound, term) = self.checked(|checker| checker.with_vars(vars, body))?;
         if term.rank() != 0 {
             let (left, right) = ("[]".to_string(), render(&term.shape));
-            return Err(err(body.span, ErrorKind::ShapeMismatch { left, right }));
+            return Err(SpecError::at(
+                body.span,
+                ErrorKind::ShapeMismatch { left, right },
+            ));
         }
 
         let shape = match declared {
             Some(shape) => shape.iter().cloned().map(Some).collect(),
             None => bound
+                .vars
                 .iter()
+                .zip(&bound.subscripted)
                 .zip(vars)
-                .map(|(var, ident)| self.checker.subscripted_extent(var, ident.span))
+                .map(|((var, extents), ident)| agreed_extent(var, extents, ident.span))
                 .collect::<Result<Vec<_>, _>>()?,
         };
 
         let definition = Definition {
             tensor: TensorName(name.name.clone()),
-            vars: bound,
+            vars: bound.vars,
             shape: shape
                 .iter()
                 .map(|e| e.as_ref().map(|e| e.expr().clone()))
@@ -296,21 +332,20 @@ impl Resolver {
         declared: Option<&[Extent]>,
         body: &Expr,
     ) -> Result<(Definition, Vec<Option<Extent>>, Domain), SpecError> {
-        let term = self.checker.term(body)?;
+        let term = self.checked(|checker| checker.term(body))?;
         let shape = match declared {
             None => term.shape.clone(),
             Some(declared) => match broadcast(declared, &term.shape) {
                 Some(shape) if shape.len() == declared.len() => declared.to_vec(),
                 _ => {
                     let (left, right) = (render(declared), render(&term.shape));
-                    return Err(err(body.span, ErrorKind::ShapeMismatch { left, right }));
+                    let mismatch = ErrorKind::ShapeMismatch { left, right };
+                    return Err(SpecError::at(body.span, mismatch));
                 }
             },
         };
 
-        let vars: Vec<_> = (0..shape.len())
-            .map(|_| self.checker.fresh_var("i"))
-            .collect();
+        let vars: Vec<_> = (0..shape.len()).map(|_| self.fresh.var("i")).collect();
         let index: Vec<IndexExpr> = vars.iter().cloned().map(IndexExpr::Var).collect();
         let body = self.lower(&term, &index[index.len() - term.rank()..], body.span)?;
 
@@ -320,11 +355,8 @@ impl Resolver {
             shape: shape.iter().map(|e| Some(e.expr().clone())).collect(),
             body,
         };
-        Ok((
-            definition,
-            shape.into_iter().map(Some).collect(),
-            term.domain,
-        ))
+        let shape = shape.into_iter().map(Some).collect();
+        Ok((definition, shape, term.domain))
     }
 
     fn lower(
@@ -333,59 +365,71 @@ impl Resolver {
         index: &[IndexExpr],
         span: Span,
     ) -> Result<SpecExpr, SpecError> {
-        self.checker
-            .lower(term, index)
-            .ok_or_else(|| err(span, ErrorKind::TooLarge))
+        lower::lower(&mut self.fresh, term, index)
+            .ok_or_else(|| SpecError::at(span, ErrorKind::TooLarge))
     }
 
+    /// Checks the spec as a whole: it has an output, every output is defined, and every
+    /// input, intermediate and spec function is read. Errors come in source order.
     fn finish(mut self) -> Result<Spec, SpecError> {
         if self.spec.outputs().next().is_none() {
             return Err(ErrorKind::NoOutputs.into());
         }
 
-        let mut unread = Vec::new();
-        for symbol in self.checker.globals() {
-            let (name, span) = match symbol {
-                Symbol::Tensor(info) => match (info.kind, info.definedness) {
-                    (TensorKind::Declared(Role::Output), Definedness::Undefined) => {
-                        let kind = ErrorKind::MissingDefinition(info.name.clone());
-                        return Err(err(info.span, kind));
-                    }
-                    (TensorKind::Declared(Role::Output), Definedness::Defined) => continue,
-                    (
-                        TensorKind::Declared(Role::Input(_) | Role::Index)
-                        | TensorKind::Intermediate,
-                        _,
-                    ) => (&info.name.0, info.span),
-                },
-                Symbol::Function(function) if function.origin == Origin::Spec => {
-                    (&function.name.name, function.name.span)
-                }
-                Symbol::Function(_) | Symbol::Dim(_) | Symbol::Param(_) => continue,
-            };
-            if !self.checker.was_read(name) {
-                unread.push((span, name.clone()));
+        let globals = self.globals.in_source_order();
+        for symbol in &globals {
+            if let Symbol::Tensor(info) = symbol
+                && info.kind == TensorKind::Declared(Role::Output)
+                && info.definedness == Definedness::Undefined
+            {
+                let kind = ErrorKind::MissingDefinition(info.name.clone());
+                return Err(SpecError::at(info.span, kind));
             }
         }
 
-        if let Some((span, name)) = unread.into_iter().min_by_key(|(span, _)| span.start) {
-            return Err(err(span, ErrorKind::Unused(name)));
+        for symbol in globals {
+            let (name, span) = match symbol {
+                Symbol::Tensor(info) => match info.kind {
+                    TensorKind::Declared(Role::Output) => continue,
+                    TensorKind::Declared(Role::Input(_) | Role::Index)
+                    | TensorKind::Intermediate => (&info.name.0, info.span),
+                },
+                Symbol::Function(function) => match function.origin {
+                    Origin::Spec => (&function.name.name, function.name.span),
+                    Origin::Prelude => continue,
+                },
+                Symbol::Dim(_) | Symbol::Param(_) => continue,
+            };
+            if !self.reads.contains(name) {
+                return Err(SpecError::at(span, ErrorKind::Unused(name.clone())));
+            }
         }
 
-        self.spec.extent_checks = self.checker.into_extent_checks();
+        self.spec.extent_checks = std::mem::take(&mut self.extent_checks);
         Ok(self.spec)
     }
 }
 
-/// Checks that names bound together differ, and that none means something to the
-/// language itself.
+/// Checks that `name` does not mean something to the language itself.
+fn bindable(name: &Ident) -> Result<(), SpecError> {
+    match reserved(&name.name) {
+        true => {
+            let kind = ErrorKind::ReservedName(name.name.clone());
+            Err(SpecError::at(name.span, kind))
+        }
+        false => Ok(()),
+    }
+}
+
+/// Checks that names bound together differ, and that none is reserved.
 fn distinct_bindable(names: &[&Ident]) -> Result<(), SpecError> {
     let mut seen = HashSet::new();
-    match names
-        .iter()
-        .find(|name| reserved(&name.name) || !seen.insert(&name.name))
-    {
-        Some(name) => Err(err(name.span, ErrorKind::DuplicateName(name.name.clone()))),
-        None => Ok(()),
+    for name in names {
+        bindable(name)?;
+        if !seen.insert(&name.name) {
+            let kind = ErrorKind::DuplicateName(name.name.clone());
+            return Err(SpecError::at(name.span, kind));
+        }
     }
+    Ok(())
 }

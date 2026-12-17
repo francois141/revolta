@@ -1,92 +1,120 @@
 //! Expressions to terms: names resolved, shapes computed and checked, and the range of
 //! each bare `for` inferred from the subscripts its variable appears in.
 
+mod builtin;
+mod calls;
+mod methods;
+
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 use revolta_common::span::Span;
 
 use crate::core::{
-    BinaryOp, ExtentCheck, IndexExpr, IndexOp, IndexVar, ReduceOp, Requirement, SpecExpr, UnaryOp,
+    BinaryOp, ExtentCheck, Fresh, IndexExpr, IndexOp, IndexVar, ReduceOp, Requirement, UnaryOp,
 };
 use crate::error::{ErrorKind, SpecError};
 use crate::limits::{MAX_CHECKED_EXPRESSIONS, MAX_EXPONENT, MAX_INLINED_DEPTH};
 use crate::syntax::ast::{
-    BinaryOperator, Expr, ExprKind, Generator, Ident, SubscriptItem, UnaryOperator,
+    BinaryOperator, Expr, ExprKind, ForRange, Generator, Ident, SubscriptItem, UnaryOperator,
 };
 
-use super::lower::{Fresh, lower};
-use super::scope::{Boundary, Definedness, Found, FunctionDef, Local, Scope, Symbol, TensorInfo};
+use super::scope::{Boundary, Definedness, Found, Globals, Local, Locals, Symbol, TensorInfo};
 use super::shape::Extent;
 use super::term::{
     Domain, Item, SubscriptBase, Term, TermKind, divided, elementwise, elementwise_integer,
-    integer_term, matmul, permute,
+    integer_term, matmul,
 };
 
-use calls::BUILTINS;
+use builtin::Mean;
+pub(super) use builtin::reserved;
 
-mod calls;
-
-pub(super) struct Checker {
-    scope: Scope,
-    fresh: Fresh,
-    /// The names of the tensors and functions read so far.
-    reads: HashSet<String>,
+/// Checks the expressions of one statement against the globals declared before it.
+pub(super) struct Checker<'a> {
+    globals: &'a Globals,
+    fresh: &'a mut Fresh,
+    locals: Locals,
     /// The functions being called, innermost last.
     calls: Vec<String>,
     /// For each variable, the extents of the axes it is the whole subscript of.
-    observed: HashMap<IndexVar, Vec<Extent>>,
+    subscripted: HashMap<IndexVar, Vec<Extent>>,
     /// The expressions left to check; functions are checked at each call, so nested
     /// calls can multiply the work.
     budget: usize,
     /// How deeply `term` is recursing, function bodies included.
     depth: usize,
-    extent_checks: Vec<ExtentCheck>,
+    findings: Findings,
 }
 
-pub(crate) fn err(span: Span, kind: ErrorKind) -> SpecError {
-    SpecError::at(span, kind)
+/// One `for` clause, its variable bound; `range` is `None` for a bare `for`.
+struct Loop {
+    var: IndexVar,
+    range: Option<(Term, Term)>,
+    span: Span,
 }
 
-/// What the resolver needs of the checker: the globals it declares, the definitions it
-/// checks and lowers, and what the checking found.
-impl Checker {
-    pub(super) fn new(prelude: Vec<Rc<FunctionDef>>) -> Self {
-        let mut checker = Self {
-            scope: Scope::default(),
-            fresh: Fresh::default(),
-            reads: HashSet::new(),
+/// What checking a statement found, beyond its terms.
+#[derive(Debug, Default)]
+pub(super) struct Findings {
+    /// The tensors and spec functions it reads.
+    pub reads: HashSet<String>,
+    /// What its extents must satisfy once dims have values.
+    pub extent_checks: Vec<ExtentCheck>,
+}
+
+/// A statement's variables, checked: each one, and the extents of the axes it is the
+/// whole subscript of.
+pub(super) struct BoundVars {
+    pub vars: Vec<IndexVar>,
+    pub subscripted: Vec<Vec<Extent>>,
+}
+
+impl<'a> Checker<'a> {
+    pub(super) fn new(globals: &'a Globals, fresh: &'a mut Fresh) -> Self {
+        Self {
+            globals,
+            fresh,
+            locals: Locals::default(),
             calls: Vec::new(),
-            observed: HashMap::new(),
+            subscripted: HashMap::new(),
             budget: MAX_CHECKED_EXPRESSIONS,
             depth: 0,
-            extent_checks: Vec::new(),
-        };
-        for function in prelude {
-            let name = function.name.name.clone();
-            checker.declare(&name, Symbol::Function(function));
+            findings: Findings::default(),
         }
-        checker
     }
 
-    pub(super) fn declare(&mut self, name: &str, symbol: Symbol) {
-        self.scope.insert_global(name, symbol);
+    pub(super) fn finish(self) -> Findings {
+        self.findings
     }
 
-    pub(super) fn global(&self, name: &str) -> Option<&Symbol> {
-        self.scope.global(name)
+    pub(super) fn term(&mut self, expr: &Expr) -> Result<Term, SpecError> {
+        self.budget = self.budget.saturating_sub(1);
+        if self.budget == 0 {
+            return Err(SpecError::at(expr.span, ErrorKind::TooMuchChecking));
+        }
+        if self.depth == MAX_INLINED_DEPTH {
+            return Err(SpecError::at(expr.span, ErrorKind::TooDeep));
+        }
+
+        self.depth += 1;
+        let term = self.unbounded_term(expr);
+        self.depth -= 1;
+        match term? {
+            term if term.depth > MAX_INLINED_DEPTH => {
+                Err(SpecError::at(expr.span, ErrorKind::TooDeep))
+            }
+            term => Ok(term),
+        }
     }
 
-    pub(super) fn globals(&self) -> impl Iterator<Item = &Symbol> {
-        self.scope.globals()
-    }
-
-    pub(super) fn was_read(&self, name: &str) -> bool {
-        self.reads.contains(name)
-    }
-
-    pub(super) fn fresh_var(&mut self, hint: &str) -> IndexVar {
-        self.fresh.var(hint)
+    /// An integer built from dims and integers alone, as an extent is.
+    pub(super) fn extent(
+        &mut self,
+        expr: &Expr,
+        context: &'static str,
+    ) -> Result<Extent, SpecError> {
+        self.integer_scalar(expr, context)?
+            .as_extent()
+            .ok_or_else(|| SpecError::at(expr.span, ErrorKind::NotAnExtent(context)))
     }
 
     /// `body` checked with each of `vars` bound to a new index variable.
@@ -94,69 +122,35 @@ impl Checker {
         &mut self,
         vars: &[Ident],
         body: &Expr,
-    ) -> Result<(Vec<IndexVar>, Term), SpecError> {
-        self.scope.push(Boundary::Open);
+    ) -> Result<(BoundVars, Term), SpecError> {
+        self.locals.push(Boundary::Open);
         let bound = vars
             .iter()
             .map(|var| self.local_var(var))
             .collect::<Result<Vec<_>, _>>();
         let term = bound.and_then(|bound| Ok((bound, self.term(body)?)));
-        self.scope.pop();
-        term
-    }
+        self.locals.pop();
 
-    /// The extent of the axes `var` is the whole subscript of, or `None` when it is the
-    /// whole subscript of none.
-    pub(super) fn subscripted_extent(
-        &mut self,
-        var: &IndexVar,
-        span: Span,
-    ) -> Result<Option<Extent>, SpecError> {
-        match self.observed.contains_key(var) {
-            true => self.inferred_range(var, span).map(Some),
-            false => Ok(None),
-        }
-    }
-
-    pub(super) fn lower(&mut self, term: &Term, index: &[IndexExpr]) -> Option<SpecExpr> {
-        lower(&mut self.fresh, term, index)
-    }
-
-    pub(super) fn into_extent_checks(self) -> Vec<ExtentCheck> {
-        self.extent_checks
+        let (vars, term) = term?;
+        let subscripted = vars.iter().map(|var| self.take_subscripted(var)).collect();
+        Ok((BoundVars { vars, subscripted }, term))
     }
 }
 
-impl Checker {
-    pub(super) fn term(&mut self, expr: &Expr) -> Result<Term, SpecError> {
-        self.budget = self.budget.saturating_sub(1);
-        if self.budget == 0 {
-            return Err(err(expr.span, ErrorKind::TooLarge));
-        }
-        if self.depth == MAX_INLINED_DEPTH {
-            return Err(err(expr.span, ErrorKind::TooDeep));
-        }
-
-        self.depth += 1;
-        let term = self.unbounded_term(expr);
-        self.depth -= 1;
-        match term? {
-            term if term.depth > MAX_INLINED_DEPTH => Err(err(expr.span, ErrorKind::TooDeep)),
-            term => Ok(term),
-        }
-    }
-
+impl Checker<'_> {
     fn unbounded_term(&mut self, expr: &Expr) -> Result<Term, SpecError> {
         match &expr.kind {
             ExprKind::Int(value) => {
                 let value = i64::try_from(*value)
-                    .map_err(|_| err(expr.span, ErrorKind::IntegerOverflow))?;
+                    .map_err(|_| SpecError::at(expr.span, ErrorKind::IntegerOverflow))?;
                 Ok(Term::scalar(TermKind::Int(value), Domain::Integer))
             }
             ExprKind::Float(value) => Ok(Term::scalar(TermKind::Real(*value), Domain::Value)),
             ExprKind::Name(name) => self.name(name, expr.span),
-            ExprKind::Tuple(_) => Err(err(expr.span, ErrorKind::MisplacedTuple)),
-            ExprKind::Compare(..) => Err(err(expr.span, ErrorKind::ComparisonOutsideWhere)),
+            ExprKind::Tuple(_) => Err(SpecError::at(expr.span, ErrorKind::MisplacedTuple)),
+            ExprKind::Compare(..) => {
+                Err(SpecError::at(expr.span, ErrorKind::ComparisonOutsideWhere))
+            }
             ExprKind::Unary(op, operand) => self.unary(*op, operand),
             ExprKind::Binary(op, left, right) => self.binary(*op, left, right, expr.span),
             ExprKind::Subscript { base, items } => self.subscript(base, items, expr.span),
@@ -174,33 +168,22 @@ impl Checker {
         let term = self.term(expr)?;
         match term.domain == Domain::Integer && term.rank() == 0 {
             true => Ok(term),
-            false => Err(err(expr.span, ErrorKind::NotAnInteger(context))),
+            false => Err(SpecError::at(expr.span, ErrorKind::NotAnInteger(context))),
         }
-    }
-
-    /// An integer built from dims and integers alone, as an extent is.
-    pub(super) fn extent(
-        &mut self,
-        expr: &Expr,
-        context: &'static str,
-    ) -> Result<Extent, SpecError> {
-        self.integer_scalar(expr, context)?
-            .as_extent()
-            .ok_or_else(|| err(expr.span, ErrorKind::NotAnExtent(context)))
     }
 
     /// Requires a slice's `end` not to pass the `axis` it slices: now when both are
     /// constants, otherwise once dims have values.
     fn require_within(&mut self, end: &Extent, axis: &Extent, span: Span) -> Result<(), SpecError> {
         match (end.constant(), axis.constant()) {
-            (Some(end), Some(extent)) if end > extent => {
-                Err(err(span, ErrorKind::SliceBeyondAxis { end, extent }))
-            }
+            (Some(end), Some(extent)) if end > extent => Err(SpecError::at(
+                span,
+                ErrorKind::SliceBeyondAxis { end, extent },
+            )),
             (Some(_), Some(_)) => Ok(()),
             _ => {
                 let (end, extent) = (end.expr().clone(), axis.expr().clone());
-                let requirement = Requirement::WithinAxis { end, extent };
-                self.extent_checks.push(ExtentCheck { requirement, span });
+                self.require(Requirement::WithinAxis { end, extent }, span);
                 Ok(())
             }
         }
@@ -210,14 +193,22 @@ impl Checker {
     /// dims have values.
     fn require_non_negative(&mut self, extent: &Extent, span: Span) -> Result<(), SpecError> {
         match extent.constant() {
-            Some(value) if value < 0 => Err(err(span, ErrorKind::NegativeSize(value))),
+            Some(value) if value < 0 => Err(SpecError::at(span, ErrorKind::NegativeSize(value))),
             Some(_) => Ok(()),
             None => {
-                let requirement = Requirement::NonNegative(extent.expr().clone());
-                self.extent_checks.push(ExtentCheck { requirement, span });
+                self.require(Requirement::NonNegative(extent.expr().clone()), span);
                 Ok(())
             }
         }
+    }
+
+    fn require(&mut self, requirement: Requirement, span: Span) {
+        let check = ExtentCheck { requirement, span };
+        self.findings.extent_checks.push(check);
+    }
+
+    fn lookup(&self, name: &str) -> Found<'_> {
+        self.locals.lookup(self.globals, name)
     }
 
     fn name(&mut self, name: &str, span: Span) -> Result<Term, SpecError> {
@@ -225,19 +216,33 @@ impl Checker {
             return Ok(Term::scalar(TermKind::Unwritten, Domain::Value));
         }
 
-        let symbol = match self.scope.lookup(name) {
+        let symbol = match self.lookup(name) {
             Found::Local(Local::Var(var)) => {
                 return Ok(Term::scalar(TermKind::Var(var.clone()), Domain::Integer));
             }
             Found::Local(Local::Argument(term)) => return Ok(term.clone()),
             Found::Global(symbol) => symbol.clone(),
-            Found::Missing => return Err(err(span, ErrorKind::UnknownName(name.to_string()))),
+            Found::Missing if reserved(name) => {
+                return Err(SpecError::at(
+                    span,
+                    ErrorKind::FunctionAsValue(name.to_string()),
+                ));
+            }
+            Found::Missing => {
+                return Err(SpecError::at(
+                    span,
+                    ErrorKind::UnknownName(name.to_string()),
+                ));
+            }
         };
 
         match symbol {
             Symbol::Dim(dim) => Ok(Term::scalar(TermKind::Dim(dim), Domain::Integer)),
             Symbol::Param(param) => Ok(Term::scalar(TermKind::Param(param), Domain::Value)),
-            Symbol::Function(_) => Err(err(span, ErrorKind::UnknownName(name.to_string()))),
+            Symbol::Function(_) => Err(SpecError::at(
+                span,
+                ErrorKind::FunctionAsValue(name.to_string()),
+            )),
             Symbol::Tensor(info) => {
                 self.read(&info, span)?;
                 let shape = info
@@ -245,8 +250,10 @@ impl Checker {
                     .iter()
                     .cloned()
                     .collect::<Option<Vec<_>>>()
-                    .ok_or_else(|| err(span, ErrorKind::UnknownShape(name.to_string())))?;
-                let kind = TermKind::Tensor(info.name.clone());
+                    .ok_or_else(|| {
+                        SpecError::at(span, ErrorKind::UnknownShape(info.name.clone()))
+                    })?;
+                let kind = TermKind::Tensor(info.name);
                 Ok(Term::new(kind, shape, info.domain))
             }
         }
@@ -255,10 +262,10 @@ impl Checker {
     /// Records a read of `info`, which must already hold its value.
     fn read(&mut self, info: &TensorInfo, span: Span) -> Result<(), SpecError> {
         if info.definedness == Definedness::Undefined {
-            let name = info.name.0.clone();
-            return Err(err(span, ErrorKind::UsedBeforeDefinition(name)));
+            let name = info.name.clone();
+            return Err(SpecError::at(span, ErrorKind::UsedBeforeDefinition(name)));
         }
-        self.reads.insert(info.name.0.clone());
+        self.findings.reads.insert(info.name.0.clone());
         Ok(())
     }
 
@@ -299,55 +306,51 @@ impl Checker {
         }
 
         let (left, right) = (self.term(left)?, self.term(right)?);
-        if op == BinaryOperator::MatMul {
-            return matmul(left, right, span);
-        }
-
         let integers = left.domain == Domain::Integer && right.domain == Domain::Integer;
-        let integer_op = match op {
-            BinaryOperator::Add => Some(IndexOp::Add),
-            BinaryOperator::Sub => Some(IndexOp::Sub),
-            BinaryOperator::Mul => Some(IndexOp::Mul),
-            BinaryOperator::FloorDiv => Some(IndexOp::FloorDiv),
-            BinaryOperator::Mod => Some(IndexOp::Mod),
-            _ => None,
-        };
-
-        match (integer_op, integers) {
-            (Some(op), true) => elementwise_integer(op, left, right, span),
-            (Some(IndexOp::FloorDiv | IndexOp::Mod), false) => Err(err(
-                span,
-                ErrorKind::NotAnInteger("each operand of '//' and '%'"),
-            )),
-            _ => {
-                let op = match op {
-                    BinaryOperator::Add => BinaryOp::Add,
-                    BinaryOperator::Sub => BinaryOp::Sub,
-                    BinaryOperator::Mul => BinaryOp::Mul,
-                    BinaryOperator::Div => BinaryOp::Div,
-                    BinaryOperator::BitAnd => BinaryOp::BitAnd,
-                    BinaryOperator::BitOr => BinaryOp::BitOr,
-                    BinaryOperator::BitXor => BinaryOp::BitXor,
-                    BinaryOperator::Shl => BinaryOp::Shl,
-                    BinaryOperator::Shr => BinaryOp::Shr,
-                    BinaryOperator::FloorDiv
-                    | BinaryOperator::Mod
-                    | BinaryOperator::Pow
-                    | BinaryOperator::MatMul => unreachable!("handled above"),
-                };
-                elementwise(op, left, right, span)
+        let value_op = match (op, integers) {
+            (BinaryOperator::Add, true) => {
+                return elementwise_integer(IndexOp::Add, left, right, span);
             }
-        }
+            (BinaryOperator::Sub, true) => {
+                return elementwise_integer(IndexOp::Sub, left, right, span);
+            }
+            (BinaryOperator::Mul, true) => {
+                return elementwise_integer(IndexOp::Mul, left, right, span);
+            }
+            (BinaryOperator::FloorDiv, true) => {
+                return elementwise_integer(IndexOp::FloorDiv, left, right, span);
+            }
+            (BinaryOperator::Mod, true) => {
+                return elementwise_integer(IndexOp::Mod, left, right, span);
+            }
+            (BinaryOperator::FloorDiv | BinaryOperator::Mod, false) => {
+                let operands = ErrorKind::NotAnInteger("each operand of '//' and '%'");
+                return Err(SpecError::at(span, operands));
+            }
+            (BinaryOperator::MatMul, _) => return matmul(left, right, span),
+            (BinaryOperator::Add, false) => BinaryOp::Add,
+            (BinaryOperator::Sub, false) => BinaryOp::Sub,
+            (BinaryOperator::Mul, false) => BinaryOp::Mul,
+            (BinaryOperator::Div, _) => BinaryOp::Div,
+            (BinaryOperator::BitAnd, _) => BinaryOp::BitAnd,
+            (BinaryOperator::BitOr, _) => BinaryOp::BitOr,
+            (BinaryOperator::BitXor, _) => BinaryOp::BitXor,
+            (BinaryOperator::Shl, _) => BinaryOp::Shl,
+            (BinaryOperator::Shr, _) => BinaryOp::Shr,
+            (BinaryOperator::Pow, _) => unreachable!("handled above"),
+        };
+        elementwise(value_op, left, right, span)
     }
 
     /// `base ** n` for a constant integer `n`: `n` factors of `base`.
     fn power(&mut self, base: &Expr, exponent: &Expr) -> Result<Term, SpecError> {
-        let invalid = || err(exponent.span, ErrorKind::InvalidExponent);
-        let n = self
-            .integer_scalar(exponent, "an exponent")
-            .ok()
-            .and_then(|n| n.as_extent())
-            .and_then(|n| n.constant())
+        let invalid = || SpecError::at(exponent.span, ErrorKind::InvalidExponent);
+        let n = match self.integer_scalar(exponent, "an exponent") {
+            Ok(n) => n.as_extent().and_then(|n| n.constant()),
+            Err(error) if matches!(error.kind, ErrorKind::NotAnInteger(_)) => None,
+            Err(error) => return Err(error),
+        };
+        let n = n
             .filter(|n| (1..=MAX_EXPONENT).contains(n))
             .ok_or_else(invalid)?;
 
@@ -373,60 +376,27 @@ impl Checker {
         items: &[SubscriptItem],
         span: Span,
     ) -> Result<Term, SpecError> {
-        let named = match &base.kind {
-            ExprKind::Name(name) => match self.scope.lookup(name) {
-                Found::Global(Symbol::Tensor(info)) => Some(info.clone()),
-                _ => None,
-            },
-            _ => None,
-        };
-
-        let (base, base_shape, domain) = match named {
-            Some(info) => {
-                self.read(&info, base.span)?;
-                let base = SubscriptBase::Tensor(info.name.clone());
-                (base, info.shape, info.domain)
-            }
-            None => {
-                let term = self.term(base)?;
-                let shape = term.shape.iter().cloned().map(Some).collect();
-                let domain = term.domain;
-                (SubscriptBase::Term(Box::new(term)), shape, domain)
-            }
-        };
-
+        let (base, base_shape, domain) = self.subscript_base(base)?;
         if items.len() > base_shape.len() {
             let (rank, found) = (base_shape.len(), items.len());
-            return Err(err(span, ErrorKind::TooManySubscripts { rank, found }));
+            return Err(SpecError::at(
+                span,
+                ErrorKind::TooManySubscripts { rank, found },
+            ));
         }
 
         let mut checked = Vec::with_capacity(items.len());
         let mut shape = Vec::new();
         for (item, axis) in items.iter().zip(&base_shape) {
-            checked.push(self.subscript_item(item, axis.as_ref(), &mut shape, span)?);
+            let (item, kept) = self.subscript_item(item, axis.as_ref(), &base, span)?;
+            checked.push(item);
+            shape.extend(kept);
         }
-        let gathers = checked
-            .iter()
-            .filter(|i| matches!(i, Item::Gather(_)))
-            .count();
-        if gathers > 1 {
-            return Err(err(span, ErrorKind::TwoTensorSubscripts));
-        }
-        if gathers == 1 && !positions_adjacent(&checked) {
-            return Err(err(span, ErrorKind::ReorderedGather));
-        }
-        let reads_elements = checked.iter().any(|i| !matches!(i, Item::Slice { .. }));
-        if matches!(base, SubscriptBase::Term(_)) && reads_elements {
-            return Err(err(span, ErrorKind::SubscriptedExpression));
-        }
+        valid_items(&base, &checked, span)?;
 
         for axis in &base_shape[items.len()..] {
-            let extent = axis
-                .clone()
-                .ok_or_else(|| err(span, ErrorKind::UnknownShape(base_name(&base))))?;
-            shape.push(extent);
+            shape.push(axis.clone().ok_or_else(|| unknown_shape(&base, span))?);
         }
-
         let kind = TermKind::Subscript {
             base,
             items: checked,
@@ -434,31 +404,59 @@ impl Checker {
         Ok(Term::new(kind, shape, domain))
     }
 
+    /// What a subscript reads: a named tensor, which may be read element by element
+    /// before its whole shape is known, or any other term.
+    fn subscript_base(
+        &mut self,
+        base: &Expr,
+    ) -> Result<(SubscriptBase, Vec<Option<Extent>>, Domain), SpecError> {
+        let named = match &base.kind {
+            ExprKind::Name(name) => match self.lookup(name) {
+                Found::Global(Symbol::Tensor(info)) => Some(info.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+
+        match named {
+            Some(info) => {
+                self.read(&info, base.span)?;
+                Ok((SubscriptBase::Tensor(info.name), info.shape, info.domain))
+            }
+            None => {
+                let term = self.term(base)?;
+                let shape = term.shape.iter().cloned().map(Some).collect();
+                let domain = term.domain;
+                Ok((SubscriptBase::Term(Box::new(term)), shape, domain))
+            }
+        }
+    }
+
+    /// One subscript of `axis`, and the axes of the read it keeps.
     fn subscript_item(
         &mut self,
         item: &SubscriptItem,
         axis: Option<&Extent>,
-        shape: &mut Vec<Extent>,
+        base: &SubscriptBase,
         span: Span,
-    ) -> Result<Item, SpecError> {
+    ) -> Result<(Item, Vec<Extent>), SpecError> {
         match item {
             SubscriptItem::At(expr) => {
                 let position = self.term(expr)?;
                 if position.domain != Domain::Integer {
-                    return Err(err(expr.span, ErrorKind::NotAnInteger("a subscript")));
+                    let error = ErrorKind::NotAnInteger("a subscript");
+                    return Err(SpecError::at(expr.span, error));
                 }
 
                 if let (TermKind::Var(var), Some(extent)) = (position.kind.as_ref(), axis) {
-                    self.observed
-                        .entry(var.clone())
-                        .or_default()
-                        .push(extent.clone());
+                    let extents = self.subscripted.entry(var.clone()).or_default();
+                    extents.push(extent.clone());
                 }
                 match position.rank() {
-                    0 => Ok(Item::At(position)),
+                    0 => Ok((Item::At(position), Vec::new())),
                     _ => {
-                        shape.extend(position.shape.iter().cloned());
-                        Ok(Item::Gather(position))
+                        let kept = position.shape.clone();
+                        Ok((Item::Gather(position), kept))
                     }
                 }
             }
@@ -471,20 +469,16 @@ impl Checker {
                     }
                     None => Extent::int(0),
                 };
-                let end = match end {
-                    Some(bound) => {
+                let end = match (end, axis) {
+                    (Some(bound), axis) => {
                         let end = self.extent(bound, "a slice bound")?;
                         if let Some(axis) = axis {
                             self.require_within(&end, axis, bound.span)?;
                         }
                         end
                     }
-                    None => axis.cloned().ok_or_else(|| {
-                        err(
-                            span,
-                            ErrorKind::UnknownShape("the sliced tensor".to_string()),
-                        )
-                    })?,
+                    (None, Some(axis)) => axis.clone(),
+                    (None, None) => return Err(unknown_shape(base, span)),
                 };
 
                 let extent = match start.expr() {
@@ -492,31 +486,12 @@ impl Checker {
                     _ => Extent::binary(IndexOp::Sub, &end, &start),
                 };
                 self.require_non_negative(&extent, span)?;
-                shape.push(extent);
-                Ok(Item::Slice {
+                let item = Item::Slice {
                     start: start.expr().clone(),
-                })
+                };
+                Ok((item, vec![extent]))
             }
         }
-    }
-
-    fn attribute(
-        &mut self,
-        base: &Expr,
-        name: &crate::syntax::ast::Ident,
-    ) -> Result<Term, SpecError> {
-        if name.name != "T" {
-            return Err(err(
-                name.span,
-                ErrorKind::UnknownName(format!(".{}", name.name)),
-            ));
-        }
-
-        let base = self.term(base)?;
-        if base.rank() != 2 {
-            return Err(err(name.span, ErrorKind::TransposeRank(base.rank())));
-        }
-        Ok(permute(base, vec![1, 0]))
     }
 
     /// `op(body for var ...)`: the first generator is the outermost loop.
@@ -531,27 +506,16 @@ impl Checker {
             independent_ranges(generators)?;
         }
 
-        self.scope.push(Boundary::Open);
+        self.locals.push(Boundary::Open);
         let loops = self.bind_generators(generators);
         let body = loops.and_then(|loops| Ok((loops, self.term(body)?)));
-        self.scope.pop();
+        self.locals.pop();
         let (loops, body) = body?;
 
-        let mut ranges = Vec::with_capacity(loops.len());
-        for (var, explicit, generator) in loops {
-            let (start, end) = match explicit {
-                Some(range) => range,
-                None => {
-                    let zero = Term::scalar(TermKind::Int(0), Domain::Integer);
-                    let extent = self.inferred_range(&var, generator.span)?;
-                    (
-                        zero,
-                        Term::scalar(TermKind::Extent(extent), Domain::Integer),
-                    )
-                }
-            };
-            ranges.push((var, start, end));
-        }
+        let ranges = loops
+            .into_iter()
+            .map(|bound| self.range(bound))
+            .collect::<Result<Vec<_>, _>>()?;
 
         let count = ranges.iter().map(|(_, start, end)| {
             let length = match start.kind.as_ref() {
@@ -580,73 +544,70 @@ impl Checker {
 
         match (mean, count) {
             (Mean::Average, Some(count)) => Ok(divided(reduced, count)),
-            _ => Ok(reduced),
+            (Mean::Average, None) | (Mean::Total, _) => Ok(reduced),
         }
+    }
+
+    /// A loop's variable with its start and end, the range of a bare `for` inferred from
+    /// the axes its variable was the whole subscript of.
+    fn range(&mut self, bound: Loop) -> Result<(IndexVar, Term, Term), SpecError> {
+        let Loop { var, range, span } = bound;
+        if let Some((start, end)) = range {
+            return Ok((var, start, end));
+        }
+
+        let subscripted = self.take_subscripted(&var);
+        let Some(extent) = agreed_extent(&var, &subscripted, span)? else {
+            return Err(SpecError::at(span, ErrorKind::UnknownRange(var)));
+        };
+        let zero = Term::scalar(TermKind::Int(0), Domain::Integer);
+        let end = Term::scalar(TermKind::Extent(extent), Domain::Integer);
+        Ok((var, zero, end))
     }
 
     /// Binds each generator's variable after checking its own range, so a later range may
     /// read an earlier variable.
-    #[allow(clippy::type_complexity)]
-    fn bind_generators<'g>(
-        &mut self,
-        generators: &'g [Generator],
-    ) -> Result<Vec<(IndexVar, Option<(Term, Term)>, &'g Generator)>, SpecError> {
+    fn bind_generators(&mut self, generators: &[Generator]) -> Result<Vec<Loop>, SpecError> {
         let mut loops = Vec::with_capacity(generators.len());
         for generator in generators {
+            let mut bound = |expr| self.integer_scalar(expr, "a range bound");
             let range = match &generator.range {
-                None => None,
-                Some(bounds) => {
-                    let mut bounds = bounds
-                        .iter()
-                        .map(|b| self.integer_scalar(b, "a range bound"))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let end = bounds.pop().expect("a range has an end");
-                    let start = bounds
-                        .pop()
-                        .unwrap_or_else(|| Term::scalar(TermKind::Int(0), Domain::Integer));
-                    Some((start, end))
+                ForRange::Inferred => None,
+                ForRange::To(end) => {
+                    let zero = Term::scalar(TermKind::Int(0), Domain::Integer);
+                    Some((zero, bound(end)?))
                 }
+                ForRange::Between(start, end) => Some((bound(start)?, bound(end)?)),
             };
 
             let var = self.local_var(&generator.var)?;
-            loops.push((var, range, generator));
+            let span = generator.span;
+            loops.push(Loop { var, range, span });
         }
         Ok(loops)
     }
 
-    /// Binds `ident` to a fresh variable; a global or builtin of the same name would be
-    /// ambiguous.
-    fn local_var(&mut self, ident: &crate::syntax::ast::Ident) -> Result<IndexVar, SpecError> {
-        if self.scope.global(&ident.name).is_some() || reserved(&ident.name) {
-            return Err(err(
-                ident.span,
-                ErrorKind::DuplicateName(ident.name.clone()),
-            ));
+    /// Binds `ident` to a fresh variable; a name already visible here, or one the
+    /// language reserves, would be ambiguous.
+    fn local_var(&mut self, ident: &Ident) -> Result<IndexVar, SpecError> {
+        if reserved(&ident.name) {
+            let name = ident.name.clone();
+            return Err(SpecError::at(ident.span, ErrorKind::ReservedName(name)));
+        }
+        if !matches!(self.lookup(&ident.name), Found::Missing) {
+            let name = ident.name.clone();
+            return Err(SpecError::at(ident.span, ErrorKind::DuplicateName(name)));
         }
 
         let var = self.fresh.var(&ident.name);
-        self.scope.bind(&ident.name, Local::Var(var.clone()));
+        self.locals.bind(&ident.name, Local::Var(var.clone()));
         Ok(var)
     }
 
-    /// The one extent every axis `var` is the whole subscript of.
-    fn inferred_range(&mut self, var: &IndexVar, span: Span) -> Result<Extent, SpecError> {
-        let observed = self.observed.remove(var).unwrap_or_default();
-        let Some(first) = observed.first() else {
-            return Err(err(span, ErrorKind::UnknownRange(var.written())));
-        };
-
-        match observed.iter().find(|extent| *extent != first) {
-            None => Ok(first.clone()),
-            Some(other) => Err(err(
-                span,
-                ErrorKind::ConflictingRanges {
-                    var: var.written(),
-                    first: first.to_string(),
-                    second: other.to_string(),
-                },
-            )),
-        }
+    /// The extents of the axes `var` was the whole subscript of, which no later
+    /// statement needs.
+    fn take_subscripted(&mut self, var: &IndexVar) -> Vec<Extent> {
+        self.subscripted.remove(var).unwrap_or_default()
     }
 
     /// `op(arg, dim=axes)`, every axis when `axes` is `None`.
@@ -684,16 +645,50 @@ impl Checker {
     }
 }
 
-/// Whether a reduction divides its total by its count, as `mean` does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mean {
-    Total,
-    Average,
+/// The one extent of the axes `var` was the whole subscript of, or `None` when there
+/// were none.
+pub(super) fn agreed_extent(
+    var: &IndexVar,
+    subscripted: &[Extent],
+    span: Span,
+) -> Result<Option<Extent>, SpecError> {
+    let Some(first) = subscripted.first() else {
+        return Ok(None);
+    };
+    match subscripted.iter().find(|extent| *extent != first) {
+        None => Ok(Some(first.clone())),
+        Some(other) => Err(SpecError::at(
+            span,
+            ErrorKind::ConflictingRanges {
+                var: var.clone(),
+                first: first.to_string(),
+                second: other.to_string(),
+            },
+        )),
+    }
 }
 
-/// Whether `name` means something to the language itself, so a spec cannot bind it.
-pub(crate) fn reserved(name: &str) -> bool {
-    BUILTINS.contains(&name) || name == "unwritten"
+/// Checks the rules a read's subscripts follow together: at most one gathers, it sits
+/// beside the integer subscripts, and only a named tensor is read element by element.
+fn valid_items(base: &SubscriptBase, items: &[Item], span: Span) -> Result<(), SpecError> {
+    let gathers = items
+        .iter()
+        .filter(|i| matches!(i, Item::Gather(_)))
+        .count();
+    if gathers > 1 {
+        return Err(SpecError::at(span, ErrorKind::TwoTensorSubscripts));
+    }
+    if gathers == 1 && !positions_adjacent(items) {
+        return Err(SpecError::at(span, ErrorKind::ReorderedGather));
+    }
+
+    let reads_elements = items.iter().any(|i| !matches!(i, Item::Slice { .. }));
+    match (base, reads_elements) {
+        (SubscriptBase::Term(_), true) => {
+            Err(SpecError::at(span, ErrorKind::SubscriptedExpression))
+        }
+        (SubscriptBase::Term(_), false) | (SubscriptBase::Tensor(_), _) => Ok(()),
+    }
 }
 
 /// Whether a read's integer and tensor subscripts are adjacent. NumPy moves the gathered
@@ -708,6 +703,16 @@ fn positions_adjacent(items: &[Item]) -> bool {
     positions.windows(2).all(|pair| pair[1] == pair[0] + 1)
 }
 
+/// The error for a whole axis of a tensor whose extent along it is unknown.
+fn unknown_shape(base: &SubscriptBase, span: Span) -> SpecError {
+    match base {
+        SubscriptBase::Tensor(tensor) => {
+            SpecError::at(span, ErrorKind::UnknownShape(tensor.clone()))
+        }
+        SubscriptBase::Term(_) => unreachable!("a term's shape is known"),
+    }
+}
+
 /// A `mean` divides by its number of terms, a product of range lengths only when no
 /// range reads another of its variables.
 fn independent_ranges(generators: &[Generator]) -> Result<(), SpecError> {
@@ -716,17 +721,13 @@ fn independent_ranges(generators: &[Generator]) -> Result<(), SpecError> {
             .iter()
             .map(|g| g.var.name.as_str())
             .collect();
-        let bounds = generator.range.iter().flatten();
-        if bounds.into_iter().any(|bound| bound.reads_any(&earlier)) {
-            return Err(err(generator.span, ErrorKind::DependentMeanRange));
+        let bounds = generator.range.bounds();
+        if bounds
+            .iter()
+            .any(|bound| bound.find_name(&earlier).is_some())
+        {
+            return Err(SpecError::at(generator.span, ErrorKind::DependentMeanRange));
         }
     }
     Ok(())
-}
-
-fn base_name(base: &SubscriptBase) -> String {
-    match base {
-        SubscriptBase::Tensor(name) => name.0.clone(),
-        SubscriptBase::Term(_) => "the subscripted expression".to_string(),
-    }
 }

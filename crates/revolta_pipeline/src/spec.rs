@@ -98,6 +98,10 @@ impl Spec {
         sample: u64,
         lowering: Lowering,
     ) -> Result<SymbolicOutputs, SpecError> {
+        let sample = match sample {
+            0 => revolta_spec::Sample::All,
+            n => revolta_spec::Sample::First(n),
+        };
         Ok(revolta_spec::unfold(&self.instance, sample)?.lower(lowering)?)
     }
 }

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use revolta_equivalence::{EquivCheckOptions, EquivOutcome, check_output_equivalence};
 use revolta_expr::{ExprArena, Lowering, SymbolicOutputs};
-use revolta_spec::unfold;
+use revolta_spec::{Sample, unfold};
 
 const MATMUL_SPEC: &str = "
 dims M, N, K
@@ -28,7 +28,7 @@ fn parsed_matmul_spec_matches_a_hand_built_reference() {
     let spec = revolta_spec::compile(MATMUL_SPEC).expect("the spec compiles");
     let instance =
         revolta_spec::instantiate(&spec, &dims(2, 2, 3), &HashMap::new()).expect("instantiates");
-    let spec_output = unfold(&instance, 0)
+    let spec_output = unfold(&instance, Sample::All)
         .expect("should unfold")
         .lower(Lowering::Folded)
         .unwrap();
