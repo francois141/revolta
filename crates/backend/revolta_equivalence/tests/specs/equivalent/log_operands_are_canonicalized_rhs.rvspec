@@ -1,0 +1,6 @@
+# log(a + b) c = c log(b + a). (right side)
+dims N
+input a[N], b[N], c[N]
+output out[N]
+
+out[i] = c[i] * log(b[i] + a[i])

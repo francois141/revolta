@@ -1,6 +1,6 @@
 {
   "description": "sigmoid over a 2 x 4 tile; NKI kernels take their shapes from their asserts",
   "kernel": "kernel",
-  "spec": "sigmoid.spec",
+  "spec": "sigmoid.rvspec",
   "dims": {"N": 8}
 }

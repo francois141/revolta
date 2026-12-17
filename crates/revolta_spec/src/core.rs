@@ -1,0 +1,331 @@
+//! The resolved spec: every name classified, every tensor-level expression rewritten as a
+//! formula for one element. Instantiation and unfolding read only this form.
+
+use std::fmt;
+
+use revolta_common::span::Span;
+
+macro_rules! name_type {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name(pub String);
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+name_type!(
+    /// A size declared with `dims`, given a value at instantiation.
+    DimName
+);
+name_type!(
+    /// An input, index, output or intermediate tensor.
+    TensorName
+);
+name_type!(
+    /// A variable ranging over one axis: a definition's subscript or a reduction's `for`.
+    IndexVar
+);
+name_type!(
+    /// A symbolic scalar declared with `param`, matched to a kernel parameter by name.
+    ParamName
+);
+
+/// What reading an input outside its shape means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Padding {
+    /// An out-of-shape read is an error.
+    None,
+    /// `input padded`: an out-of-shape read is 0.
+    Zero,
+}
+
+/// What a declared tensor is to the kernel being checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Symbolic values the kernel reads.
+    Input(Padding),
+    /// Integers the caller gives, read only to compute subscripts.
+    Index,
+    /// Values the kernel must write, each defined by the spec.
+    Output,
+}
+
+/// A tensor declared with `input`, `index` or `output`; its extents are integer
+/// expressions over dims.
+#[derive(Debug, Clone)]
+pub struct TensorDecl {
+    pub name: TensorName,
+    pub role: Role,
+    pub shape: Vec<IndexExpr>,
+}
+
+/// `tensor[vars] = body`: an output's or intermediate's value at every element.
+#[derive(Debug, Clone)]
+pub struct Definition {
+    pub tensor: TensorName,
+    pub vars: Vec<IndexVar>,
+    pub body: SpecExpr,
+}
+
+/// Two element counts that must agree once dims have values, as a `reshape` requires.
+#[derive(Debug, Clone)]
+pub struct SizeCheck {
+    pub left: IndexExpr,
+    pub right: IndexExpr,
+    pub span: Span,
+}
+
+/// A whole resolved spec, still over named dims.
+#[derive(Debug, Clone, Default)]
+pub struct Spec {
+    pub dims: Vec<DimName>,
+    pub params: Vec<ParamName>,
+    pub tensors: Vec<TensorDecl>,
+    pub definitions: Vec<Definition>,
+    pub size_checks: Vec<SizeCheck>,
+}
+
+impl Spec {
+    /// The output tensors, in declaration order.
+    pub fn outputs(&self) -> impl Iterator<Item = &TensorName> {
+        self.tensors
+            .iter()
+            .filter(|t| t.role == Role::Output)
+            .map(|t| &t.name)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IndexOp {
+    Add,
+    Sub,
+    Mul,
+    /// Floor division, as Python's `//`.
+    FloorDiv,
+    /// The remainder of floor division, as Python's `%`.
+    Mod,
+}
+
+/// An integer: a subscript, a range bound or an extent. Each takes one concrete value per
+/// element, as a kernel's own addresses do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IndexExpr {
+    Int(i64),
+    Var(IndexVar),
+    Dim(DimName),
+    /// An element of an index tensor, or of an intermediate computed from index tensors.
+    Read {
+        tensor: TensorName,
+        indices: Vec<IndexExpr>,
+    },
+    Binary(IndexOp, Box<IndexExpr>, Box<IndexExpr>),
+}
+
+impl IndexOp {
+    /// `left op right`, or `None` for a division by 0.
+    pub fn apply(self, left: i64, right: i64) -> Option<i64> {
+        match self {
+            Self::Add => Some(left + right),
+            Self::Sub => Some(left - right),
+            Self::Mul => Some(left * right),
+            Self::FloorDiv => (right != 0).then(|| left.div_euclid(right)),
+            Self::Mod => (right != 0).then(|| left.rem_euclid(right)),
+        }
+    }
+}
+
+impl IndexExpr {
+    pub fn binary(op: IndexOp, left: Self, right: Self) -> Self {
+        Self::Binary(op, Box::new(left), Box::new(right))
+    }
+}
+
+impl IndexOp {
+    fn symbol(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::FloorDiv => "//",
+            Self::Mod => "%",
+        }
+    }
+
+    fn precedence(self) -> u8 {
+        match self {
+            Self::Add | Self::Sub => 1,
+            Self::Mul | Self::FloorDiv | Self::Mod => 2,
+        }
+    }
+}
+
+impl fmt::Display for IndexExpr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Int(value) => write!(f, "{value}"),
+            Self::Var(var) => write!(f, "{var}"),
+            Self::Dim(dim) => write!(f, "{dim}"),
+            Self::Read { tensor, indices } => {
+                let indices: Vec<String> = indices.iter().map(Self::to_string).collect();
+                write!(f, "{tensor}[{}]", indices.join(", "))
+            }
+            Self::Binary(op, left, right) => {
+                let needs_parens = |child: &Self, is_right: bool| match child {
+                    Self::Binary(inner, ..) => {
+                        inner.precedence() < op.precedence()
+                            || (is_right && inner.precedence() == op.precedence())
+                    }
+                    _ => false,
+                };
+                let wrap = |child: &Self, is_right: bool| match needs_parens(child, is_right) {
+                    true => format!("({child})"),
+                    false => child.to_string(),
+                };
+                write!(
+                    f,
+                    "{} {} {}",
+                    wrap(left, false),
+                    op.symbol(),
+                    wrap(right, true)
+                )
+            }
+        }
+    }
+}
+
+impl std::ops::Add for IndexExpr {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self::binary(IndexOp::Add, self, other)
+    }
+}
+
+impl std::ops::Sub for IndexExpr {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self::binary(IndexOp::Sub, self, other)
+    }
+}
+
+impl std::ops::Mul for IndexExpr {
+    type Output = Self;
+
+    fn mul(self, other: Self) -> Self {
+        Self::binary(IndexOp::Mul, self, other)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Neg,
+    Exp,
+    Log,
+    Sqrt,
+    Abs,
+    Sign,
+    Erf,
+    /// The complement of a 32-bit word, opaque.
+    BitNot,
+    /// The number of set bits of a 32-bit word, opaque.
+    Popc,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Min,
+    Max,
+    /// The opaque operations on 32-bit words, as a kernel's `.b32` instructions compute them.
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    /// A logical shift right.
+    Shr,
+}
+
+/// How a reduction combines its terms; an empty range gives the identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReduceOp {
+    Sum,
+    Max,
+    Min,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Comparison {
+    Greater,
+    GreaterEq,
+    Less,
+    LessEq,
+    Equal,
+    NotEqual,
+}
+
+/// `lhs op rhs`: a truth value, never itself a value.
+#[derive(Debug, Clone)]
+pub struct Condition {
+    pub op: Comparison,
+    pub lhs: SpecExpr,
+    pub rhs: SpecExpr,
+}
+
+/// `op(body for var in range(start, end))`, unrolled when unfolding.
+#[derive(Debug, Clone)]
+pub struct Reduction {
+    pub op: ReduceOp,
+    pub var: IndexVar,
+    pub start: IndexExpr,
+    pub end: IndexExpr,
+    pub body: SpecExpr,
+}
+
+/// `where(condition, then, otherwise)`.
+#[derive(Debug, Clone)]
+pub struct Select {
+    pub condition: Condition,
+    pub then: SpecExpr,
+    pub otherwise: SpecExpr,
+}
+
+/// The value of one element.
+#[derive(Debug, Clone)]
+pub enum SpecExpr {
+    Int(i64),
+    Real(f64),
+    Param(ParamName),
+    /// An integer expression read as a value.
+    Integer(IndexExpr),
+    /// An element of an input, or of an output or intermediate the spec defines.
+    Read {
+        tensor: TensorName,
+        indices: Vec<IndexExpr>,
+    },
+    Unary(UnaryOp, Box<SpecExpr>),
+    Binary(BinaryOp, Box<SpecExpr>, Box<SpecExpr>),
+    Reduce(Box<Reduction>),
+    Where(Box<Select>),
+    /// An output element the kernel does not write; only valid as an element's whole value.
+    Unwritten,
+}
+
+impl SpecExpr {
+    pub fn unary(op: UnaryOp, operand: Self) -> Self {
+        Self::Unary(op, Box::new(operand))
+    }
+
+    pub fn binary(op: BinaryOp, left: Self, right: Self) -> Self {
+        Self::Binary(op, Box::new(left), Box::new(right))
+    }
+}

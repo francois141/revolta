@@ -1,0 +1,6 @@
+# Reverse a 1D vector across the block.
+dims N
+input x[N]
+output y[N]
+
+y[i] = x[N - 1 - i]

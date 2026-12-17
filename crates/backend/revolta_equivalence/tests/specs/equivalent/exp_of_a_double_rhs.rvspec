@@ -1,0 +1,6 @@
+# e^(2a) = e^a e^a. (right side)
+dims N
+input a[N]
+output out[N]
+
+out[i] = exp(a[i]) * exp(a[i])

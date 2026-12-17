@@ -1,0 +1,6 @@
+# mean((x - mean)^2) = mean(x^2) - mean^2. (left side)
+dims N, O
+input x[N]
+output out[O]
+
+out[o] = sum((x[k] - sum(x[m] for m) / N) ** 2 for k) / N

@@ -1,0 +1,6 @@
+# a(0.5 + 0.25) = 0.75a. (left side)
+dims N
+input a[N]
+output out[N]
+
+out[i] = a[i] * (0.5 + 0.25)

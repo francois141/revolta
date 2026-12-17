@@ -1,4 +1,4 @@
-//! The spec-to-spec harness shared by the integration tests: load `.spec`
+//! The spec-to-spec harness shared by the integration tests: load `.rvspec`
 //! files, unfold both sides and check them, with and without a `.vexpr` round trip.
 
 #![allow(dead_code)]
@@ -8,16 +8,15 @@ use std::collections::HashMap;
 use revolta_equivalence::{EquivCheckOptions, EquivOutcome, check_output_equivalence};
 use revolta_expr::text::{read_text, to_text};
 use revolta_expr::{Lowering, SymbolicOutputs};
-use revolta_spec::unfold;
 
-/// The source of `tests/specs/<name>.spec`.
+/// The source of `tests/specs/<name>.rvspec`.
 macro_rules! spec {
     ($name:expr) => {
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/specs/",
             $name,
-            ".spec"
+            ".rvspec"
         ))
     };
 }
@@ -31,13 +30,9 @@ pub struct SpecPair {
 }
 
 pub fn unfold_spec(name: &str, src: &str, dims: &[(&str, u64)]) -> SymbolicOutputs {
-    let parsed = revolta_spec::parse_spec(src)
-        .unwrap_or_else(|e| panic!("{name}: spec parse error: {}\n{src}", e.error));
     let dims: HashMap<String, u64> = dims.iter().map(|&(d, v)| (d.to_string(), v)).collect();
-    let (env, specs) = revolta_spec::instantiate(&parsed, &dims)
-        .unwrap_or_else(|e| panic!("{name}: instantiate: {e}"));
-    unfold(&specs, &env, 0)
-        .unwrap_or_else(|e| panic!("{name}: unfold: {e}"))
+    revolta_spec::extract_expressions(src, &dims, &HashMap::new())
+        .unwrap_or_else(|e| panic!("{name}: spec: {e}"))
         .lower(Lowering::Folded)
         .unwrap()
 }

@@ -11,7 +11,7 @@ config = {
 
 result = revolta.verify_kernel(
     "examples/lean/sigmoid_4096.s",
-    spec="examples/lean/sigmoid.spec",
+    spec="examples/lean/sigmoid.rvspec",
     config=config,
     dims={"N": 4096},
     backend="lean",

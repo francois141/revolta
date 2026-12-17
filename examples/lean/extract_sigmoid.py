@@ -6,7 +6,7 @@ epsilon = "1/1000"  # Maximum absolute error per output: 0.001.
 
 result = revolta.verify_kernel(
     "crates/revolta_pipeline/tests/trainium/success/sigmoid.py",
-    spec="dim N; array a[N]; array out[N]; out[i] = 1 / (1 + exp(-a[i]));",
+    spec="dims N\ninput a[N]\noutput out[N]\nout = sigmoid(a)",
     dims={"N": 8},
     backend="lean",
     tolerance=epsilon,

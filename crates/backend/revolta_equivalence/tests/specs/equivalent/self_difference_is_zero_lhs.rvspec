@@ -1,0 +1,6 @@
+# a - a = 0. (left side)
+dims N
+input a[N]
+output out[N]
+
+out[i] = a[i] - a[i]

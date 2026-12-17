@@ -1,0 +1,6 @@
+# sqrt(a)(b + c) = c sqrt(a) + sqrt(a) b. (right side)
+dims N
+input a[N], b[N], c[N]
+output out[N]
+
+out[i] = c[i] * sqrt(a[i]) + sqrt(a[i]) * b[i]

@@ -1,0 +1,6 @@
+# x * 0.5.
+dims N
+input x[N]
+output out[N]
+
+out[i] = x[i] * 0.5

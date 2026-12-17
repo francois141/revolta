@@ -1,0 +1,6 @@
+# out[i] = x[i + 1].
+dims N, M
+input x[M]
+output out[N]
+
+out[i] = x[i + 1]

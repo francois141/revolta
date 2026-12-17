@@ -1,0 +1,6 @@
+# 2(AB) + 3C with the 2 moved into the sum. (left side)
+dims N
+input A[N, N], B[N, N], C[N, N]
+output D[N, N]
+
+D[i, j] = 2 * sum(A[i, k] * B[k, j] for k) + 3 * C[i, j]

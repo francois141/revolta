@@ -1,0 +1,6 @@
+# x0 * x1 + x2.
+dims N, K
+input x[K]
+output out[N]
+
+out[i] = x[0] * x[1] + x[2]

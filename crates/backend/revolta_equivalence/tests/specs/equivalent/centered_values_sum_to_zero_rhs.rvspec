@@ -1,0 +1,5 @@
+# sum (x_k - mean) = 0. (right side)
+dims N, O
+output out[O]
+
+out[o] = 0

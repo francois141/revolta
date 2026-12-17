@@ -1,0 +1,6 @@
+# The balanced tree with its last leaf doubled.
+dims N, K
+input x[K]
+output out[N]
+
+out[i] = (x[0] + x[1]) + (x[2] + (x[3] + x[3]))

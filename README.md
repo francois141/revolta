@@ -48,14 +48,13 @@ just quickstart
 ```text
 Revolta  ·  Vector addition
 
-── Specification (add.spec) ─────────────────────────────────────────────
+── Specification (add.rvspec) ───────────────────────────────────────────
 
-dim N;
-array a[N];
-array b[N];
-array out[N];
+dims N
+input a[N], b[N]
+output out[N]
 
-out[i] = a[i] + b[i];
+out = a + b
 
 ── Correct results ──────────────────────────────────────────────────────
 
@@ -108,7 +107,7 @@ config = {
 
 result = revolta.verify_kernel(
     "examples/quickstart/add.ptx",
-    spec="examples/quickstart/add.spec",
+    spec="examples/quickstart/add.rvspec",
     config=config,
     dims={"N": 128},
 )
@@ -141,7 +140,7 @@ config = {
 
 result = revolta.verify_kernel(
     "examples/quickstart/add.s",
-    spec="examples/quickstart/add.spec",
+    spec="examples/quickstart/add.rvspec",
     config=config,
     dims={"N": 64},
 )
@@ -164,7 +163,7 @@ import revolta
 # Trainium reads the 16 x 16 tensor shapes from the kernel, so no config is needed.
 result = revolta.verify_kernel(
     "examples/quickstart/add.py",
-    spec="examples/quickstart/add.spec",
+    spec="examples/quickstart/add.rvspec",
     dims={"N": 256},
 )
 
@@ -177,7 +176,7 @@ print(result)
 
 The [AMD sigmoid kernel](examples/lean/sigmoid_4096.cl) computes **4096 outputs**
 in one workgroup of 1024 work-items. Revolta checks the [assembly](examples/lean/sigmoid_4096.s)
-for races and compares its outputs with [sigmoid.spec](examples/lean/sigmoid.spec).
+for races and compares its outputs with [sigmoid.rvspec](examples/lean/sigmoid.rvspec).
 All 4096 elements share the same formula, so one Lean proposition covers them all.
 With `output_dir` set, Revolta asks [Claude Code](https://claude.com/claude-code)
 to write a proof and checks the result in Lean.
@@ -203,7 +202,7 @@ config = {
 
 result = revolta.verify_kernel(
     "examples/lean/sigmoid_4096.s",
-    spec="examples/lean/sigmoid.spec",
+    spec="examples/lean/sigmoid.rvspec",
     config=config,
     dims={"N": 4096},
     backend="lean",

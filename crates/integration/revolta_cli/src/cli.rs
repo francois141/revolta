@@ -63,7 +63,7 @@ pub(crate) struct VerifyKernelArgs {
     #[command(flatten)]
     pub(crate) kernel_args: KernelArgs,
 
-    /// Path to a .spec file, or inline spec text (defaults to the launch file's "spec")
+    /// Path to a .rvspec file, or inline spec text (defaults to the launch file's "spec")
     #[arg(long)]
     pub(crate) spec: Option<String>,
 

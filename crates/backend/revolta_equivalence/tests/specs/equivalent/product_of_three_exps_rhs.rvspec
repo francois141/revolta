@@ -1,0 +1,6 @@
+# e^a e^b e^c = e^(a + b + c). (right side)
+dims N
+input a[N], b[N], c[N]
+output out[N]
+
+out[i] = exp(a[i] + b[i] + c[i])

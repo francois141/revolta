@@ -5,7 +5,7 @@ from pathlib import Path
 import revolta
 
 HERE = Path(__file__).resolve().parent
-SPEC = HERE / "add.spec"
+SPEC = HERE / "add.rvspec"
 
 if sys.stdout.isatty() and not os.getenv("NO_COLOR") and os.getenv("TERM") != "dumb":
     CYAN = "\033[1;36m"

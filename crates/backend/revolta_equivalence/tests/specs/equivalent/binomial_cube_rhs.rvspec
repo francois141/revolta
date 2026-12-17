@@ -1,0 +1,7 @@
+# (a - b)^3 expanded. (right side)
+dims N
+input a[N], b[N]
+output out[N]
+
+out[i] = a[i] * a[i] * a[i] - 3 * a[i] * a[i] * b[i]
+       + 3 * a[i] * b[i] * b[i] - b[i] * b[i] * b[i]

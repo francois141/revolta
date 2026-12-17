@@ -6,24 +6,23 @@ use std::fmt;
 
 use revolta_expr::SymbolicOutputs;
 use revolta_expr::lower::Lowering;
-use revolta_spec::{InstantiateErrorKind, OutputSpec, ParseError, SpecEnv, SpecError};
+use revolta_spec::{Instance, SpecError};
 
 #[derive(Debug)]
 pub enum InvalidSpec {
-    Instantiate(InstantiateErrorKind),
+    Instantiate(SpecError),
     NoOutputs,
 }
 
 // Parsed specification instantiated at concrete dimensions.
 #[derive(Debug)]
 pub(crate) struct Spec {
-    env: SpecEnv,
-    outputs: Vec<OutputSpec>,
+    instance: Instance,
     pub(crate) arrays: Vec<String>,
 }
 
 pub(crate) enum SpecBuildError {
-    Parse(ParseError),
+    Compile(SpecError),
     Invalid(InvalidSpec),
 }
 
@@ -41,20 +40,16 @@ impl Spec {
         spec_text: &str,
         dims: &HashMap<String, u64>,
     ) -> Result<Self, SpecBuildError> {
-        let parsed = revolta_spec::parse_spec(spec_text).map_err(SpecBuildError::Parse)?;
-        let (env, outputs) = revolta_spec::instantiate(&parsed, dims)
+        let spec = revolta_spec::compile(spec_text).map_err(SpecBuildError::Compile)?;
+        let instance = revolta_spec::instantiate(&spec, dims, &HashMap::new())
             .map_err(|err| SpecBuildError::Invalid(InvalidSpec::Instantiate(err)))?;
 
-        let arrays: Vec<String> = outputs.iter().map(|output| output.array.clone()).collect();
+        let arrays: Vec<String> = instance.outputs.iter().map(|t| t.0.clone()).collect();
         if arrays.is_empty() {
             return Err(SpecBuildError::Invalid(InvalidSpec::NoOutputs));
         }
 
-        Ok(Self {
-            env,
-            outputs,
-            arrays,
-        })
+        Ok(Self { instance, arrays })
     }
 
     pub(crate) fn verify_output_indices(
@@ -62,9 +57,9 @@ impl Spec {
         kernel_outputs: &SymbolicOutputs,
     ) -> Result<(), IndexCheckError> {
         let footprint =
-            revolta_spec::footprint(&self.outputs, &self.env).map_err(IndexCheckError::Spec)?;
+            revolta_spec::footprint(&self.instance).map_err(IndexCheckError::Spec)?;
 
-        for (array, expected) in footprint {
+        for (revolta_spec::TensorName(array), expected) in footprint {
             let written = kernel_outputs.array(&array).unwrap_or(&[]);
             let (mut unwritten, mut unexpected) = (Vec::new(), Vec::new());
             let (mut exp, mut act) = (expected.as_slice(), written);
@@ -103,7 +98,7 @@ impl Spec {
         sample: u64,
         lowering: Lowering,
     ) -> Result<SymbolicOutputs, SpecError> {
-        Ok(revolta_spec::unfold(&self.outputs, &self.env, sample)?.lower(lowering)?)
+        Ok(revolta_spec::unfold(&self.instance, sample)?.lower(lowering)?)
     }
 }
 

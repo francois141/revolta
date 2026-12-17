@@ -1,0 +1,6 @@
+# sum (x_k - mean) = 0. (left side)
+dims N, O
+input x[N]
+output out[O]
+
+out[o] = sum(x[k] - sum(x[m] for m) / N for k)

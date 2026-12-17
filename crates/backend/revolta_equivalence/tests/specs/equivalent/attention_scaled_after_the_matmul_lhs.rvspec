@@ -1,0 +1,8 @@
+# Attention's 1/rowsum applied to each score before the matmul with v, or once after it. (left side)
+dims D, N
+input s[N, N], v[D, N]
+output o[N, D]
+
+o[i, e] = sum((exp(s[i, j] - max(s[i, m] for m))
+                           * (1 / sum(exp(s[i, l] - max(s[i, m] for m)) for l)))
+                         * v[e, j] for j)

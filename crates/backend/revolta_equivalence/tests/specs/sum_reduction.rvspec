@@ -1,0 +1,6 @@
+# Sum of x[0..K] as a reduction.
+dims N, K
+input x[K]
+output out[N]
+
+out[i] = sum(x[k] for k)

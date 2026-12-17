@@ -1,0 +1,6 @@
+# e^(a - a) b = b. (left side)
+dims N
+input a[N], b[N]
+output out[N]
+
+out[i] = exp(a[i] - a[i]) * b[i]

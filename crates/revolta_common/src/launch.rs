@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn splits_the_shared_keys_from_the_isa_config() {
         let launch = LaunchFile::from_json(
-            r#"{"description": "d", "kernel": "k", "spec": "k.spec", "dims": {"N": 4},
+            r#"{"description": "d", "kernel": "k", "spec": "k.rvspec", "dims": {"N": 4},
                 "block": 32, "arrays": []}"#,
         )
         .unwrap();
@@ -341,7 +341,7 @@ mod tests {
         let spec = launch.spec.unwrap();
         assert_eq!(
             (spec.path.to_str(), spec.dims.get("N")),
-            (Some("k.spec"), Some(&4))
+            (Some("k.rvspec"), Some(&4))
         );
 
         let keys: Vec<&String> = launch.config.keys().collect();

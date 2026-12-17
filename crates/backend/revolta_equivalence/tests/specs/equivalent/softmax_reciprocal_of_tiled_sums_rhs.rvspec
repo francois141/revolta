@@ -1,0 +1,6 @@
+# Softmax scaled by the reciprocal of a sum of two tiles' sums, vs one division; needs N = 4. (right side)
+dims N
+input x[N]
+output y[N]
+
+y[i] = exp(x[i] - max(x[m] for m)) / sum(exp(x[k] - max(x[m] for m)) for k)

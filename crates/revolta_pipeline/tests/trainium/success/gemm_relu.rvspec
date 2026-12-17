@@ -1,0 +1,6 @@
+# out = relu(a_t.T @ b), with a_t A transposed, [K, M].
+dims M, N, K
+input a_t[K, M], b[K, N]
+output out[M, N]
+
+out = relu(a_t.T @ b)

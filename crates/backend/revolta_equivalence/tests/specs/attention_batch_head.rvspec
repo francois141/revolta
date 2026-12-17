@@ -1,0 +1,8 @@
+# One batch/head of softmax(Q K^T / 8) V, with inputs stored as [batch, head, sequence, dimension].
+# O uses local indices; the caller separately checks the workgroup's global output footprint.
+dims B, G, N, H, Batch, Head
+input Q[B, G, N, H], K[B, G, N, H], V[B, G, N, H]
+output O[N, H]
+
+O[i, j] = sum(exp(sum(Q[Batch, Head, i, d] * K[Batch, Head, k, d] for d) / 8) * V[Batch, Head, k, j] for k)
+        / sum(exp(sum(Q[Batch, Head, i, d] * K[Batch, Head, k, d] for d) / 8) for k)

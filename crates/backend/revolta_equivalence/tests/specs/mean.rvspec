@@ -1,0 +1,6 @@
+# Row means: the sum divided by N once.
+dims M, N
+input A[M, N]
+output row_mean[M]
+
+row_mean[i] = sum(A[i, j] for j) / N

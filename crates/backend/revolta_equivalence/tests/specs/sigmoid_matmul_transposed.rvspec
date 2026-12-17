@@ -1,0 +1,6 @@
+# C = sigmoid(A @ B^T), with B stored as N rows of K elements.
+dims M, N, K
+input A[M, K], B[N, K]
+output C[M, N]
+
+C[i, j] = 1 / (1 + exp(-sum(A[i, k] * B[j, k] for k)))

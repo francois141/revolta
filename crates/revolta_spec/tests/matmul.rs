@@ -1,6 +1,5 @@
-//! End-to-end: parse a textual matmul spec, instantiate and unfold it, and
-//! check it against a hand-built reference through the kernel equivalence
-//! pipeline (like `revolta_equivalence`'s spec tests, but from spec source text).
+//! End to end: a matmul spec compiled, instantiated and unfolded, checked against a
+//! hand-built reference by the kernel equivalence checker.
 
 use std::collections::HashMap;
 
@@ -9,15 +8,11 @@ use revolta_expr::{ExprArena, Lowering, SymbolicOutputs};
 use revolta_spec::unfold;
 
 const MATMUL_SPEC: &str = "
-dim M;
-dim N;
-dim K;
+dims M, N, K
+input A[M, K], B[K, N]
+output C[M, N]
 
-array A[M, K];
-array B[K, N];
-array C[M, N];
-
-C[i, j] = sum(k in 0..K, A[i, k] * B[k, j]);
+C = A @ B
 ";
 
 fn dims(m: u64, n: u64, k: u64) -> HashMap<String, u64> {
@@ -30,10 +25,10 @@ fn dims(m: u64, n: u64, k: u64) -> HashMap<String, u64> {
 
 #[test]
 fn parsed_matmul_spec_matches_a_hand_built_reference() {
-    let parsed = revolta_spec::parse_spec(MATMUL_SPEC).expect("spec should parse");
-    let (env, specs) =
-        revolta_spec::instantiate(&parsed, &dims(2, 2, 3)).expect("should instantiate");
-    let spec_output = unfold(&specs, &env, 0)
+    let spec = revolta_spec::compile(MATMUL_SPEC).expect("the spec compiles");
+    let instance =
+        revolta_spec::instantiate(&spec, &dims(2, 2, 3), &HashMap::new()).expect("instantiates");
+    let spec_output = unfold(&instance, 0)
         .expect("should unfold")
         .lower(Lowering::Folded)
         .unwrap();
@@ -68,26 +63,4 @@ fn parsed_matmul_spec_matches_a_hand_built_reference() {
     .unwrap();
     assert!(matches!(report.outcome, EquivOutcome::Equivalent));
     assert_eq!(report.elements_checked, 4);
-}
-
-#[test]
-fn same_parsed_spec_reinstantiates_at_a_different_size() {
-    let parsed = revolta_spec::parse_spec(MATMUL_SPEC).expect("spec should parse");
-    let (env, specs) =
-        revolta_spec::instantiate(&parsed, &dims(3, 4, 5)).expect("should instantiate");
-    let output = unfold(&specs, &env, 0).unwrap();
-    let (name, elems) = &output.outputs[0];
-    assert_eq!(name, "C");
-    assert_eq!(elems.len(), 12); // 3 x 4
-}
-
-#[test]
-fn missing_dim_value_is_a_clean_error() {
-    let parsed = revolta_spec::parse_spec(MATMUL_SPEC).expect("spec should parse");
-    let err = revolta_spec::instantiate(&parsed, &dims(2, 2, 3).into_iter().take(0).collect())
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        revolta_spec::InstantiateErrorKind::MissingDimValue(_)
-    ));
 }

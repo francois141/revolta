@@ -16,5 +16,5 @@ From the repository root, verify all 256 sums in the Trainium example.
 ```sh
 cargo run --release -p revolta_cli -- verify-kernel \
   examples/quickstart/add.py \
-  --spec examples/quickstart/add.spec --dim N=256
+  --spec examples/quickstart/add.rvspec --dim N=256
 ```

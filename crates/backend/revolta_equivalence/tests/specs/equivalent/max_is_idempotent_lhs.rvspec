@@ -1,0 +1,6 @@
+# max(a, a) = a. (left side)
+dims N
+input a[N]
+output out[N]
+
+out[i] = max(a[i], a[i])

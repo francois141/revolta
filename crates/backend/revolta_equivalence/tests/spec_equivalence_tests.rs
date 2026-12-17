@@ -1,4 +1,4 @@
-//! Spec-to-spec equivalence tests: both sides are `tests/specs/*.spec` files unfolded into
+//! Spec-to-spec equivalence tests: both sides are `tests/specs/*.rvspec` files unfolded into
 //! expressions, so the decision procedure is tested on the formulas themselves.
 //! Negative pairs differ in one semantic detail; any `Equivalent` there is a false EQUIV.
 

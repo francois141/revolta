@@ -1,0 +1,5 @@
+dims N
+input a[N], b[N]
+output out[N]
+
+out = a + b

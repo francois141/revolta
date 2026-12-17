@@ -1,0 +1,7 @@
+# x - y and x / y.
+dims N
+input x[N], y[N]
+output d[N], q[N]
+
+d[i] = x[i] - y[i]
+q[i] = x[i] / y[i]

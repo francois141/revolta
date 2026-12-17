@@ -1,0 +1,6 @@
+# Matrix product C = A @ B.
+dims M, N, K
+input A[M, K], B[K, N]
+output C[M, N]
+
+C = A @ B

@@ -1,0 +1,6 @@
+# s/4 = s * 0.25. (right side)
+dims N, O
+input x[N]
+output out[O]
+
+out[o] = sum(x[k] for k) * 0.25

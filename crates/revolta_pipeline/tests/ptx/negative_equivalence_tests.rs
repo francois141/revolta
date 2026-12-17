@@ -2,6 +2,8 @@
 //! one semantic detail and must come back `NotEquivalent` through the full
 //! pipeline, so any `Equivalent` verdict here is a soundness bug (false EQUIV).
 
+use std::collections::HashMap;
+
 use crate::common;
 
 use revolta_equivalence::{EquivCheckOptions, EquivOutcome, check_output_equivalence};
@@ -529,7 +531,7 @@ fn mutation_11_integer_sign_bit_xor_is_not_a_negate() {
 // CUDA's accurate expf against `exp`, through the activation rewrites
 // =========================================================================
 
-const EXP_SPEC: &str = "dim N; array in[N]; array out[N]; out[i] = exp(in[i]);";
+const EXP_SPEC: &str = "dims N\ninput in[N]\noutput out[N]\nout = exp(in)";
 
 fn with_rewrites() -> EquivCheckOptions {
     EquivCheckOptions {
@@ -545,8 +547,8 @@ fn against_spec(
     options: EquivCheckOptions,
 ) -> Result<revolta_pipeline::CanonicalCoverage, revolta_pipeline::CanonicalCheckError> {
     let actual = run(name, kernel);
-    let dims = std::collections::HashMap::from([("N".to_string(), 1)]);
-    let reference = revolta_spec::extract_expressions_from_spec(spec, &dims)
+    let dims = HashMap::from([("N".to_string(), 1)]);
+    let reference = revolta_spec::extract_expressions(spec, &dims, &HashMap::new())
         .unwrap()
         .lower(revolta_expr::Lowering::Folded)
         .unwrap();
@@ -604,7 +606,7 @@ fn test_cuda_accurate_expf_of_a_scaled_argument() {
         ptx: ptx!(parse "negative_equivalence/cuda_accurate_expf_of_a_scaled_argument"),
         config: f32_config(1, 1, 1),
     };
-    let spec = "dim N; array in[N]; array out[N]; out[i] = exp(2 * in[i]);";
+    let spec = "dims N\ninput in[N]\noutput out[N]\nout = exp(2 * in)";
     assert_eq!(
         against_spec(
             "cuda_accurate_expf_of_a_scaled_argument",
@@ -624,8 +626,8 @@ fn test_ex2_product_is_not_accurate_expf() {
         ptx: ptx!(parse "negative_equivalence/ex2_product_is_not_accurate_expf"),
         config: f32_config(1, 1, 1),
     };
-    let spec = "dim N; array in[N]; array out[N]; \
-                out[i] = exp(in[i] * 8388608 / 12102203) * exp(in[i] * 8388608 / 12102203);";
+    let spec = "dims N\ninput in[N]\noutput out[N]\n\
+                out = exp(in * 8388608 / 12102203) * exp(in * 8388608 / 12102203)";
     assert_eq!(
         against_spec(
             "ex2_product_is_not_accurate_expf",
@@ -650,7 +652,7 @@ fn test_masked_logit_bits_are_minus_infinity() {
         ptx: ptx!(parse "negative_equivalence/masked_logit_bits_are_minus_infinity"),
         config,
     };
-    let spec = "dim N; array in[N]; array out[N]; out[i] = max(z in 0..0, in[z]);";
+    let spec = "dims N\ninput in[N]\noutput out[N]\nout[i] = max(in[z] for z in range(0))";
     assert_eq!(
         against_spec(
             "masked_logit_bits_are_minus_infinity",

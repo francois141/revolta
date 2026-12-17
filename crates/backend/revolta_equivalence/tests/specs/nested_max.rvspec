@@ -1,0 +1,6 @@
+# Row maxima for N = 3 as nested binary max.
+dims M, N
+input A[M, N]
+output m[M]
+
+m[i] = max(max(A[i, 1], A[i, 0]), A[i, 2])

@@ -1,0 +1,8 @@
+# The NKI samples' average_pool2d tutorial, transcribing its reference
+# `nanmean(in_tensor.reshape(C, H // S, S, W // S, S), axis=(2, 4))` with `S` the pool
+# size: no input is NaN, so `nanmean` is the mean of each `S x S` window.
+dims C, H, W, S
+input in_tensor[C, H, W]
+output out_tensor[C, H // S, W // S]
+
+out_tensor = mean(in_tensor.reshape(C, H // S, S, W // S, S), dim=(2, 4))

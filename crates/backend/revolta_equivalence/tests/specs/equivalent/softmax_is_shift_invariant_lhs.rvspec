@@ -1,0 +1,6 @@
+# Shifting every logit by the same c leaves softmax unchanged. (left side)
+dims N, C
+input x[N], c[C]
+output y[N]
+
+y[i] = exp(x[i] - c[0]) / sum(exp(x[k] - c[0]) for k)

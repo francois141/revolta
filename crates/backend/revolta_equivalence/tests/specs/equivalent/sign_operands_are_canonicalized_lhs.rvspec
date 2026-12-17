@@ -1,0 +1,6 @@
+# sign(2a) b = b sign(2a), operands reordered. (left side)
+dims N
+input a[N], b[N]
+output out[N]
+
+out[i] = sign(a[i] * 2) * b[i]
