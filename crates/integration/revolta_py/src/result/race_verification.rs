@@ -2,9 +2,7 @@
 
 use pyo3::prelude::*;
 use revolta_expr::{ExprId, SymbolicOutputs};
-use revolta_pipeline::{
-    AnalyzedKernel, DEFAULT_OUTPUTS_SHOWN, ListedChecks, format_graph, format_outputs,
-};
+use revolta_pipeline::{AnalyzedKernel, DEFAULT_OUTPUTS_SHOWN, ListedChecks};
 use serde_json::json;
 
 /// Event-graph check verdict, report, and symbolic outputs for an analyzed kernel.
@@ -46,8 +44,8 @@ impl RaceVerificationPy {
     pub(crate) fn from_analyzed(kernel: AnalyzedKernel) -> Self {
         let isa = kernel.isa.to_string();
         let race_verdict = kernel.graph_report.verdict_overall().name().to_string();
-        let rendered_outputs = format_outputs(&kernel.outputs, DEFAULT_OUTPUTS_SHOWN);
-        let rendered_graph = format_graph(&kernel, ListedChecks::Every);
+        let rendered_outputs = kernel.format_outputs(DEFAULT_OUTPUTS_SHOWN);
+        let rendered_graph = kernel.format_graph(ListedChecks::Every);
         let report = format!("{isa} kernel\n{rendered_outputs}\n{rendered_graph}");
 
         Self {

@@ -23,24 +23,22 @@ pub struct CanonicalBackend {
 #[derive(Debug)]
 pub struct CanonicalSolution {
     pub equiv_report: EquivCheckReport,
-    pub prep_times: SpecCheckTimes,
+    pub(crate) prep_times: PrepTimes,
 }
 
-/// Timings for spec unfolding and activation rewrites before solving.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SpecCheckTimes {
-    pub unfold: Duration,
-    pub rewrite: Duration,
+pub(crate) struct PrepTimes {
+    pub(crate) unfold: Duration,
+    pub(crate) rewrite: Duration,
 }
 
 impl CanonicalBackend {
-    /// Create a canonical backend. Set `sample` to 0 to check every element, `verify_numeric`
-    /// to cross-check verdicts in f64, and `rewrite` to enable activation pattern rewrites.
-    pub fn new(sample: u64, verify_numeric: bool, rewrite: bool) -> CanonicalBackend {
+    /// `sample = 0` checks every element; `verify_numeric` cross-checks verdicts in f64.
+    pub fn new(sample: u64, verify_numeric: bool, rewrite_activations: bool) -> CanonicalBackend {
         let options = EquivCheckOptions {
             sample,
             verify_numeric,
-            rewrite,
+            rewrite: rewrite_activations,
             ..EquivCheckOptions::default()
         };
 
@@ -59,7 +57,8 @@ impl Backend for CanonicalBackend {
         spec: &Spec,
     ) -> Result<CanonicalSolution, NotProved> {
         let options = &self.options;
-        let arrays = spec.arrays();
+        let arrays = &spec.arrays;
+        let sample = (options.sample > 0).then_some(options.sample);
 
         let total_elements: u64 = kernel
             .outputs
@@ -68,26 +67,27 @@ impl Backend for CanonicalBackend {
             .map(|(_, elements)| elements.len() as u64)
             .sum();
 
-        let (baseline, unfold) = timed(|| spec.unfold(options.sample, Self::LOWERING));
+        let (baseline, unfold) =
+            timed(|| spec.unfold_spec_to_symbolic_outputs(sample, Self::LOWERING));
         let baseline = baseline.map_err(|err| NotProved::Failed {
             reason: format!("building spec: {err}"),
         })?;
 
         // Temporarily truncate `kernel.outputs` to match the sampled spec prefix without cloning
         // the expression arena, then restore the full output list afterward.
-        let saved_outputs = (options.sample > 0).then(|| {
+        let saved_outputs = sample.map(|limit| {
             let original = kernel.outputs.clone();
 
             for (name, elements) in &mut kernel.outputs {
                 if arrays.contains(name) {
-                    elements.truncate(options.sample as usize);
+                    elements.truncate(limit as usize);
                 }
             }
 
             original
         });
 
-        let (decided, rewrite) = decide(kernel, &baseline, arrays, options);
+        let (decided, rewrite) = check_symbolic_outputs(kernel, &baseline, arrays, options);
 
         if let Some(original) = saved_outputs {
             kernel.outputs = original;
@@ -95,7 +95,7 @@ impl Backend for CanonicalBackend {
 
         let mut equiv_report = decided?;
         equiv_report.elements_total = total_elements;
-        let prep_times = SpecCheckTimes { unfold, rewrite };
+        let prep_times = PrepTimes { unfold, rewrite };
 
         Ok(CanonicalSolution {
             equiv_report,
@@ -111,11 +111,11 @@ pub fn check_equivalence(
     arrays: &[String],
     options: &EquivCheckOptions,
 ) -> EquivalenceVerdict {
-    let (decided, _) = decide(reference, optimized, arrays, options);
-    decided.map(|report| Equivalent::from(&report))
+    let (decided, _) = check_symbolic_outputs(reference, optimized, arrays, options);
+    decided.map(|report| Equivalent::from_verified_report(&report))
 }
 
-fn decide(
+fn check_symbolic_outputs(
     left_outputs: &SymbolicOutputs,
     right_outputs: &SymbolicOutputs,
     arrays: &[String],
@@ -153,10 +153,9 @@ fn decide(
                 .map(|mismatch| (mismatch.array.clone(), mismatch.index))
                 .collect();
 
-            // Run the numeric oracle on reported mismatches to separate counterexamples from
-            // unproven elements.
+            // Separate numeric counterexamples from unproven mismatches.
             let (refuted, unproven) =
-                confirm_differences(left_outputs, right_outputs, &mismatched_elements);
+                refute_mismatches_numerically(left_outputs, right_outputs, &mismatched_elements);
             if refuted.is_empty() {
                 Err(NotProved::Unproven { elements: unproven })
             } else {
@@ -168,7 +167,7 @@ fn decide(
     match &outcome {
         Ok(report) => info!(
             "[equivalence] {} in {elapsed:.3}s",
-            Equivalent::from(report)
+            Equivalent::from_verified_report(report)
         ),
         Err(reason) => info!("[equivalence] {reason} in {elapsed:.3}s"),
     }
@@ -176,7 +175,7 @@ fn decide(
     (outcome, rewrite_time)
 }
 
-fn confirm_differences(
+fn refute_mismatches_numerically(
     left_outputs: &SymbolicOutputs,
     right_outputs: &SymbolicOutputs,
     mismatched_elements: &[Element],

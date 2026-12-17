@@ -7,7 +7,6 @@ use std::process::ExitCode;
 
 use revolta_pipeline::{
     AnalyzedKernel, CanonicalSolution, KernelVerification, LeanSolution, ListedChecks,
-    format_canonical_report, format_graph, format_outputs,
 };
 
 use crate::cli::KernelArgs;
@@ -28,7 +27,7 @@ pub(crate) fn report_canonical_verified(
 ) -> io::Result<ExitCode> {
     let footer = format!(
         "{}\nVERIFIED: every graph check passed and the outputs equal the spec",
-        format_canonical_report(verified)
+        verified.format_report()
     );
     report_verified(out, args, &verified.kernel, &footer)
 }
@@ -69,12 +68,12 @@ pub(crate) fn report_kernel(
 ) -> io::Result<Option<ExitCode>> {
     let times = &kernel.stage_times;
     let frontend_secs = (times.parse + times.execute + times.graph + times.lift).as_secs_f64();
-    let outputs = format_outputs(&kernel.outputs, args.print_outputs);
+    let outputs = kernel.format_outputs(args.print_outputs);
 
     writeln!(out, "{}: {} kernel", args.file.display(), kernel.isa)?;
     writeln!(out, "  time: {frontend_secs:.3}s")?;
     writeln!(out, "{outputs}")?;
-    writeln!(out, "{}", format_graph(kernel, ListedChecks::Every))?;
+    writeln!(out, "{}", kernel.format_graph(ListedChecks::Every))?;
 
     if let (Some(path), Ok(exprs)) = (&args.emit_exprs_path, &kernel.outputs) {
         let written = File::create(path).and_then(|file| {

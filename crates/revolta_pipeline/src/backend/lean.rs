@@ -49,8 +49,7 @@ pub struct LeanChallenge {
 }
 
 impl LeanBackend {
-    /// Create a Lean backend. Omit `tolerance` to check exact equality, and omit `input_bound`
-    /// to quantify over all real numbers.
+    /// Omit `tolerance` to check exact equality, and omit `input_bound` to quantify over all reals.
     pub fn new(
         tolerance: Option<&str>,
         input_bound: Option<&str>,
@@ -75,8 +74,7 @@ impl LeanBackend {
 }
 
 impl LeanProver {
-    /// Create a prover, resolving `project` (or `$REVOLTA_LEAN_PROJECT`) before running kernels.
-    pub fn new(
+    pub fn resolve_project_and_create_lean_prover(
         output_dir: PathBuf,
         project: Option<&Path>,
         agent: ClaudeCode,
@@ -101,13 +99,13 @@ impl Backend for LeanBackend {
         let failed = |reason: String| NotProved::Failed { reason };
 
         let spec_outputs = spec
-            .unfold(0, Self::LOWERING)
+            .unfold_spec_to_symbolic_outputs(None, Self::LOWERING)
             .map_err(|err| failed(format!("building spec: {err}")))?;
 
         let generated_module = to_lean(
             kernel,
             &spec_outputs,
-            spec.arrays(),
+            &spec.arrays,
             &self.claim,
             &self.domain,
             &self.namespace,

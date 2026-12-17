@@ -9,21 +9,24 @@ use revolta_graph::{
 
 use crate::result::AnalyzedKernel;
 
-const BLOCKED_SHOWN: usize = 3;
-const FINDINGS_SHOWN: usize = 3;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ListedChecks {
+    #[default]
     Every,
     /// Only the checks that prevented verification (`FAIL` if any failed, otherwise `UNKNOWN`).
     Failing,
 }
 
-pub fn format_graph(kernel: &AnalyzedKernel, listed: ListedChecks) -> String {
-    let mut out = String::new();
-    write_graph(&mut out, kernel, listed).expect("infallible String formatting");
-    out
+impl AnalyzedKernel {
+    pub fn format_graph(&self, listed: ListedChecks) -> String {
+        let mut out = String::new();
+        write_graph(&mut out, self, listed).expect("infallible String formatting");
+        out
+    }
 }
+
+const BLOCKED_SHOWN: usize = 3;
+const FINDINGS_SHOWN: usize = 3;
 
 fn write_graph(out: &mut impl Write, kernel: &AnalyzedKernel, listed: ListedChecks) -> fmt::Result {
     let report = &kernel.graph_report;

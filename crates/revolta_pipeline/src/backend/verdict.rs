@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use revolta_equivalence::EquivCheckReport;
+use revolta_equivalence::{EquivCheckReport, EquivOutcome};
 
 /// An output element, identified by array name and flat index.
 pub type Element = (String, u64);
@@ -34,8 +34,9 @@ pub enum NotProved {
     },
 }
 
-impl From<&EquivCheckReport> for Equivalent {
-    fn from(report: &EquivCheckReport) -> Self {
+impl Equivalent {
+    pub(crate) fn from_verified_report(report: &EquivCheckReport) -> Self {
+        debug_assert!(matches!(report.outcome, EquivOutcome::Equivalent));
         Equivalent {
             checked: report.elements_checked,
             total: report.elements_total,

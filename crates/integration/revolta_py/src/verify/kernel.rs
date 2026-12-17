@@ -78,7 +78,7 @@ fn verify_with_canonical(
     backend: &CanonicalBackend,
 ) -> PyResult<Py<KernelVerificationPy>> {
     let verification = py
-        .detach(|| revolta_pipeline::verify_kernel(kernel_input, spec_input, backend))
+        .detach(|| revolta_pipeline::verify_kernel_canonical(kernel_input, spec_input, backend))
         .map_err(to_py_error)?;
     KernelVerificationPy::from_canonical(py, verification)
 }
@@ -92,7 +92,7 @@ fn verify_with_lean(
     // Measure total runtime so LeanProof can compute pre-prover preparation time.
     let start_time = Instant::now();
     let verification = py
-        .detach(|| revolta_pipeline::verify_kernel(kernel_input, spec_input, backend))
+        .detach(|| revolta_pipeline::verify_kernel_lean(kernel_input, spec_input, backend))
         .map_err(to_py_error)?;
     KernelVerificationPy::from_lean(py, verification, start_time.elapsed())
 }

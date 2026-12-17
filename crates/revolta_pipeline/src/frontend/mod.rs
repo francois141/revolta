@@ -20,16 +20,6 @@ pub enum Isa {
     Trainium,
 }
 
-pub(crate) struct KernelExecution {
-    pub(crate) outputs: Result<FullOutputs, String>,
-
-    // Only a prefix if execution aborted.
-    pub(crate) graph: EventGraph,
-
-    pub(crate) parse: Duration,
-    pub(crate) execute: Duration,
-}
-
 #[derive(Debug)]
 pub enum FrontendError {
     Parse {
@@ -42,6 +32,16 @@ pub enum FrontendError {
     },
     Launch(String),
     Analysis(String),
+}
+
+pub(crate) struct KernelExecution {
+    pub(crate) outputs: Result<FullOutputs, String>,
+
+    // Only a prefix if execution aborted.
+    pub(crate) graph: EventGraph,
+
+    pub(crate) parse: Duration,
+    pub(crate) execute: Duration,
 }
 
 impl Isa {
@@ -65,22 +65,6 @@ impl Isa {
             Isa::Amd => amd::execute(source, kernel, launch),
             Isa::Trainium => nki::execute(source, kernel, launch),
         }
-    }
-}
-
-fn select_kernel_name(
-    kernel: Option<&str>,
-    defined: impl FnOnce() -> Vec<String>,
-) -> Result<String, FrontendError> {
-    if let Some(kernel) = kernel {
-        return Ok(kernel.to_string());
-    }
-
-    let mut found = defined();
-    if found.len() == 1 {
-        Ok(found.remove(0))
-    } else {
-        Err(FrontendError::NoDefaultKernel { found })
     }
 }
 
@@ -119,3 +103,19 @@ impl fmt::Display for FrontendError {
 }
 
 impl std::error::Error for FrontendError {}
+
+fn select_kernel_name(
+    kernel: Option<&str>,
+    defined: impl FnOnce() -> Vec<String>,
+) -> Result<String, FrontendError> {
+    if let Some(kernel) = kernel {
+        return Ok(kernel.to_string());
+    }
+
+    let mut found = defined();
+    if found.len() == 1 {
+        Ok(found.remove(0))
+    } else {
+        Err(FrontendError::NoDefaultKernel { found })
+    }
+}

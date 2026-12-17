@@ -8,7 +8,7 @@ use revolta_common::span::Span;
 
 use crate::backend::NotProved;
 use crate::frontend::FrontendError;
-use crate::render::{ListedChecks, format_graph};
+use crate::render::ListedChecks;
 use crate::result::AnalyzedKernel;
 use crate::spec::InvalidSpec;
 
@@ -139,7 +139,7 @@ impl fmt::Display for PipelineError {
             Self::InvalidSpec(e) => write!(f, "{e}"),
             Self::Frontend(e) => write!(f, "{e}"),
             Self::GraphCheckFailed(kernel) => {
-                write!(f, "{}", format_graph(kernel, ListedChecks::Failing))
+                write!(f, "{}", kernel.format_graph(ListedChecks::Failing))
             }
             Self::EquivalenceFailed { verdict, .. } => {
                 write!(f, "the outputs are not proved equal to the spec: {verdict}")

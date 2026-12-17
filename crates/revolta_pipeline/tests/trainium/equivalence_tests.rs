@@ -9,7 +9,7 @@ use revolta_expr::SymbolicOutputs;
 use revolta_graph::GraphConclusion;
 use revolta_pipeline::{
     CanonicalBackend, EquivalenceVerdict, Equivalent, KernelInput, LaunchSource, NotProved,
-    PipelineError, SpecInput, SpecSource, check_equivalence, verify_kernel, verify_race,
+    PipelineError, SpecInput, SpecSource, check_equivalence, verify_kernel_canonical, verify_race,
 };
 use revolta_trainium_analysis::frontend::ast::Kernel;
 use revolta_trainium_analysis::frontend::parse::{Constant, KernelCall, TileSizes};
@@ -129,7 +129,7 @@ fn nki_kernel_equal_to_its_spec_and_race_free_is_accepted() {
             ("K".to_string(), 4),
         ]),
     };
-    let verified = verify_kernel(
+    let verified = verify_kernel_canonical(
         &fixture("success/matmul.py"),
         &spec,
         &CanonicalBackend::default(),
