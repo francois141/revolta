@@ -1,58 +1,47 @@
-//! A run's written outputs, array by array.
+//! Format symbolic output arrays produced by a kernel run.
 
-use std::fmt;
+use std::fmt::{self, Write};
 
 use revolta_expr::SymbolicOutputs;
 
-/// How many elements of each output array a wrapper shows unless told otherwise.
 pub const DEFAULT_OUTPUTS_SHOWN: u64 = 8;
 
-/// A run's outputs: each array's element count and its first `limit` elements, or why the run
-/// has none.
-pub struct OutputsRendering<'a> {
-    outputs: Result<&'a SymbolicOutputs, &'a str>,
+pub fn format_outputs(outputs: &Result<SymbolicOutputs, String>, limit: u64) -> String {
+    let mut out = String::new();
+    write_outputs(&mut out, outputs, limit).expect("infallible String formatting");
+    out
+}
+
+fn write_outputs(
+    out: &mut impl Write,
+    outputs: &Result<SymbolicOutputs, String>,
     limit: u64,
-}
+) -> fmt::Result {
+    let symbolic_outputs = match outputs {
+        Ok(symbolic) if symbolic.outputs.is_empty() => return write!(out, "  no outputs written"),
+        Ok(symbolic) => symbolic,
+        Err(reason) => return write!(out, "  no outputs: {reason}"),
+    };
 
-impl<'a> OutputsRendering<'a> {
-    /// `outputs`, the first `limit` elements of each array.
-    pub fn new(outputs: &'a Result<SymbolicOutputs, String>, limit: u64) -> Self {
-        OutputsRendering {
-            outputs: outputs.as_ref().map_err(String::as_str),
-            limit,
+    for (array_idx, (array_name, elements)) in symbolic_outputs.outputs.iter().enumerate() {
+        if array_idx > 0 {
+            writeln!(out)?;
+        }
+        write!(
+            out,
+            "  output '{array_name}': {} element(s) written",
+            elements.len()
+        )?;
+
+        for &(index, expr) in elements.iter().take(limit as usize) {
+            let expr_text = symbolic_outputs.arena.display_expr(expr);
+            write!(out, "\n    {array_name}[{index}] = {expr_text}")?;
+        }
+
+        let hidden_count = (elements.len() as u64).saturating_sub(limit);
+        if hidden_count > 0 {
+            write!(out, "\n    ... ({hidden_count} more)")?;
         }
     }
-}
-
-impl fmt::Display for OutputsRendering<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let written = match self.outputs {
-            Ok(written) if written.outputs.is_empty() => return write!(f, "  no outputs written"),
-            Ok(written) => written,
-            Err(why) => return write!(f, "  no outputs: {why}"),
-        };
-
-        let arrays = written.outputs.iter().enumerate();
-        for (position, (name, elements)) in arrays {
-            if position > 0 {
-                writeln!(f)?;
-            }
-            write!(
-                f,
-                "  output '{name}': {} element(s) written",
-                elements.len()
-            )?;
-
-            for &(index, expr) in elements.iter().take(self.limit as usize) {
-                let expr = written.arena.display_expr(expr);
-                write!(f, "\n    {name}[{index}] = {expr}")?;
-            }
-
-            let unshown = (elements.len() as u64).saturating_sub(self.limit);
-            if unshown > 0 {
-                write!(f, "\n    ... ({unshown} more)")?;
-            }
-        }
-        Ok(())
-    }
+    Ok(())
 }

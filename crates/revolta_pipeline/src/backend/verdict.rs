@@ -1,24 +1,21 @@
-//! What a backend established of a kernel's outputs against a spec.
+//! Symbolic equivalence verdicts.
 
 use std::fmt;
 
 use revolta_equivalence::EquivCheckReport;
 
-/// An output element: its array and index.
+/// An output element, identified by array name and flat index.
 pub type Element = (String, u64);
 
-/// What the equivalence branch established.
 pub type EquivalenceVerdict = Result<Equivalent, NotProved>;
 
-/// `checked` of the `total` written elements compared (a sampled check compares a prefix of
-/// each array), each proved equal.
+/// Counts of proved elements (`checked` is smaller than `total` when sampling).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Equivalent {
     pub checked: u64,
     pub total: u64,
 }
 
-/// Why outputs are not proved equal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotProved {
     Refuted {
@@ -50,12 +47,13 @@ impl fmt::Display for Equivalent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Equivalent { checked, total } = self;
 
-        match checked == total {
-            true => write!(f, "all {total} compared elements proved equivalent"),
-            false => write!(
+        if checked == total {
+            write!(f, "all {total} compared elements proved equivalent")
+        } else {
+            write!(
                 f,
                 "{checked} of {total} elements compared (sampled), each proved equivalent"
-            ),
+            )
         }
     }
 }
@@ -67,13 +65,13 @@ impl fmt::Display for NotProved {
                 f,
                 "{} element(s) refuted by a numeric counterexample{}",
                 elements.len(),
-                first(elements)
+                format_first_element(elements.first().map(|(a, i)| (a.as_str(), *i)))
             ),
             Self::Unproven { elements } => write!(
                 f,
                 "{} element(s) not proved equivalent and not refuted{}",
                 elements.len(),
-                first(elements)
+                format_first_element(elements.first().map(|(a, i)| (a.as_str(), *i)))
             ),
             Self::Failed { reason } => write!(f, "not decided: {reason}"),
             Self::IndexSetMismatch {
@@ -85,22 +83,16 @@ impl fmt::Display for NotProved {
                 "{array} does not have the same set of indices ({} never written{}, \
                  {} written outside it{})",
                 unwritten.len(),
-                first_index(array, unwritten),
+                format_first_element(unwritten.first().map(|&i| (array.as_str(), i))),
                 unexpected.len(),
-                first_index(array, unexpected)
+                format_first_element(unexpected.first().map(|&i| (array.as_str(), i)))
             ),
         }
     }
 }
 
-fn first(elements: &[Element]) -> String {
-    elements.first().map_or(String::new(), |(array, index)| {
+fn format_first_element(element: Option<(&str, u64)>) -> String {
+    element.map_or(String::new(), |(array, index)| {
         format!(", first {array}[{index}]")
     })
-}
-
-fn first_index(array: &str, indices: &[u64]) -> String {
-    indices
-        .first()
-        .map_or(String::new(), |index| format!(", first {array}[{index}]"))
 }

@@ -1,99 +1,88 @@
-//! What a backend made of a kernel: the canonical backend's report, the Lean backend's
-//! statements.
+//! Format the canonical solver's verification report and per-stage timings.
 
-use std::fmt;
+use std::fmt::{self, Write};
 
 use revolta_equivalence::EquivCheckReport;
 
-use crate::backend::{CanonicalSolution, LeanSolution};
-use crate::verify::KernelVerification;
+use crate::backend::CanonicalSolution;
+use crate::result::KernelVerification;
 
-/// The canonical backend's report on a kernel it verified: its time, the elements it checked,
-/// and every stage's time from parsing to deciding.
-pub struct CanonicalReport<'a> {
-    verification: &'a KernelVerification<CanonicalSolution>,
+pub fn format_canonical_report(verification: &KernelVerification<CanonicalSolution>) -> String {
+    let mut out = String::new();
+    write_canonical_report(&mut out, verification).expect("infallible String formatting");
+    out
 }
 
-impl KernelVerification<CanonicalSolution> {
-    /// The canonical backend's time, elements and stage times for this kernel.
-    pub fn report(&self) -> CanonicalReport<'_> {
-        CanonicalReport { verification: self }
-    }
-}
-
-impl fmt::Display for CanonicalReport<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let verification = self.verification;
-        let report = &verification.solution.report;
-        let decide = report.check_time().as_secs_f64();
-        let solve = verification.solve_time.as_secs_f64();
-
-        write!(f, "VC check: {solve:.3}s (decision procedure {decide:.3}s)")?;
-        write!(f, "  elements: {}", element_counts(report))?;
-
-        if report.check_iters.len() > 1 {
-            let iterations: Vec<String> = report
-                .check_iters
-                .iter()
-                .map(|d| format!("{:.3}", d.as_secs_f64()))
-                .collect();
-            let iterations = iterations.join(", ");
-            write!(f, "\n  decision procedure iterations (s): [{iterations}]")?;
-        }
-
-        write!(f, "\nEQUIVALENT (matches spec)\n")?;
-        stages(f, verification)
-    }
-}
-
-/// Checked elements out of the total (when sampled), and how many the decision procedure
-/// solved when elements equal up to their inputs shared a solve.
-fn element_counts(report: &EquivCheckReport) -> String {
-    let mut counts = match report.elements_checked == report.elements_total {
-        true => format!("{}", report.elements_total),
-        false => format!("{}/{}", report.elements_checked, report.elements_total),
-    };
-
-    if report.elements_solved < report.elements_checked {
-        counts.push_str(&format!(" ({} solved)", report.elements_solved));
-    }
-    counts
-}
-
-/// Each stage's seconds, in pipeline order: the frontend's four, then the canonical backend's.
-fn stages(
-    f: &mut fmt::Formatter<'_>,
+fn write_canonical_report(
+    out: &mut impl Write,
     verification: &KernelVerification<CanonicalSolution>,
 ) -> fmt::Result {
-    let frontend = &verification.kernel.run.times;
-    let solver = &verification.solution.times;
-    let report = &verification.solution.report;
-    let stages = [
-        ("parse", frontend.parse),
-        ("execute", frontend.execute),
-        ("graph", frontend.graph),
-        ("lift", frontend.lift),
-        ("unfold", solver.unfold),
-        ("rewrite", solver.rewrite),
-        ("pair", report.pair_time),
-        ("group", report.group_time),
-        ("decide", report.check_time()),
-    ];
+    let report = &verification.solution.equiv_report;
+    let decide_secs = report.check_time().as_secs_f64();
+    let solve_secs = verification.solve_time.as_secs_f64();
 
-    let line: Vec<String> = stages
-        .iter()
-        .map(|(name, time)| format!("{name} {:.3}s", time.as_secs_f64()))
-        .collect();
-    write!(f, "stages: {}", line.join("  "))
+    write!(
+        out,
+        "VC check: {solve_secs:.3}s (decision procedure {decide_secs:.3}s)  elements: "
+    )?;
+    write_element_counts(out, report)?;
+
+    if report.check_iters.len() > 1 {
+        write!(out, "\n  decision procedure iterations (s): [")?;
+        for (iter_idx, duration) in report.check_iters.iter().enumerate() {
+            if iter_idx > 0 {
+                write!(out, ", ")?;
+            }
+            write!(out, "{:.3}", duration.as_secs_f64())?;
+        }
+        write!(out, "]")?;
+    }
+
+    write!(out, "\nEQUIVALENT (matches spec)\n")?;
+    write_stage_timings(out, verification)
 }
 
-impl fmt::Display for LeanSolution {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let statements = self.challenge.statements;
-
-        match &self.proof {
-            Some(proof) => write!(f, "{statements} Lean statement(s); {proof}"),
-            None => write!(f, "{statements} Lean statement(s), not given to a prover"),
-        }
+fn write_element_counts(out: &mut impl Write, report: &EquivCheckReport) -> fmt::Result {
+    if report.elements_checked == report.elements_total {
+        write!(out, "{}", report.elements_total)?;
+    } else {
+        write!(out, "{}/{}", report.elements_checked, report.elements_total)?;
     }
+
+    // Show distinct solved count when identical outputs shared one solve.
+    if report.elements_solved < report.elements_checked {
+        write!(out, " ({} solved)", report.elements_solved)?;
+    }
+    Ok(())
+}
+
+fn write_stage_timings(
+    out: &mut impl Write,
+    verification: &KernelVerification<CanonicalSolution>,
+) -> fmt::Result {
+    let frontend_times = &verification.kernel.stage_times;
+    let solver_times = &verification.solution.prep_times;
+    let equiv_report = &verification.solution.equiv_report;
+    let timings = [
+        ("parse", frontend_times.parse),
+        ("execute", frontend_times.execute),
+        ("graph", frontend_times.graph),
+        ("lift", frontend_times.lift),
+        ("unfold", solver_times.unfold),
+        ("rewrite", solver_times.rewrite),
+        ("pair", equiv_report.pair_time),
+        ("group", equiv_report.group_time),
+        ("decide", equiv_report.check_time()),
+    ];
+
+    write!(out, "stages:")?;
+    for (stage_idx, (stage_name, duration)) in timings.iter().enumerate() {
+        let separator = if stage_idx == 0 { " " } else { "  " };
+        write!(
+            out,
+            "{separator}{stage_name} {:.3}s",
+            duration.as_secs_f64()
+        )?;
+    }
+    Ok(())
 }

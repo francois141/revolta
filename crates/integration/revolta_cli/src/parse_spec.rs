@@ -13,8 +13,8 @@ pub(crate) fn parse_spec_input(
         .map(|s| parse_dim(s))
         .collect::<Result<_, _>>()?;
     let source = match spec {
-        Some(argument) => SpecSource::PathOrText(argument.to_string()),
-        None => SpecSource::Launch,
+        Some(argument) => SpecSource::SpecTextOrFilePath(argument.to_string()),
+        None => SpecSource::FromLaunchFile,
     };
     Ok(SpecInput { source, dims })
 }

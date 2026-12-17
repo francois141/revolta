@@ -1,5 +1,4 @@
-//! AMD gfx950 assembly: `revolta_amd_analysis` runs workgroup 0 of the kernel and records its
-//! event graph (its LDS accesses, waits and barriers).
+//! Execute workgroup 0 of an AMD gfx950 kernel and record its event graph.
 
 use revolta_amd_analysis::frontend::parse::parse_kernel;
 use revolta_amd_analysis::{AmdAnalysisConfig, Terminal, analyze};
@@ -7,7 +6,7 @@ use revolta_common::logging::info;
 use revolta_common::timing::timed;
 use serde_json::{Map, Value};
 
-use super::{FrontendError, KernelExecution, kernel_name};
+use super::{FrontendError, KernelExecution, select_kernel_name};
 
 /// The default kernel is the source's only `.amdhsa_kernel` descriptor.
 pub(super) fn execute(
@@ -16,31 +15,37 @@ pub(super) fn execute(
     launch: &Map<String, Value>,
 ) -> Result<KernelExecution, FrontendError> {
     let config = AmdAnalysisConfig::from_launch(launch).map_err(FrontendError::Launch)?;
-    let name = kernel_name(kernel, || descriptors(source))?;
+    let selected_kernel = select_kernel_name(kernel, || parse_kernel_descriptors(source))?;
 
-    let (parsed, parse) = timed(|| parse_kernel(source, &name));
-    let parsed = parsed.map_err(|message| FrontendError::Parse {
+    let (parsed_kernel, parse) = timed(|| parse_kernel(source, &selected_kernel));
+    let parsed_kernel = parsed_kernel.map_err(|message| FrontendError::Parse {
         title: "AMD assembly parse error".into(),
         message: Some(message),
         span: None,
     })?;
 
-    let (x, y, z) = config.launch.workgroup_size;
+    let (wg_x, wg_y, wg_z) = config.launch.workgroup_size;
 
     info!(
-        "[analysis] AMD kernel '{name}': running workgroup 0 ({x}x{y}x{z} work-items) and \
-         extracting its event graph"
+        "[analysis] AMD kernel '{selected_kernel}': running workgroup 0 ({wg_x}x{wg_y}x{wg_z} \
+         work-items) and extracting its event graph"
     );
 
-    let (result, execute) =
-        timed(|| analyze(&parsed, &config.launch, &config.kernarg, &config.arrays));
-    let result = result.map_err(|e| FrontendError::Analysis(e.to_string()))?;
+    let (analysis, execute) = timed(|| {
+        analyze(
+            &parsed_kernel,
+            &config.launch,
+            &config.kernarg,
+            &config.arrays,
+        )
+    });
+    let analysis = analysis.map_err(|e| FrontendError::Analysis(e.to_string()))?;
 
-    let written = result
+    let outputs = analysis
         .symbolic_outputs
-        .ok_or_else(|| match &result.terminal {
+        .ok_or_else(|| match &analysis.terminal {
             Terminal::Aborted { wave, pc, error } => {
-                let opcode = parsed
+                let opcode = parsed_kernel
                     .instructions
                     .get(pc.0 as usize)
                     .map_or("?", |instruction| instruction.opcode.as_str());
@@ -54,15 +59,15 @@ pub(super) fn execute(
         });
 
     Ok(KernelExecution {
-        outputs: written,
-        graph: result.graph,
+        outputs,
+        graph: analysis.graph,
         parse,
         execute,
     })
 }
 
-/// The kernels `source`'s `.amdhsa_kernel` descriptors name.
-fn descriptors(source: &str) -> Vec<String> {
+// Kernel names declared by `.amdhsa_kernel` directives.
+fn parse_kernel_descriptors(source: &str) -> Vec<String> {
     source
         .lines()
         .filter_map(|line| {

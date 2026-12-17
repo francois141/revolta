@@ -1,16 +1,14 @@
-//! Stage 4, the spec at concrete dims: the reference every backend checks a kernel's outputs
-//! against.
+//! Parse, instantiate, unfold, and check array footprints for specs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
+use revolta_common::span::Span;
 use revolta_expr::SymbolicOutputs;
 use revolta_expr::lower::Lowering;
-use revolta_spec::{InstantiateErrorKind, OutputSpec, ParsedSpec, SpecEnv, SpecError};
+use revolta_spec::{InstantiateErrorKind, OutputSpec, SpecEnv, SpecError};
 
-use crate::backend::NotProved;
-
-/// A spec at concrete dims: for each array it defines, the value of every element.
+/// Parsed specification instantiated at concrete dimensions.
 #[derive(Debug)]
 pub struct Spec {
     env: SpecEnv,
@@ -24,23 +22,44 @@ pub enum InvalidSpec {
     NoOutputs,
 }
 
-impl Spec {
-    pub(crate) fn new(
-        parsed: &ParsedSpec,
-        dims: &HashMap<String, u64>,
-    ) -> Result<Self, InvalidSpec> {
-        let (env, outputs) =
-            revolta_spec::instantiate(parsed, dims).map_err(InvalidSpec::Instantiate)?;
+pub(crate) enum SpecBuildError {
+    Parse { message: String, span: Option<Span> },
+    Invalid(InvalidSpec),
+}
 
-        let mut arrays: Vec<String> = Vec::new();
-        for output in &parsed.outputs {
+pub(crate) enum IndexCheckError {
+    Footprint(String),
+    Mismatch {
+        array: String,
+        unwritten: Vec<u64>,
+        unexpected: Vec<u64>,
+    },
+}
+
+impl Spec {
+    pub(crate) fn parse(
+        spec_text: &str,
+        dims: &HashMap<String, u64>,
+    ) -> Result<Self, SpecBuildError> {
+        let parsed_spec =
+            revolta_spec::parse_spec(spec_text).map_err(|err| SpecBuildError::Parse {
+                message: err.error.to_string(),
+                span: err.span,
+            })?;
+
+        let (env, outputs) = revolta_spec::instantiate(&parsed_spec, dims)
+            .map_err(|err| SpecBuildError::Invalid(InvalidSpec::Instantiate(err)))?;
+
+        // Collect each output array name once while keeping declaration order.
+        let mut arrays = Vec::new();
+        for output in &parsed_spec.outputs {
             if !arrays.contains(&output.array) {
                 arrays.push(output.array.clone());
             }
         }
 
         if arrays.is_empty() {
-            return Err(InvalidSpec::NoOutputs);
+            return Err(SpecBuildError::Invalid(InvalidSpec::NoOutputs));
         }
 
         Ok(Self {
@@ -50,80 +69,69 @@ impl Spec {
         })
     }
 
-    /// The arrays the spec defines, in declaration order: the arrays a kernel is checked on.
-    pub fn arrays(&self) -> &[String] {
+    // Output array names in declaration order.
+    pub(crate) fn arrays(&self) -> &[String] {
         &self.arrays
     }
 
-    /// The spec's elements under `lowering`: every one, or the first `sample` of each array
-    /// (a Sum-heavy spec over a big footprint is impractical to unroll).
+    // Passing `sample = 0` unfolds every element in the spec.
     pub(crate) fn unfold(
         &self,
         sample: u64,
         lowering: Lowering,
     ) -> Result<SymbolicOutputs, SpecError> {
-        let full = revolta_spec::unfold(&self.outputs, &self.env, sample)?;
-
-        Ok(full.lower_as(lowering)?)
+        let unfolded = revolta_spec::unfold(&self.outputs, &self.env, sample)?;
+        Ok(unfolded.lower_as(lowering)?)
     }
 
-    /// `kernel` writes exactly the spec's indices of each array, else the first it does not:
-    /// each spec output defines every flat index of its shape but its `unwritten` elements.
-    pub(crate) fn same_indices(&self, kernel: &SymbolicOutputs) -> Result<(), NotProved> {
-        let footprint = revolta_spec::footprint(&self.outputs, &self.env).map_err(|e| {
-            let reason = format!("building spec: {e}");
-            NotProved::Failed { reason }
-        })?;
+    pub(crate) fn verify_output_indices(
+        &self,
+        kernel_outputs: &SymbolicOutputs,
+    ) -> Result<(), IndexCheckError> {
+        let footprint = revolta_spec::footprint(&self.outputs, &self.env)
+            .map_err(|err| IndexCheckError::Footprint(format!("building spec: {err}")))?;
 
-        let mismatch_of = |name: &String| {
-            let mut expected: Vec<u64> = footprint
+        // Compare expected spec indices against kernel-written indices for each output array.
+        for array_name in &self.arrays {
+            let expected_indices: BTreeSet<u64> = footprint
                 .iter()
-                .filter(|(array, _)| array == name)
+                .filter(|(array, _)| array == array_name)
                 .flat_map(|(_, indices)| indices.iter().copied())
                 .collect();
 
-            expected.sort_unstable();
-            expected.dedup();
-
-            let written: Vec<u64> = kernel
+            let written_indices: BTreeSet<u64> = kernel_outputs
                 .outputs
                 .iter()
-                .find(|(array, _)| array == name)
-                .map_or_else(Vec::new, |(_, elements)| {
-                    elements.iter().map(|&(index, _)| index).collect()
+                .find(|(array, _)| array == array_name)
+                .into_iter()
+                .flat_map(|(_, elements)| elements.iter().map(|&(index, _)| index))
+                .collect();
+
+            let unwritten: Vec<u64> = expected_indices
+                .difference(&written_indices)
+                .copied()
+                .collect();
+            let unexpected: Vec<u64> = written_indices
+                .difference(&expected_indices)
+                .copied()
+                .collect();
+            if !unwritten.is_empty() || !unexpected.is_empty() {
+                return Err(IndexCheckError::Mismatch {
+                    array: array_name.clone(),
+                    unwritten,
+                    unexpected,
                 });
-
-            let unwritten = absent_from(&expected, &written);
-            let unexpected = absent_from(&written, &expected);
-            let same_indices = unwritten.is_empty() && unexpected.is_empty();
-
-            (!same_indices).then(|| NotProved::IndexSetMismatch {
-                array: name.clone(),
-                unwritten,
-                unexpected,
-            })
-        };
-
-        match self.arrays.iter().find_map(mismatch_of) {
-            Some(mismatch) => Err(mismatch),
-            None => Ok(()),
+            }
         }
-    }
-}
 
-/// The `indices` that `sorted`, in ascending order, does not hold.
-fn absent_from(indices: &[u64], sorted: &[u64]) -> Vec<u64> {
-    indices
-        .iter()
-        .copied()
-        .filter(|index| sorted.binary_search(index).is_err())
-        .collect()
+        Ok(())
+    }
 }
 
 impl fmt::Display for InvalidSpec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Instantiate(e) => write!(f, "{e}"),
+            Self::Instantiate(err) => write!(f, "{err}"),
             Self::NoOutputs => write!(f, "spec declares no output equations to check"),
         }
     }

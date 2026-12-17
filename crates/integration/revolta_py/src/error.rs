@@ -34,8 +34,8 @@ pub(crate) fn to_py_error(err: PipelineError) -> PyErr {
     let message = err.to_string();
 
     match err {
-        PipelineError::GraphCheck(_) => GraphCheckError::new_err(message),
-        PipelineError::Equivalence { .. } => EquivalenceError::new_err(message),
+        PipelineError::GraphCheckFailed(_) => GraphCheckError::new_err(message),
+        PipelineError::EquivalenceFailed { .. } => EquivalenceError::new_err(message),
         _ => RevoltaError::new_err(message),
     }
 }
