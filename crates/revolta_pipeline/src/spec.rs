@@ -8,18 +8,20 @@ use revolta_expr::SymbolicOutputs;
 use revolta_expr::lower::Lowering;
 use revolta_spec::{InstantiateErrorKind, OutputSpec, SpecEnv, SpecError};
 
-/// Parsed specification instantiated at concrete dimensions.
-#[derive(Debug)]
-pub struct Spec {
-    env: SpecEnv,
-    outputs: Vec<OutputSpec>,
-    arrays: Vec<String>,
-}
-
 #[derive(Debug)]
 pub enum InvalidSpec {
     Instantiate(InstantiateErrorKind),
     NoOutputs,
+}
+
+// Parsed specification instantiated at concrete dimensions.
+#[derive(Debug)]
+pub(crate) struct Spec {
+    env: SpecEnv,
+    outputs: Vec<OutputSpec>,
+
+    // Output array names in declaration order.
+    pub(crate) arrays: Vec<String>,
 }
 
 pub(crate) enum SpecBuildError {
@@ -37,7 +39,7 @@ pub(crate) enum IndexCheckError {
 }
 
 impl Spec {
-    pub(crate) fn parse(
+    pub(crate) fn parse_and_instantiate_spec(
         spec_text: &str,
         dims: &HashMap<String, u64>,
     ) -> Result<Self, SpecBuildError> {
@@ -67,21 +69,6 @@ impl Spec {
             outputs,
             arrays,
         })
-    }
-
-    // Output array names in declaration order.
-    pub(crate) fn arrays(&self) -> &[String] {
-        &self.arrays
-    }
-
-    // Passing `sample = 0` unfolds every element in the spec.
-    pub(crate) fn unfold(
-        &self,
-        sample: u64,
-        lowering: Lowering,
-    ) -> Result<SymbolicOutputs, SpecError> {
-        let unfolded = revolta_spec::unfold(&self.outputs, &self.env, sample)?;
-        Ok(unfolded.lower_as(lowering)?)
     }
 
     pub(crate) fn verify_output_indices(
@@ -125,6 +112,15 @@ impl Spec {
         }
 
         Ok(())
+    }
+
+    pub(crate) fn unfold_spec_to_symbolic_outputs(
+        &self,
+        sample_limit: Option<u64>,
+        lowering: Lowering,
+    ) -> Result<SymbolicOutputs, SpecError> {
+        let unfolded = revolta_spec::unfold(&self.outputs, &self.env, sample_limit.unwrap_or(0))?;
+        Ok(unfolded.lower_as(lowering)?)
     }
 }
 

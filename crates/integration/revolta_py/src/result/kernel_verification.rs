@@ -3,9 +3,7 @@
 use std::time::Duration;
 
 use pyo3::prelude::*;
-use revolta_pipeline::{
-    AnalyzedKernel, CanonicalSolution, KernelVerification, LeanSolution, format_canonical_report,
-};
+use revolta_pipeline::{AnalyzedKernel, CanonicalSolution, KernelVerification, LeanSolution};
 use serde::Serialize;
 
 use super::lean_proof::LeanProofPy;
@@ -49,7 +47,7 @@ impl KernelVerificationPy {
         SolverResult {
             backend: "canonical",
             spec_verdict,
-            solver_report: format_canonical_report(&verification),
+            solver_report: verification.format_report(),
             lean_module: None,
             statement_count: None,
             proof: None,

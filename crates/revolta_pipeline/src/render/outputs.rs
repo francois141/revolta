@@ -4,12 +4,17 @@ use std::fmt::{self, Write};
 
 use revolta_expr::SymbolicOutputs;
 
+use crate::result::AnalyzedKernel;
+
 pub const DEFAULT_OUTPUTS_SHOWN: u64 = 8;
 
-pub fn format_outputs(outputs: &Result<SymbolicOutputs, String>, limit: u64) -> String {
-    let mut out = String::new();
-    write_outputs(&mut out, outputs, limit).expect("infallible String formatting");
-    out
+impl AnalyzedKernel {
+    pub fn format_outputs(&self, max_elements_per_array: u64) -> String {
+        let mut out = String::new();
+        write_outputs(&mut out, &self.outputs, max_elements_per_array)
+            .expect("infallible String formatting");
+        out
+    }
 }
 
 fn write_outputs(

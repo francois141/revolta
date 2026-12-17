@@ -1,9 +1,9 @@
-//! Subcommand orchestration calling `revolta_pipeline::verify_race` and `verify_kernel`.
+//! Subcommand orchestration calling `revolta_pipeline` verification entry points.
 
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use revolta_pipeline::{verify_kernel, verify_race};
+use revolta_pipeline::{verify_kernel_canonical, verify_kernel_lean, verify_race};
 
 use crate::cli::{KernelArgs, VerifyKernelArgs};
 use crate::error::{emit_error, report_pipeline_failure};
@@ -35,7 +35,7 @@ pub(crate) fn cmd_verify_kernel(
             Ok(backend) => backend,
             Err(err) => return emit_error(out, &err),
         };
-        match verify_kernel(&input, &spec, &backend) {
+        match verify_kernel_lean(&input, &spec, &backend) {
             Ok(verified) => report_lean_extracted(
                 out,
                 &args.kernel_args,
@@ -46,7 +46,7 @@ pub(crate) fn cmd_verify_kernel(
         }
     } else {
         let backend = parse_canonical_backend(&args.canonical_backend_args);
-        match verify_kernel(&input, &spec, &backend) {
+        match verify_kernel_canonical(&input, &spec, &backend) {
             Ok(verified) => report_canonical_verified(out, &args.kernel_args, &verified),
             Err(err) => report_pipeline_failure(out, &args.kernel_args, err),
         }

@@ -10,7 +10,9 @@ use revolta_expr::SymbolicOutputs;
 use revolta_expr::lower::Lowering;
 use revolta_graph::{EventGraph, GraphConclusion, check_graph};
 
-use crate::backend::{Backend, NotProved};
+use crate::backend::{
+    Backend, CanonicalBackend, CanonicalSolution, LeanBackend, LeanSolution, NotProved,
+};
 use crate::error::PipelineError;
 use crate::frontend::Isa;
 use crate::input::{KernelInput, ResolvedSpec, SpecInput, read_file, read_file_if_exists};
@@ -23,8 +25,23 @@ pub fn verify_race(kernel_input: &KernelInput) -> Result<AnalyzedKernel, Pipelin
     execute_and_check_graph(kernel_input, &launch, Lowering::Folded)
 }
 
-/// Check a kernel for race freedom and verify its outputs against `spec_input` using `backend`.
-pub fn verify_kernel<B: Backend>(
+pub fn verify_kernel_canonical(
+    kernel_input: &KernelInput,
+    spec_input: &SpecInput,
+    backend: &CanonicalBackend,
+) -> Result<KernelVerification<CanonicalSolution>, PipelineError> {
+    verify_kernel(kernel_input, spec_input, backend)
+}
+
+pub fn verify_kernel_lean(
+    kernel_input: &KernelInput,
+    spec_input: &SpecInput,
+    backend: &LeanBackend,
+) -> Result<KernelVerification<LeanSolution>, PipelineError> {
+    verify_kernel(kernel_input, spec_input, backend)
+}
+
+fn verify_kernel<B: Backend>(
     kernel_input: &KernelInput,
     spec_input: &SpecInput,
     backend: &B,
@@ -60,7 +77,7 @@ fn load_spec(spec_input: &SpecInput, launch: &LaunchFile) -> Result<Spec, Pipeli
         } => parse_spec_file(&spec_text, spec_path, &dims),
         ResolvedSpec::TextOrPath { spec_arg, dims } => {
             // Try parsing as inline spec text first to avoid unnecessary disk lookups.
-            match Spec::parse(&spec_arg, &dims) {
+            match Spec::parse_and_instantiate_spec(&spec_arg, &dims) {
                 Ok(spec) => Ok(spec),
                 Err(SpecBuildError::Invalid(invalid)) => Err(PipelineError::InvalidSpec(invalid)),
                 Err(SpecBuildError::Parse { message, span }) => {
@@ -91,7 +108,7 @@ fn parse_spec_file(
     spec_path: PathBuf,
     dims: &HashMap<String, u64>,
 ) -> Result<Spec, PipelineError> {
-    Spec::parse(spec_text, dims).map_err(|err| match err {
+    Spec::parse_and_instantiate_spec(spec_text, dims).map_err(|err| match err {
         SpecBuildError::Parse { message, span } => PipelineError::from_parse_error(
             "spec parse error",
             Some(message),

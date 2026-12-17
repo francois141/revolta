@@ -16,11 +16,17 @@ pub struct AnalyzedKernel {
 
     pub outputs: Result<SymbolicOutputs, String>,
 
-    /// Event graph recorded during execution (only a prefix if execution aborted).
+    /// Only a prefix if execution aborted.
     pub graph: EventGraph,
 
     pub graph_report: GraphReport,
     pub stage_times: StageTimes,
+}
+
+pub struct KernelVerification<S> {
+    pub kernel: AnalyzedKernel,
+    pub solution: S,
+    pub solve_time: Duration,
 }
 
 /// Time spent in each stage before solving (`execute` includes frontend IR lowering).
@@ -30,12 +36,6 @@ pub struct StageTimes {
     pub execute: Duration,
     pub graph: Duration,
     pub lift: Duration,
-}
-
-pub struct KernelVerification<S> {
-    pub kernel: AnalyzedKernel,
-    pub solution: S,
-    pub solve_time: Duration,
 }
 
 impl fmt::Debug for AnalyzedKernel {

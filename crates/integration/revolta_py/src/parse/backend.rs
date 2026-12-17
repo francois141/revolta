@@ -85,8 +85,13 @@ fn build_lean_backend(py: Python<'_>, args: LeanArgs) -> PyResult<LeanBackend> {
         args.max_turns,
     )
     .map_err(to_revolta_error)?;
-    let prover = LeanProver::new(output_dir, args.lean_project.as_deref(), agent, tool_server)
-        .map_err(to_revolta_error)?;
+    let prover = LeanProver::resolve_project_and_create_lean_prover(
+        output_dir,
+        args.lean_project.as_deref(),
+        agent,
+        tool_server,
+    )
+    .map_err(to_revolta_error)?;
 
     LeanBackend::new(tolerance, input_bound, Some(prover)).map_err(to_revolta_error)
 }

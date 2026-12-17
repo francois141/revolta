@@ -7,10 +7,13 @@ use revolta_equivalence::EquivCheckReport;
 use crate::backend::CanonicalSolution;
 use crate::result::KernelVerification;
 
-pub fn format_canonical_report(verification: &KernelVerification<CanonicalSolution>) -> String {
-    let mut out = String::new();
-    write_canonical_report(&mut out, verification).expect("infallible String formatting");
-    out
+impl KernelVerification<CanonicalSolution> {
+    /// Format element counts, verdict, and per-stage timings.
+    pub fn format_report(&self) -> String {
+        let mut out = String::new();
+        write_canonical_report(&mut out, self).expect("infallible String formatting");
+        out
+    }
 }
 
 fn write_canonical_report(
