@@ -1,6 +1,7 @@
 //! The resolved spec: every name classified, every tensor-level expression rewritten as a
 //! formula for one element. Instantiation and unfolding read only this form.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use revolta_common::span::Span;
@@ -29,16 +30,30 @@ name_type!(
     /// An input, index, output or intermediate tensor.
     TensorName
 );
-name_type!(
-    /// A variable ranging over one axis: a definition's subscript or a reduction's `for`.
-    IndexVar
-);
-impl IndexVar {
-    /// The variable as the spec writes it, without the suffix that keeps each binding of
-    /// a name apart.
-    pub fn written(&self) -> IndexVar {
-        let name = self.0.split('#').next().unwrap_or(&self.0);
-        IndexVar(name.to_string())
+/// A variable ranging over one axis: a definition's subscript or a reduction's `for`.
+/// Each binding has its own `id`, so a name bound twice gives two variables; `name` is
+/// the name the spec writes, or a hint for a variable lowering introduces.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IndexVar {
+    pub name: String,
+    pub id: u32,
+}
+
+impl fmt::Display for IndexVar {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+/// A supply of index variables, each with an id no other has.
+#[derive(Debug, Default)]
+pub struct Fresh(u32);
+
+impl Fresh {
+    pub fn var(&mut self, name: &str) -> IndexVar {
+        self.0 += 1;
+        let name = name.to_string();
+        IndexVar { name, id: self.0 }
     }
 }
 
@@ -84,6 +99,17 @@ pub struct Definition {
     pub vars: Vec<IndexVar>,
     pub shape: Vec<Option<IndexExpr>>,
     pub body: SpecExpr,
+}
+
+impl Definition {
+    /// Each variable bound to its position in `index`, one per axis.
+    pub fn bindings(&self, index: &[i64]) -> HashMap<IndexVar, i64> {
+        self.vars
+            .iter()
+            .cloned()
+            .zip(index.iter().copied())
+            .collect()
+    }
 }
 
 /// What must hold of some extents once dims have values.
@@ -185,6 +211,14 @@ fn floor_div(left: i64, right: i64) -> Option<i64> {
 impl IndexExpr {
     pub fn binary(op: IndexOp, left: Self, right: Self) -> Self {
         Self::Binary(op, Box::new(left), Box::new(right))
+    }
+
+    pub fn children(&self) -> Vec<&IndexExpr> {
+        match self {
+            Self::Int(_) | Self::Var(_) | Self::Dim(_) => Vec::new(),
+            Self::Read { indices, .. } => indices.iter().collect(),
+            Self::Binary(_, left, right) => vec![left, right],
+        }
     }
 }
 
@@ -318,6 +352,19 @@ pub enum Comparison {
     NotEqual,
 }
 
+impl Comparison {
+    pub fn holds<T: PartialOrd>(self, lhs: T, rhs: T) -> bool {
+        match self {
+            Self::Greater => lhs > rhs,
+            Self::GreaterEq => lhs >= rhs,
+            Self::Less => lhs < rhs,
+            Self::LessEq => lhs <= rhs,
+            Self::Equal => lhs == rhs,
+            Self::NotEqual => lhs != rhs,
+        }
+    }
+}
+
 /// `lhs op rhs`: a truth value, never itself a value.
 #[derive(Debug, Clone)]
 pub struct Condition {
@@ -366,6 +413,23 @@ pub enum SpecExpr {
 }
 
 impl SpecExpr {
+    /// The integers this value reads directly: a subscript, a range bound, or the integer
+    /// it is.
+    pub fn integers(&self) -> Vec<&IndexExpr> {
+        match self {
+            Self::Integer(index) => vec![index],
+            Self::Read { indices, .. } => indices.iter().collect(),
+            Self::Reduce(reduction) => vec![&reduction.start, &reduction.end],
+            Self::Int(_)
+            | Self::Real(_)
+            | Self::Param(_)
+            | Self::Unary(..)
+            | Self::Binary(..)
+            | Self::Where(_)
+            | Self::Unwritten => Vec::new(),
+        }
+    }
+
     /// The values this one is built from; integers are not values.
     pub fn children(&self) -> Vec<&SpecExpr> {
         match self {

@@ -72,8 +72,8 @@ An expression is either an integer (built from integer literals, dims, index var
 bounds must be built from dims and integer literals. Integers are 64-bit, and one that
 overflows is an error.
 
-Builtins: `exp`, `log`, `sqrt`, `abs`, `sign`, `erf`, `tanh`, `popc`, `min(a, b)`,
-`max(a, b)` and `where(condition, then, otherwise)`. A `where` whose condition compares
+Builtins: `exp`, `log`, `sqrt`, `abs`, `sign`, `erf`, `popc`, `min(a, b)`,
+`max(a, b)`, `matmul(a, b)` (the same as `a @ b`) and `where(condition, then, otherwise)`. A `where` whose condition compares
 integers is decided while unfolding, so the branch it does not take may read past a
 tensor.
 
@@ -125,8 +125,8 @@ softplus(x, threshold=20) = where(x > threshold, x, log(1 + exp(x)))
 A function applies elementwise to tensors of any shape, and sees only its parameters and
 other functions. Arguments bind as in Python: positional ones first, none given twice.
 The prelude, [`prelude.rvspec`](src/resolve/prelude.rvspec), defines
-`relu`, `sigmoid`, `silu`, `softplus`, `gelu` and `gelu_tanh`. A spec cannot redefine a
-builtin or a prelude function.
+`tanh`, `relu`, `sigmoid`, `silu`, `softplus`, `gelu` and `gelu_tanh`. A spec cannot
+redefine a builtin or a prelude function, and cannot bind `range` or `unwritten`.
 
 ### Lines and comments
 
@@ -142,9 +142,11 @@ reads, nest at most 128 levels. An element's formula has at most 100,000 nodes.
 ### Errors
 
 Each error is located at its cause. Besides syntax errors, a spec is rejected when it
-declares no output, a name is unknown, defined twice or reserved by the language, an
-input or intermediate is never read, an output is never defined, shapes do not broadcast,
-or a bare `for` has no range to infer.
+declares no output, a name is unknown, defined twice or reserved by the language, a
+`for` variable reuses a name already visible where it is bound, a function is used as a
+value, an input or intermediate is never read, an output is never defined, shapes do not
+broadcast, or a bare `for` has no range to infer. When several outputs are never defined
+or several names never read, the error names the first in the source.
 
 ## How it works
 
@@ -159,8 +161,8 @@ source ──parse──▶ SpecAst ──resolve──▶ Spec ──instantiat
 | `src/lib.rs` | The public API and the stages in order. |
 | `src/syntax/` | `lexer.rs` turns text into tokens and decides where statements end; `parser.rs` builds the syntax tree of `ast.rs`. No names are resolved here. |
 | `src/resolve/mod.rs` | Walks the statements: declarations, functions, definitions, and the final checks for outputs never defined and names never read. |
-| `src/resolve/scope.rs` | What each name refers to. |
-| `src/resolve/check/` | Expressions to typed terms: names resolved, shapes computed, ranges inferred. `calls.rs` checks builtins, methods, and calls to prelude and spec functions. |
+| `src/resolve/scope.rs` | What each name refers to: the globals every statement sees, and the variables and arguments bound around an expression. |
+| `src/resolve/check/` | Expressions to typed terms: names resolved, shapes computed, ranges inferred. `builtin.rs` lists the builtins and reserved names; `calls.rs` checks calls to builtins and to prelude and spec functions; `methods.rs` checks `.T`, `.permute` and `.reshape`. |
 | `src/resolve/term.rs` | Typed terms, and the shape rules of the operations that build them; `shape.rs` compares extents. |
 | `src/resolve/lower.rs` | A tensor-level term to the formula for one element, given an index per axis. |
 | `src/resolve/formula.rs` | Checks on a lowered formula: where `unwritten` appears, and how deeply an element's computation nests. |
@@ -175,7 +177,7 @@ source ──parse──▶ SpecAst ──resolve──▶ Spec ──instantiat
 ```rust
 let spec = revolta_spec::compile(source)?;              // parse and resolve once
 let instance = revolta_spec::instantiate(&spec, &dims, &indices)?;
-let outputs = revolta_spec::unfold(&instance, 0)?;      // 0 keeps every element
+let outputs = revolta_spec::unfold(&instance, Sample::All)?;
 ```
 
 `extract_expressions(source, &dims, &indices)` runs all three.

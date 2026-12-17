@@ -7,7 +7,9 @@ use revolta_expr::lower::LowerError;
 use revolta_expr::symbolic_full::NanError;
 
 use crate::core::{DimName, IndexVar, TensorName};
-use crate::limits::MAX_EXPONENT;
+use crate::limits::{
+    MAX_CHECKED_EXPRESSIONS, MAX_ELEMENT_DEPTH, MAX_EXPONENT, MAX_FOR_CLAUSES, MAX_FORMULA_NODES,
+};
 
 #[derive(Debug)]
 pub struct SpecError {
@@ -64,25 +66,52 @@ impl From<LowerError> for SpecError {
     }
 }
 
+/// How many arguments a function takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arity {
+    Exactly(usize),
+    AtMost(usize),
+    Between(usize, usize),
+}
+
+/// What a name that cannot be defined already is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameKind {
+    Input,
+    Index,
+    Dim,
+    Param,
+    Function,
+}
+
 #[derive(Debug)]
 pub enum ErrorKind {
     // Syntax.
     UnexpectedChar(char),
     InvalidNumber(String),
-    TooDeep,
-    TooLarge,
     UnexpectedToken {
         expected: String,
         found: String,
     },
 
+    // Limits on a spec's size.
+    TooDeep,
+    TooManyForClauses,
+    DefinitionsTooDeep,
+    TooLarge,
+    TooMuchChecking,
+
     // Names and shapes.
     UnknownName(String),
     DuplicateName(String),
+    ReservedName(String),
     UnknownFunction(String),
+    UnknownMethod(String),
+    FunctionAsValue(String),
+    MisplacedRange,
     ArgumentCount {
         function: String,
-        expected: String,
+        expected: Arity,
         found: usize,
     },
     UnknownKeyword {
@@ -100,9 +129,12 @@ pub enum ErrorKind {
     },
     NoOutputs,
     MissingDefinition(TensorName),
-    UsedBeforeDefinition(String),
+    UsedBeforeDefinition(TensorName),
     Unused(String),
-    NotDefinable(String),
+    NotDefinable {
+        name: String,
+        kind: NameKind,
+    },
     DefinitionArity {
         tensor: TensorName,
         rank: usize,
@@ -129,7 +161,7 @@ pub enum ErrorKind {
         first: String,
         second: String,
     },
-    UnknownShape(String),
+    UnknownShape(TensorName),
     TwoTensorSubscripts,
     ReorderedGather,
     SubscriptedExpression,
@@ -139,6 +171,7 @@ pub enum ErrorKind {
     ConditionNotComparison,
     MisplacedTuple,
     MisplacedGenerator,
+    GeneratorWithArguments,
     InvalidExponent,
     DependentMeanRange,
     MisplacedUnwritten,
@@ -209,25 +242,57 @@ impl fmt::Display for ErrorKind {
         match self {
             Self::UnexpectedChar(c) => write!(f, "unexpected character '{c}'"),
             Self::InvalidNumber(text) => write!(f, "invalid number '{text}'"),
-            Self::TooDeep => write!(f, "the expression nests too deeply"),
+            Self::TooDeep => write!(
+                f,
+                "the expression, with the functions it calls, nests too deeply"
+            ),
+            Self::TooManyForClauses => write!(
+                f,
+                "a reduction takes at most {MAX_FOR_CLAUSES} 'for' clauses"
+            ),
+            Self::DefinitionsTooDeep => write!(
+                f,
+                "an element reads through more than {MAX_ELEMENT_DEPTH} levels of definitions"
+            ),
             Self::TooLarge => write!(
                 f,
-                "one element of this definition expands to a formula too large to check"
+                "an element's formula has more than {MAX_FORMULA_NODES} nodes"
+            ),
+            Self::TooMuchChecking => write!(
+                f,
+                "checking visits more than {MAX_CHECKED_EXPRESSIONS} expressions, counting a \
+                 function's body once per call"
             ),
             Self::UnexpectedToken { expected, found } => {
                 write!(f, "expected {expected}, found {found}")
             }
             Self::UnknownName(name) => write!(f, "'{name}' is not declared or defined"),
             Self::DuplicateName(name) => write!(f, "'{name}' is declared or defined twice"),
+            Self::ReservedName(name) => {
+                write!(
+                    f,
+                    "'{name}' is reserved by the language, so it cannot be bound"
+                )
+            }
             Self::UnknownFunction(name) => write!(f, "unknown function '{name}'"),
+            Self::UnknownMethod(name) => write!(f, "a tensor has no method or attribute '.{name}'"),
+            Self::FunctionAsValue(name) => {
+                write!(f, "'{name}' is a function, so it must be called")
+            }
+            Self::MisplacedRange => {
+                write!(f, "'range' can only follow 'in' in a 'for' clause")
+            }
             Self::ArgumentCount {
                 function,
                 expected,
                 found,
-            } => write!(
-                f,
-                "'{function}' takes {expected} arguments, but {found} were given"
-            ),
+            } => {
+                let given = match found {
+                    1 => "1 was".to_string(),
+                    n => format!("{n} were"),
+                };
+                write!(f, "'{function}' takes {expected}, but {given} given")
+            }
             Self::UnknownKeyword { function, keyword } => {
                 write!(f, "'{function}' has no argument '{keyword}'")
             }
@@ -249,10 +314,9 @@ impl fmt::Display for ErrorKind {
                 write!(f, "'{name}' is read before its definition")
             }
             Self::Unused(name) => write!(f, "'{name}' is never read"),
-            Self::NotDefinable(name) => write!(
-                f,
-                "'{name}' is an input, index, dim or param, so the spec cannot define it"
-            ),
+            Self::NotDefinable { name, kind } => {
+                write!(f, "'{name}' is {kind}, so the spec cannot define it")
+            }
             Self::DefinitionArity {
                 tensor,
                 rank,
@@ -317,6 +381,9 @@ impl fmt::Display for ErrorKind {
                     f,
                     "only 'sum', 'mean', 'max' and 'min' take a 'for' generator"
                 )
+            }
+            Self::GeneratorWithArguments => {
+                write!(f, "a call with a 'for' clause takes no other argument")
             }
             Self::ComparisonOutsideWhere => {
                 write!(f, "a comparison can only be the condition of a 'where'")
@@ -400,5 +467,29 @@ impl fmt::Display for ErrorKind {
             Self::Nan(_) => write!(f, "the spec contains a NaN literal"),
             Self::Lower(e) => write!(f, "{e}"),
         }
+    }
+}
+
+impl fmt::Display for Arity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Exactly(1) => write!(f, "1 argument"),
+            Self::Exactly(n) => write!(f, "{n} arguments"),
+            Self::AtMost(1) => write!(f, "at most 1 argument"),
+            Self::AtMost(n) => write!(f, "at most {n} arguments"),
+            Self::Between(low, high) => write!(f, "{low} to {high} arguments"),
+        }
+    }
+}
+
+impl fmt::Display for NameKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Input => "an input",
+            Self::Index => "an index tensor",
+            Self::Dim => "a dim",
+            Self::Param => "a param",
+            Self::Function => "a function",
+        })
     }
 }

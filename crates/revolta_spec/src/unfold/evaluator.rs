@@ -66,13 +66,7 @@ impl<'a> Evaluator<'a> {
         }
 
         let definition = &self.instance.definitions[tensor];
-        let bindings = definition
-            .vars
-            .iter()
-            .cloned()
-            .zip(index.iter().copied())
-            .collect();
-        let value = self.value(&definition.body, &bindings)?;
+        let value = self.value(&definition.body, &definition.bindings(index))?;
 
         self.elements.insert(key, value);
         Ok(value)
@@ -184,7 +178,7 @@ impl<'a> Evaluator<'a> {
         let start = self.integers.value(&reduction.start, bindings)?;
         let end = self.integers.value(&reduction.end, bindings)?;
         if start < 0 && end > start {
-            let var = reduction.var.written();
+            let var = reduction.var.clone();
             return Err(ErrorKind::NegativeRangeStart { var, start }.into());
         }
 
@@ -194,7 +188,7 @@ impl<'a> Evaluator<'a> {
             ReduceOp::Min => self.arena.float_from_f64(f64::INFINITY)?,
         };
         let mut inner = bindings.clone();
-        for i in start.max(0)..end.max(0) {
+        for i in start..end.max(start) {
             inner.insert(reduction.var.clone(), i);
             let term = self.value(&reduction.body, &inner)?;
             let op = match reduction.op {

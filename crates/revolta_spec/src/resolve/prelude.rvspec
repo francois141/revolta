@@ -1,5 +1,6 @@
 # The functions every spec can call. Each applies elementwise to a tensor of any shape.
 
+tanh(x) = (exp(2 * x) - 1) / (exp(2 * x) + 1)
 relu(x) = max(x, 0)
 sigmoid(x) = 1 / (1 + exp(-x))
 silu(x) = x / (1 + exp(-x))

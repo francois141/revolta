@@ -78,13 +78,7 @@ impl<'a> Integers<'a> {
         let SpecExpr::Integer(body) = &definition.body else {
             unreachable!("resolve reads only integer definitions in subscripts")
         };
-        let bindings = definition
-            .vars
-            .iter()
-            .cloned()
-            .zip(index.iter().copied())
-            .collect();
-        let value = self.value(body, &bindings)?;
+        let value = self.value(body, &definition.bindings(index))?;
 
         self.elements.insert(key, value);
         Ok(value)

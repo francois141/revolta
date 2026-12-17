@@ -13,7 +13,7 @@ use super::shape::Extent;
 use super::term::{Domain, Term};
 
 #[derive(Debug, Clone)]
-pub(crate) enum Symbol {
+pub(super) enum Symbol {
     Dim(DimName),
     Param(ParamName),
     Tensor(TensorInfo),
@@ -21,20 +21,20 @@ pub(crate) enum Symbol {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TensorKind {
+pub(super) enum TensorKind {
     Declared(Role),
     Intermediate,
 }
 
 /// Whether a declared output has been defined yet; it cannot be read before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Definedness {
+pub(super) enum Definedness {
     Undefined,
     Defined,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct TensorInfo {
+pub(super) struct TensorInfo {
     pub name: TensorName,
     /// Where the tensor is first named: its declaration, or an intermediate's definition.
     pub span: Span,
@@ -48,14 +48,14 @@ pub(crate) struct TensorInfo {
 
 /// Where a function was defined: one the spec never calls is an error only in the spec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Origin {
+pub(super) enum Origin {
     Prelude,
     Spec,
 }
 
 /// `name(params) = body`: applied elementwise, its body checked anew at every call.
 #[derive(Debug)]
-pub(crate) struct FunctionDef {
+pub(super) struct FunctionDef {
     pub name: Ident,
     pub params: Vec<Parameter>,
     pub body: Expr,
@@ -63,7 +63,7 @@ pub(crate) struct FunctionDef {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum Local {
+pub(super) enum Local {
     Var(IndexVar),
     Argument(Term),
 }
@@ -71,9 +71,41 @@ pub(crate) enum Local {
 /// Whether names beyond a frame stay visible: a function body sees only its own
 /// parameters and other functions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Boundary {
+pub(super) enum Boundary {
     Open,
     Function,
+}
+
+/// The names every statement sees: dims, params, tensors and functions.
+#[derive(Debug, Default)]
+pub(super) struct Globals(HashMap<String, Symbol>);
+
+impl Globals {
+    pub(super) fn get(&self, name: &str) -> Option<&Symbol> {
+        self.0.get(name)
+    }
+
+    pub(super) fn insert(&mut self, name: &str, symbol: Symbol) {
+        self.0.insert(name.to_string(), symbol);
+    }
+
+    /// Every global, ordered by where the spec first names it.
+    pub(super) fn in_source_order(&self) -> Vec<&Symbol> {
+        let mut symbols: Vec<&Symbol> = self.0.values().collect();
+        symbols.sort_by_key(|symbol| symbol.span().map(|span| span.start));
+        symbols
+    }
+}
+
+impl Symbol {
+    /// Where the spec first names this symbol; dims and params keep no location.
+    fn span(&self) -> Option<Span> {
+        match self {
+            Self::Tensor(info) => Some(info.span),
+            Self::Function(function) => Some(function.name.span),
+            Self::Dim(_) | Self::Param(_) => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -83,61 +115,50 @@ struct Frame {
 }
 
 /// The result of looking a name up.
-pub(crate) enum Found<'a> {
+pub(super) enum Found<'a> {
     Local(&'a Local),
     Global(&'a Symbol),
     Missing,
 }
 
+/// The variables and arguments bound around the expression being checked, innermost
+/// frame last.
 #[derive(Debug, Default)]
-pub(crate) struct Scope {
-    globals: HashMap<String, Symbol>,
-    frames: Vec<Frame>,
-}
+pub(super) struct Locals(Vec<Frame>);
 
-impl Scope {
-    pub(crate) fn global(&self, name: &str) -> Option<&Symbol> {
-        self.globals.get(name)
-    }
-
-    pub(crate) fn insert_global(&mut self, name: &str, symbol: Symbol) {
-        self.globals.insert(name.to_string(), symbol);
-    }
-
-    pub(crate) fn globals(&self) -> impl Iterator<Item = &Symbol> {
-        self.globals.values()
-    }
-
-    pub(crate) fn push(&mut self, boundary: Boundary) {
-        self.frames.push(Frame {
+impl Locals {
+    pub(super) fn push(&mut self, boundary: Boundary) {
+        self.0.push(Frame {
             names: HashMap::new(),
             boundary,
         });
     }
 
-    pub(crate) fn pop(&mut self) {
-        self.frames.pop();
+    pub(super) fn pop(&mut self) {
+        self.0.pop();
     }
 
-    pub(crate) fn bind(&mut self, name: &str, local: Local) {
-        let frame = self.frames.last_mut().expect("a frame to bind in");
+    pub(super) fn bind(&mut self, name: &str, local: Local) {
+        let frame = self.0.last_mut().expect("a frame to bind in");
         frame.names.insert(name.to_string(), local);
     }
 
-    pub(crate) fn lookup(&self, name: &str) -> Found<'_> {
-        for frame in self.frames.iter().rev() {
+    /// What `name` means here: the innermost local, else a global, of which a function
+    /// body sees only functions.
+    pub(super) fn lookup<'a>(&'a self, globals: &'a Globals, name: &str) -> Found<'a> {
+        for frame in self.0.iter().rev() {
             if let Some(local) = frame.names.get(name) {
                 return Found::Local(local);
             }
             if frame.boundary == Boundary::Function {
-                return match self.globals.get(name) {
+                return match globals.get(name) {
                     Some(symbol @ Symbol::Function(_)) => Found::Global(symbol),
                     _ => Found::Missing,
                 };
             }
         }
 
-        match self.globals.get(name) {
+        match globals.get(name) {
             Some(symbol) => Found::Global(symbol),
             None => Found::Missing,
         }

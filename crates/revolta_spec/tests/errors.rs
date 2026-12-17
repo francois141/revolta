@@ -4,6 +4,7 @@ mod common;
 
 use common::{compile_error, extract, pointed_at};
 use revolta_spec::ErrorKind;
+use revolta_spec::error::NameKind;
 
 const HEADER: &str = "dims M, N\ninput a[M, N], b[N], c[M]\noutput y[M, N]\n";
 
@@ -48,7 +49,7 @@ fn an_output_is_read_only_after_its_definition() {
     let source = "dims N\ninput x[N]\noutput y[N], z[N]\nz = y + x\ny = x";
     let error = compile_error(source);
     assert!(
-        matches!(&error.kind, ErrorKind::UsedBeforeDefinition(n) if n == "y"),
+        matches!(&error.kind, ErrorKind::UsedBeforeDefinition(n) if n.0 == "y"),
         "{error}"
     );
 
@@ -60,7 +61,7 @@ fn an_output_is_read_only_after_its_definition() {
 fn inputs_and_names_are_defined_once() {
     let (_, error) = error_in_body("a = b\ny = a");
     assert!(
-        matches!(&error.kind, ErrorKind::NotDefinable(n) if n == "a"),
+        matches!(&error.kind, ErrorKind::NotDefinable { name, kind: NameKind::Input } if name == "a"),
         "{error}"
     );
 
@@ -94,7 +95,7 @@ fn broadcasting_aligns_trailing_axes_only() {
 fn a_bare_for_needs_a_subscript_to_infer_its_range() {
     let (source, error) = error_in_body("y[i, j] = sum(a[i, k + 0] for k) + b[j] + c[i]");
     assert!(
-        matches!(&error.kind, ErrorKind::UnknownRange(var) if var.0 == "k"),
+        matches!(&error.kind, ErrorKind::UnknownRange(var) if var.name == "k"),
         "{error}"
     );
     assert_eq!(pointed_at(&source, &error), "for k");
@@ -156,6 +157,13 @@ fn an_exponent_is_a_small_constant_integer() {
         );
     }
 
+    let (source, error) = error_in_body("y = a ** zz + b + c[0]");
+    assert!(
+        matches!(&error.kind, ErrorKind::UnknownName(n) if n == "zz"),
+        "{error}"
+    );
+    assert_eq!(pointed_at(&source, &error), "zz");
+
     let folded = "dims N\ninput x[N]\noutput y[N], z[N]\ny = x ** 2 ** 2\nz = x ** 4";
     let outputs = common::printed(&common::unfolded(folded, &[("N", 1)]));
     assert_eq!(outputs[0].replace('y', "z"), outputs[1]);
@@ -183,7 +191,7 @@ fn a_function_sees_only_its_parameters() {
 fn an_intermediate_of_unknown_extent_is_read_element_by_element() {
     let (_, error) = error_in_body("r[k] = b[N - 1 - k]\ny = a + r + c[0]");
     assert!(
-        matches!(&error.kind, ErrorKind::UnknownShape(n) if n == "r"),
+        matches!(&error.kind, ErrorKind::UnknownShape(n) if n.0 == "r"),
         "{error}"
     );
 
@@ -266,7 +274,7 @@ fn arguments_bind_as_in_python() {
     );
     let error = compile("y = x + sum(dim=x[k] for k)");
     assert!(
-        matches!(error.kind, ErrorKind::UnknownKeyword { .. }),
+        matches!(error.kind, ErrorKind::GeneratorWithArguments),
         "{error}"
     );
 
@@ -287,7 +295,7 @@ fn names_the_language_reserves_cannot_be_bound() {
     ] {
         let error = compile_error(&format!("{header}{body}"));
         assert!(
-            matches!(error.kind, ErrorKind::DuplicateName(_)),
+            matches!(error.kind, ErrorKind::ReservedName(_)),
             "{body}: {error}"
         );
     }
@@ -418,10 +426,14 @@ fn chains(n: usize) -> [String; 2] {
 
 #[test]
 fn definitions_and_functions_build_on_each_other_a_bounded_number_of_times() {
-    for deep in chains(300) {
-        let error = extract(&deep, &[("N", 1)]).unwrap_err();
-        assert!(matches!(error.kind, ErrorKind::TooDeep), "{error}");
-    }
+    let [definitions, functions] = chains(300);
+    let error = extract(&definitions, &[("N", 1)]).unwrap_err();
+    assert!(
+        matches!(error.kind, ErrorKind::DefinitionsTooDeep),
+        "{error}"
+    );
+    let error = extract(&functions, &[("N", 1)]).unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::TooDeep), "{error}");
     for shallow in chains(30) {
         assert!(extract(&shallow, &[("N", 1)]).is_ok(), "{shallow}");
     }
@@ -434,8 +446,13 @@ fn a_spec_too_long_to_check_is_an_error_not_a_crash() {
         .map(|g| format!(" for g{g} in range(1)"))
         .collect();
     let sum_terms = vec!["x[0]"; 300_000].join(" + ");
+    let error = compile_error(&format!("{header}y = sum(x[0]{generators})"));
+    assert!(
+        matches!(error.kind, ErrorKind::TooManyForClauses),
+        "{error}"
+    );
+
     let deep = [
-        format!("{header}y = sum(x[0]{generators})"),
         format!("{header}y = {sum_terms}"),
         format!("{header}y = sum(x{})", ".T".repeat(300_000)),
     ];
@@ -456,7 +473,7 @@ fn a_spec_too_long_to_check_is_an_error_not_a_crash() {
         .collect();
     let source = format!("dims N\ninput x[N]\noutput y[N]\nf0(a) = a\n{doubling}y = f31(x)");
     let error = compile_error(&source);
-    assert!(matches!(error.kind, ErrorKind::TooLarge), "{error}");
+    assert!(matches!(error.kind, ErrorKind::TooMuchChecking), "{error}");
 }
 
 #[test]
@@ -469,4 +486,101 @@ fn extents_with_many_factors_compile_quickly() {
         dims.join(", ")
     );
     assert!(revolta_spec::compile(&source).is_ok());
+}
+
+#[test]
+fn a_name_that_is_not_a_value_says_what_it_is() {
+    let (source, error) = error_in_body("y = a * relu + b + c[0]");
+    assert!(
+        matches!(&error.kind, ErrorKind::FunctionAsValue(n) if n == "relu"),
+        "{error}"
+    );
+    assert_eq!(pointed_at(&source, &error), "relu");
+
+    let (_, error) = error_in_body("y = a * sum + b + c[0]");
+    assert!(
+        matches!(&error.kind, ErrorKind::FunctionAsValue(n) if n == "sum"),
+        "{error}"
+    );
+
+    let (_, error) = error_in_body("y = a + range(3) + b + c[0]");
+    assert!(matches!(error.kind, ErrorKind::MisplacedRange), "{error}");
+}
+
+#[test]
+fn a_tensor_has_only_its_own_methods() {
+    for body in ["y = a.foo + b + c[0]", "y = a.foo(1) + b + c[0]"] {
+        let (source, error) = error_in_body(body);
+        assert!(
+            matches!(&error.kind, ErrorKind::UnknownMethod(n) if n == "foo"),
+            "{body}: {error}"
+        );
+        assert_eq!(pointed_at(&source, &error), "foo");
+    }
+}
+
+#[test]
+fn an_argument_count_error_names_the_count() {
+    let (_, error) = error_in_body("y = a + exp(b, b) + c[0]");
+    let message = error.to_string();
+    assert!(
+        message.contains("'exp' takes 1 argument, but 2 were given"),
+        "{message}"
+    );
+
+    let (_, error) = error_in_body("y = a + gather(b, b) + c[0]");
+    assert!(
+        matches!(&error.kind, ErrorKind::MissingArgument { function, parameter }
+            if function == "gather" && parameter == "dim"),
+        "{error}"
+    );
+
+    let (_, error) = error_in_body("f(p) = p\ny = f(a, a, dim=0) + b + c[0]");
+    assert!(
+        matches!(&error.kind, ErrorKind::UnknownKeyword { keyword, .. } if keyword == "dim"),
+        "{error}"
+    );
+    let (_, error) = error_in_body("f(p) = p\ny = f(a, a) + b + c[0]");
+    assert!(
+        matches!(error.kind, ErrorKind::ArgumentCount { found: 2, .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_name_that_is_not_a_tensor_cannot_be_defined() {
+    let cases = [
+        ("M = a\ny = a + b + c[0]", NameKind::Dim),
+        ("y = a + b + c[0]\nrelu = a", NameKind::Function),
+    ];
+    for (body, expected) in cases {
+        let (_, error) = error_in_body(body);
+        assert!(
+            matches!(error.kind, ErrorKind::NotDefinable { kind, .. } if kind == expected),
+            "{body}: {error}"
+        );
+    }
+}
+
+#[test]
+fn errors_about_the_whole_spec_come_in_source_order() {
+    let outputs: String = (0..20).map(|k| format!(", z{k}[N]")).collect();
+    let source = format!("dims N\ninput x[N]\noutput y[N]{outputs}\ny = x");
+    for _ in 0..8 {
+        let error = compile_error(&source);
+        assert!(
+            matches!(&error.kind, ErrorKind::MissingDefinition(t) if t.0 == "z0"),
+            "{error}"
+        );
+    }
+
+    let inputs: String = (0..20).map(|k| format!(", w{k}[N]")).collect();
+    let source = format!("dims N\ninput x[N]{inputs}\noutput y[N]\ny = x");
+    for _ in 0..8 {
+        let error = compile_error(&source);
+        assert!(
+            matches!(&error.kind, ErrorKind::Unused(n) if n == "w0"),
+            "{error}"
+        );
+    }
 }

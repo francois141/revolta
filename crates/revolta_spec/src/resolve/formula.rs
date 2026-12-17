@@ -3,12 +3,9 @@
 
 use std::collections::HashMap;
 
-use revolta_common::span::Span;
-
 use crate::core::{IndexExpr, SpecExpr, TensorName};
 use crate::error::ErrorKind;
 use crate::limits::MAX_ELEMENT_DEPTH;
-use crate::syntax::ast::{Expr, ExprKind};
 
 /// Whether `unwritten` appears only where `footprint` can decide it: as an output
 /// element's whole value, or as a branch of `where`s on integers. An intermediate's
@@ -47,17 +44,6 @@ fn mentions_unwritten(expr: &SpecExpr) -> bool {
     matches!(expr, SpecExpr::Unwritten) || expr.children().into_iter().any(mentions_unwritten)
 }
 
-/// Where `name` is first written in `expr`.
-pub(super) fn find_name(expr: &Expr, name: &str) -> Option<Span> {
-    match &expr.kind {
-        ExprKind::Name(found) if found == name => Some(expr.span),
-        _ => expr
-            .children()
-            .into_iter()
-            .find_map(|child| find_name(child, name)),
-    }
-}
-
 /// How deeply computing an element of each definition so far recurses, through the
 /// definitions it reads.
 #[derive(Debug, Default)]
@@ -68,7 +54,7 @@ impl ElementDepths {
     pub(super) fn record(&mut self, tensor: &TensorName, body: &SpecExpr) -> Result<(), ErrorKind> {
         let depth = self.value(body);
         if depth > MAX_ELEMENT_DEPTH {
-            return Err(ErrorKind::TooDeep);
+            return Err(ErrorKind::DefinitionsTooDeep);
         }
         self.0.insert(tensor.clone(), depth);
         Ok(())

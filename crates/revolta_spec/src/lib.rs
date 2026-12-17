@@ -23,7 +23,7 @@ pub use crate::core::{Spec, TensorName};
 pub use crate::error::{ErrorKind, SpecError};
 pub use crate::instantiate::{Instance, instantiate};
 pub use crate::resolve::resolve;
-pub use crate::unfold::{footprint, unfold};
+pub use crate::unfold::{Sample, footprint, unfold};
 
 /// The resolved spec of `source`, ready to instantiate at any sizes.
 pub fn compile(source: &str) -> Result<Spec, SpecError> {
@@ -39,5 +39,5 @@ pub fn extract_expressions(
 ) -> Result<FullOutputs, SpecError> {
     let spec = compile(source)?;
     let instance = instantiate(&spec, dims, indices)?;
-    unfold(&instance, 0)
+    unfold(&instance, Sample::All)
 }
