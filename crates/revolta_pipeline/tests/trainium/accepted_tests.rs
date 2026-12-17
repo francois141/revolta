@@ -345,7 +345,7 @@ fn the_helper_call_kernel_parses_lowers_and_runs_as_expected() {
 
 /// The NKI samples' `attn_fwd_v2` from their unmodified file, inlining `softmax_isa` from
 /// `attention_kernel_utils.py`, at the 128 x 128 size it asserts. Its outputs are checked
-/// against `attention.spec` in `revolta_pipeline`, not as text.
+/// against `attention.rvspec` in `revolta_pipeline`, not as text.
 #[test]
 fn the_attention_v2_kernel_parses_and_lowers_as_expected() {
     let size: &[u64] = &[128, 128];

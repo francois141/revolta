@@ -1,6 +1,6 @@
 """End-to-end PTX functional equivalence and refutation tests through `revolta`.
 
-Checks pre-compiled CUDA PTX kernels against `.spec` formulas through `revolta.verify_kernel`,
+Checks pre-compiled CUDA PTX kernels against `.rvspec` formulas through `revolta.verify_kernel`,
 given each launch as a `dict` of launch-file keys.
 """
 
@@ -32,7 +32,7 @@ def test_vector_add_matches_addition_spec(
 
     spec = fixture.spec
     if spec_source == "file":
-        spec_path = tmp_path / "add.spec"
+        spec_path = tmp_path / "add.rvspec"
         spec_path.write_text(spec, encoding="utf-8")
         spec = str(spec_path)
     elif spec_source == "long_text":

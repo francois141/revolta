@@ -12,7 +12,7 @@ config = {
 
 result = revolta.verify_kernel(
     "examples/quickstart/add.ptx",
-    spec="examples/quickstart/add.spec",
+    spec="examples/quickstart/add.rvspec",
     config=config,
     dims={"N": 128},
 )

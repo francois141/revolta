@@ -126,10 +126,10 @@ fn check_kernel_spec(
 
     let spec_path = manifest
         .join("../backend/revolta_equivalence/tests/specs")
-        .join(format!("{spec_name}.spec"));
+        .join(format!("{spec_name}.rvspec"));
     let spec = std::fs::read_to_string(spec_path).unwrap();
     let dims: HashMap<String, u64> = dims.iter().map(|&(k, v)| (k.into(), v)).collect();
-    let reference = revolta_spec::extract_expressions_from_spec(&spec, &dims)
+    let reference = revolta_spec::extract_expressions(&spec, &dims, &HashMap::new())
         .unwrap()
         .lower(revolta_expr::Lowering::Folded)
         .unwrap();

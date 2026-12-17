@@ -18,7 +18,7 @@ use revolta_trainium_analysis::frontend::parse::{Constant, KernelCall, TileSizes
 
 #[test]
 fn nki_kernel_equal_to_its_spec_and_race_free_is_accepted() {
-    let spec_path = fixtures_dir().join("success/matmul.spec");
+    let spec_path = fixtures_dir().join("success/matmul.rvspec");
     let verified = verify_kernel_canonical(
         &fixture_input("success/matmul.py"),
         &matmul_spec(&spec_path.display().to_string()),
@@ -35,9 +35,10 @@ fn nki_kernel_equal_to_its_spec_and_race_free_is_accepted() {
 fn nki_sampled_verification_reports_sampled_coverage_while_full_refutes_tail() {
     // Match the 2x3 matmul on row 0 (elements 0..3) and write 0 on row 1 (elements 3..6).
     let first_row_only = "\
-        dim M; dim N; dim K;\
-        array a_t[K, M]; array b[K, N]; array out[M, N];\
-        out[i, j] = where(i == 0, sum(k in 0..K, a_t[k, i] * b[k, j]), 0);";
+        dims M, N, K\n\
+        input a_t[K, M], b[K, N]\n\
+        output out[M, N]\n\
+        out[i, j] = where(i == 0, sum(a_t[k, i] * b[k, j] for k), 0)";
     let kernel = fixture_input("success/matmul.py");
     let spec = matmul_spec(first_row_only);
 
@@ -320,7 +321,7 @@ fn nki_tensor_indirection_matches_specification_and_refutes_changed_offset() {
         "tensor_indirection_kernel",
         &call,
     ));
-    let spec_path = fixtures_dir().join("success/tensor_indirection.spec");
+    let spec_path = fixtures_dir().join("success/tensor_indirection.rvspec");
     let spec = std::fs::read_to_string(spec_path).unwrap();
 
     let indirection_spec = |offsets: &[u64]| {
@@ -332,7 +333,7 @@ fn nki_tensor_indirection_matches_specification_and_refutes_changed_offset() {
         ]);
         let values = offsets.iter().map(|&offset| offset as i64).collect();
         let indices = HashMap::from([("index_tensor".to_string(), values)]);
-        revolta_spec::extract_expressions_from_spec_with_indices(&spec, &dims, &indices)
+        revolta_spec::extract_expressions(&spec, &dims, &indices)
             .unwrap()
             .lower(revolta_expr::Lowering::Folded)
             .unwrap()
@@ -376,13 +377,13 @@ fn eval_matmul(
 }
 
 fn spec_outputs(name: &str, dims: &[(&str, u64)]) -> SymbolicOutputs {
-    let path = fixtures_dir().join(format!("success/{name}.spec"));
+    let path = fixtures_dir().join(format!("success/{name}.rvspec"));
     let spec = std::fs::read_to_string(path).unwrap();
     let dims = dims
         .iter()
         .map(|&(dim, value)| (dim.to_string(), value))
         .collect::<HashMap<_, _>>();
-    revolta_spec::extract_expressions_from_spec(&spec, &dims)
+    revolta_spec::extract_expressions(&spec, &dims, &HashMap::new())
         .unwrap()
         .lower(revolta_expr::Lowering::Folded)
         .unwrap()

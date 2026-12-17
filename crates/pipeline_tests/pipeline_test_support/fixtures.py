@@ -20,9 +20,9 @@ class Fixture:
 
 
 def load_fixture(stem: str) -> Fixture:
-    """Load `ptx/<stem>.ptx` and `specs/<stem>.spec`."""
+    """Load `ptx/<stem>.ptx` and `specs/<stem>.rvspec`."""
     ptx_path = PTX_DIR / f"{stem}.ptx"
-    spec_path = SPECS_DIR / f"{stem}.spec"
+    spec_path = SPECS_DIR / f"{stem}.rvspec"
     return Fixture(
         ptx_path=ptx_path,
         spec=spec_path.read_text(encoding="utf-8"),

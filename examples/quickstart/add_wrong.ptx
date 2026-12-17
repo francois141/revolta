@@ -27,7 +27,7 @@
 
     ld.global.f32 %f1, [%rd8];
     ld.global.f32 %f2, [%rd9];
-    // This computes a[i] - b[i]. The sum in add.spec requires add.f32 here.
+    // This computes a[i] - b[i]. The sum in add.rvspec requires add.f32 here.
     sub.f32 %f3, %f1, %f2;
     st.global.f32 [%rd10], %f3;
     ret;

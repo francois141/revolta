@@ -25,7 +25,7 @@
 //!     ]}
 //!   ],
 //!   "globals": {"NUM_ITERS": 4},
-//!   "spec": "add.spec",
+//!   "spec": "add.rvspec",
 //!   "dims": {"N": 16}
 //! }
 //! ```

@@ -770,7 +770,7 @@ impl ExprArena {
     }
 
     /// Fold the `setp.{gt,neu}` + `selp` + `selp` signed-step idiom `(v != 0) ? ((v > 0) ? c : -c)
-    /// : 0` (same `v` by `ExprId`) to `sign(v) * c`, so a `.spec` file's `sign()` and the compiled
+    /// : 0` (same `v` by `ExprId`) to `sign(v) * c`, so a `.rvspec` file's `sign()` and the compiled
     /// branch canonicalize to one atom rather than unmatchable opaque `Select`s.
     fn try_fold_sign_select(
         &mut self,

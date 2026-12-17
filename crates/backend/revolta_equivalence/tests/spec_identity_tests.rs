@@ -1,5 +1,5 @@
 //! Algebraic identities the decision procedure must prove: each case is a pair
-//! `tests/specs/equivalent/<case>_{lhs,rhs}.spec` of equal formulas, so a
+//! `tests/specs/equivalent/<case>_{lhs,rhs}.rvspec` of equal formulas, so a
 //! failure here is a lost proof (incompleteness), never a soundness bug.
 
 #[macro_use]
@@ -7,7 +7,7 @@ mod common;
 
 use common::*;
 
-/// One `#[test]` per case, checking `<case>_lhs.spec` against `<case>_rhs.spec`
+/// One `#[test]` per case, checking `<case>_lhs.rvspec` against `<case>_rhs.rvspec`
 /// under the given dim values.
 macro_rules! proved_equivalent {
     ($($(#[$attr:meta])* $case:ident: $dims:expr;)*) => {$(
