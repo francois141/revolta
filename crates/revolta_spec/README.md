@@ -63,12 +63,14 @@ Operators bind as in Python, loosest first:
 | `<` `<=` `>` `>=` `==` `!=` | Comparisons, only as the condition of `where`. |
 | `\|` `^` `&` `<<` `>>` | Opaque operations on 32-bit words. |
 | `+` `-` | |
-| `*` `/` `//` `%` `@` | `//` and `%` are on integers only; `@` is matrix product. |
+| `*` `/` `//` `%` `@` | `//` and `%` are on integers only and round as in Python; `@` is matrix product. |
 | `-x` `~x` | Negation and the complement of a 32-bit word. |
-| `x ** n` | A power with a non-negative integer literal exponent. |
+| `x ** n` | A power with a constant integer exponent from 1 to 64. |
 
 An expression is either an integer (built from integer literals, dims, index variables and
-`index` tensors) or a value. Subscripts, ranges and extents must be integers.
+`index` tensors) or a value. Subscripts and ranges must be integers; extents and slice
+bounds must be built from dims and integer literals. Integers are 64-bit, and one that
+overflows is an error.
 
 Builtins: `exp`, `log`, `sqrt`, `abs`, `sign`, `erf`, `tanh`, `popc`, `min(a, b)`,
 `max(a, b)` and `where(condition, then, otherwise)`. A `where` whose condition compares
@@ -76,7 +78,7 @@ integers is decided while unfolding, so the branch it does not take may read pas
 tensor.
 
 `unwritten` as an output element's whole value, chosen by a `where` on integers, marks an
-element the kernel does not write.
+element the kernel does not write. It can appear nowhere else.
 
 ### Reductions
 
@@ -89,22 +91,30 @@ mean(x[c, i * S + a] for a in range(S) for b in range(S))
 
 `sum`, `mean`, `max` and `min` take one or more `for` clauses; the first is the outermost
 loop. A bare `for k` needs `k` to be a whole subscript somewhere in the body, and every
-such axis must have the same extent; otherwise write its `range`.
+such axis must have the same extent; otherwise write its `range`. A `mean` divides by
+the product of its range lengths, so its ranges cannot read each other's variables, and a
+`mean` of no elements is an error. A `max` of no elements is `-inf`, and a `min` `inf`.
 
-On whole tensors they reduce axes: `sum(x)` (every axis), `sum(x, dim=1)`,
-`mean(x, dim=(2, 4))`, `max(x, dim=-1)`.
+On whole tensors they reduce axes, each listed once: `sum(x)` (every axis),
+`sum(x, dim=1)`, `mean(x, dim=(2, 4))`, `max(x, dim=-1)`.
 
 ### Tensor-level operations
 
 - **Broadcasting**: an elementwise operation's shorter operand must equal the longer one's
   trailing axes (`[M, N] + [N]`). Axes of size 1 are never stretched.
-- **Subscripts**: `x[i]` fixes the first axis and keeps the rest; `x[:, 0]`, `x[a:b]` slice;
-  a subscript that is itself an integer tensor gathers (`data[:, offsets[0]]`).
+- **Subscripts**: `x[i]` fixes the first axis and keeps the rest; `x[:, 0]`, `x[a:b]` slice,
+  within the axis; a subscript that is itself an integer tensor gathers
+  (`data[:, offsets[0]]`), its axes in place. NumPy would move them first when a slice
+  separates them from an integer subscript, so a spec cannot write that. Only a named
+  tensor is read element by element: name `x.reshape(...)` before writing `r[i]`.
+- **Bounds**: reading an input, an output or an intermediate outside its shape is an
+  error, except for a `padded` input, which reads 0. An intermediate's axis that no
+  subscript bounds has no shape to leave.
 - **Shape**: `x.T`, `x.permute(0, 2, 1)`, `x.reshape(C, H // S, S, W // S, S)`.
   A reshape's element count is checked once dims have values.
 - **Products and rows**: `a @ b` (as `torch.matmul`, without broadcasting batch axes),
   `softmax(x, dim=-1)`, `gather(x, index, dim=1)` (as `torch.gather`) and
-  `cat(a, b, dim=0)`.
+  `cat(a, b, dim=0)` of up to 64 tensors.
 
 ### Functions
 
@@ -113,7 +123,8 @@ softplus(x, threshold=20) = where(x > threshold, x, log(1 + exp(x)))
 ```
 
 A function applies elementwise to tensors of any shape, and sees only its parameters and
-other functions. The prelude, [`prelude.rvspec`](src/resolve/prelude.rvspec), defines
+other functions. Arguments bind as in Python: positional ones first, none given twice.
+The prelude, [`prelude.rvspec`](src/resolve/prelude.rvspec), defines
 `relu`, `sigmoid`, `silu`, `softplus`, `gelu` and `gelu_tanh`. A spec cannot redefine a
 builtin or a prelude function.
 
@@ -123,11 +134,17 @@ A line break ends a statement, except inside brackets, after a line that ends wi
 operator, `=` or `,`, and before a line that starts with an operator. `#` starts a
 comment.
 
+Limits keep a spec from exhausting the checker's stack or memory. Brackets and unary
+operators nest at most 64 levels. An expression, with the functions it calls inlined, and
+an element's computation, through the definitions it reads, nest at most 128 levels.
+An element's formula has at most 100,000 nodes.
+
 ### Errors
 
-Each error is located at its cause. Besides syntax errors, a spec is rejected when a name
-is unknown or defined twice, an input or intermediate is never read, an output is never
-defined, shapes do not broadcast, or a bare `for` has no range to infer.
+Each error is located at its cause. Besides syntax errors, a spec is rejected when it
+declares no output, a name is unknown, defined twice or reserved by the language, an
+input or intermediate is never read, an output is never defined, shapes do not broadcast,
+or a bare `for` has no range to infer.
 
 ## How it works
 
@@ -148,7 +165,7 @@ source ──parse──▶ SpecAst ──resolve──▶ Spec ──instantiat
 | `src/resolve/lower.rs` | A tensor-level term to the formula for one element, given an index per axis. |
 | `src/core.rs` | The resolved spec: declared tensors and one `Definition` per output or intermediate. |
 | `src/instantiate.rs` | Values for every dim and index tensor; concrete shapes. |
-| `src/unfold/` | `evaluator.rs` builds each element's expression, memoizing intermediates and reductions; `footprint.rs` finds the elements each output writes. |
+| `src/unfold/` | `evaluator.rs` builds each element's expression, memoizing intermediates and reductions; `integers.rs` computes subscripts and conditions on indices; `footprint.rs` finds the elements each output writes. |
 | `src/error.rs` | The one error type, its kinds grouped by stage. |
 
 ## Use

@@ -11,9 +11,18 @@ use super::token::{Token, TokenKind};
 use crate::core::{Comparison, Padding};
 use crate::error::{ErrorKind, SpecError};
 
+/// How deeply operators and brackets may nest, and how deep an expression's tree may
+/// grow, so that checking and unfolding it never exhaust the stack.
+const MAX_NESTING: usize = 64;
+const MAX_DEPTH: usize = 128;
+
 pub fn parse(source: &str) -> Result<SpecAst, SpecError> {
     let tokens = tokenize(source)?;
-    let mut parser = Parser { tokens, pos: 0 };
+    let mut parser = Parser {
+        tokens,
+        pos: 0,
+        nesting: 0,
+    };
 
     let mut statements = Vec::new();
     while parser.peek().kind != TokenKind::Eof {
@@ -61,6 +70,8 @@ fn joined(first: Span, last: Span) -> Span {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    /// The unary operands being parsed, outermost first.
+    nesting: usize,
 }
 
 impl Parser {
@@ -236,6 +247,14 @@ impl Parser {
     }
 
     fn expr(&mut self) -> Result<Expr, SpecError> {
+        let expr = self.comparison()?;
+        if expr.deeper_than(MAX_DEPTH) {
+            return Err(SpecError::at(expr.span, ErrorKind::TooDeep));
+        }
+        Ok(expr)
+    }
+
+    fn comparison(&mut self) -> Result<Expr, SpecError> {
         let left = self.binary(0)?;
         let Some(op) = comparison(&self.peek().kind) else {
             return Ok(left);
@@ -251,9 +270,11 @@ impl Parser {
     fn binary(&mut self, min_level: u8) -> Result<Expr, SpecError> {
         let mut left = self.unary()?;
 
+        let mut links = 0;
         while let Some((level, op)) = binary_operator(&self.peek().kind)
             && level >= min_level
         {
+            links = self.link(links)?;
             self.bump();
             let right = self.binary(level + 1)?;
             let span = joined(left.span, right.span);
@@ -263,7 +284,26 @@ impl Parser {
         Ok(left)
     }
 
+    /// Counts one more operator in a chain, each of which nests the expression one level
+    /// deeper, so that a long chain is rejected before it is built.
+    fn link(&self, links: usize) -> Result<usize, SpecError> {
+        match links {
+            MAX_DEPTH => Err(SpecError::at(self.peek().span, ErrorKind::TooDeep)),
+            _ => Ok(links + 1),
+        }
+    }
+
     fn unary(&mut self) -> Result<Expr, SpecError> {
+        if self.nesting == MAX_NESTING {
+            return Err(SpecError::at(self.peek().span, ErrorKind::TooDeep));
+        }
+        self.nesting += 1;
+        let operand = self.unary_operand();
+        self.nesting -= 1;
+        operand
+    }
+
+    fn unary_operand(&mut self) -> Result<Expr, SpecError> {
         let start = self.peek().span;
         let op = match self.peek().kind {
             TokenKind::Minus => UnaryOperator::Neg,
@@ -296,7 +336,14 @@ impl Parser {
 
     fn postfix(&mut self) -> Result<Expr, SpecError> {
         let mut expr = self.atom()?;
+        let mut links = 0;
         loop {
+            if matches!(
+                self.peek().kind,
+                TokenKind::LBracket | TokenKind::Dot | TokenKind::LParen
+            ) {
+                links = self.link(links)?;
+            }
             let kind = match self.peek().kind {
                 TokenKind::LBracket => {
                     self.bump();
@@ -382,6 +429,9 @@ impl Parser {
             });
 
             while self.at_word("for") {
+                if generators.len() == MAX_NESTING {
+                    return Err(SpecError::at(self.peek().span, ErrorKind::TooDeep));
+                }
                 generators.push(self.generator()?);
             }
             if !generators.is_empty() {

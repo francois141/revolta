@@ -11,6 +11,8 @@ use crate::core::{
 use crate::error::{ErrorKind, SpecError};
 use crate::instantiate::{Instance, offset};
 
+use super::integers::Integers;
+
 /// Every bitwise operation of a spec is on 32-bit words.
 const WORD: Type = Type::Bits(Width(32));
 
@@ -23,6 +25,7 @@ type ReductionKey = (usize, Vec<(IndexVar, i64)>);
 
 pub(super) struct Evaluator<'a> {
     instance: &'a Instance,
+    integers: Integers<'a>,
     arena: ExprArena,
     tensor_ids: HashMap<TensorName, StringId>,
     elements: HashMap<(TensorName, Vec<i64>), ExprId>,
@@ -34,6 +37,7 @@ impl<'a> Evaluator<'a> {
     pub(super) fn new(instance: &'a Instance) -> Self {
         Self {
             instance,
+            integers: Integers::new(instance),
             arena: ExprArena::new(),
             tensor_ids: HashMap::new(),
             elements: HashMap::new(),
@@ -84,7 +88,7 @@ impl<'a> Evaluator<'a> {
             SpecExpr::Real(value) => Ok(self.arena.float_from_f64(*value)?),
             SpecExpr::Param(name) => Ok(self.arena.param_symbol(name.0.clone())),
             SpecExpr::Integer(expr) => {
-                let value = integer(self.instance, expr, bindings)?;
+                let value = self.integers.value(expr, bindings)?;
                 Ok(self.arena.int(value))
             }
             SpecExpr::Read { tensor, indices } => self.read(tensor, indices, bindings),
@@ -94,6 +98,9 @@ impl<'a> Evaluator<'a> {
             }
             SpecExpr::Binary(op, left, right) => {
                 let (left, right) = (self.value(left, bindings)?, self.value(right, bindings)?);
+                if *op == BinaryOp::Div && self.arena.as_f64(right) == Some(0.0) {
+                    return Err(ErrorKind::DivisionByZero.into());
+                }
                 Ok(self.binary(*op, left, right))
             }
             SpecExpr::Reduce(reduction) => self.reduce(reduction, bindings),
@@ -110,13 +117,11 @@ impl<'a> Evaluator<'a> {
     ) -> Result<ExprId, SpecError> {
         let index = indices
             .iter()
-            .map(|i| integer(self.instance, i, bindings))
+            .map(|i| self.integers.value(i, bindings))
             .collect::<Result<Vec<_>, _>>()?;
 
         if self.instance.definitions.contains_key(tensor) {
-            if let Some(declared) = self.instance.tensors.get(tensor) {
-                checked_offset(tensor, &index, declared.shape.extents())?;
-            }
+            within_definition(self.instance, tensor, &index)?;
             return self.element(tensor, &index);
         }
 
@@ -127,7 +132,7 @@ impl<'a> Evaluator<'a> {
                 Ok(self.arena.input_element(id, flat))
             }
             None if declared.padding() == Padding::Zero => Ok(self.arena.int(0)),
-            None => Err(out_of_bounds(tensor, index, declared.shape.extents())),
+            None => Err(out_of_bounds(tensor, &index, declared.shape.extents())),
         }
     }
 
@@ -176,10 +181,10 @@ impl<'a> Evaluator<'a> {
             return Ok(cached);
         }
 
-        let start = integer(self.instance, &reduction.start, bindings)?;
-        let end = integer(self.instance, &reduction.end, bindings)?;
+        let start = self.integers.value(&reduction.start, bindings)?;
+        let end = self.integers.value(&reduction.end, bindings)?;
         if start < 0 && end > start {
-            let var = reduction.var.clone();
+            let var = reduction.var.written();
             return Err(ErrorKind::NegativeRangeStart { var, start }.into());
         }
 
@@ -251,67 +256,41 @@ impl<'a> Evaluator<'a> {
     }
 }
 
-/// The value of an integer expression under `bindings`.
-pub(super) fn integer(
-    instance: &Instance,
-    expr: &IndexExpr,
-    bindings: &Bindings,
-) -> Result<i64, SpecError> {
-    match expr {
-        IndexExpr::Int(value) => Ok(*value),
-        IndexExpr::Var(var) => Ok(bindings[var]),
-        IndexExpr::Dim(dim) => Ok(instance.dims[dim]),
-        IndexExpr::Read { tensor, indices } => {
-            let index = indices
-                .iter()
-                .map(|i| integer(instance, i, bindings))
-                .collect::<Result<Vec<_>, _>>()?;
-            integer_element(instance, tensor, &index)
-        }
-        IndexExpr::Binary(op, left, right) => {
-            let left = integer(instance, left, bindings)?;
-            let right = integer(instance, right, bindings)?;
-            op.apply(left, right)
-                .ok_or_else(|| ErrorKind::DivisionByZero.into())
-        }
-    }
+pub(super) fn checked_offset(
+    tensor: &TensorName,
+    index: &[i64],
+    extents: &[u64],
+) -> Result<u64, SpecError> {
+    offset(extents, index).ok_or_else(|| out_of_bounds(tensor, index, extents))
 }
 
-/// An element of an index tensor, or of an intermediate computed from index tensors.
-fn integer_element(
+/// Checks that `index` lies within a defined tensor's known extents.
+pub(super) fn within_definition(
     instance: &Instance,
     tensor: &TensorName,
     index: &[i64],
-) -> Result<i64, SpecError> {
-    if let Some(values) = instance.indices.get(tensor) {
-        let extents = instance.tensors[tensor].shape.extents();
-        let flat = checked_offset(tensor, index, extents)?;
-        return Ok(values[flat as usize]);
-    }
-
-    let definition = &instance.definitions[tensor];
-    let SpecExpr::Integer(body) = &definition.body else {
-        unreachable!("resolve reads only integer definitions in subscripts")
-    };
-    let bindings = definition
-        .vars
+) -> Result<(), SpecError> {
+    let extents = &instance.defined_extents[tensor];
+    let inside = index
         .iter()
-        .cloned()
-        .zip(index.iter().copied())
-        .collect();
-    integer(instance, body, &bindings)
+        .zip(extents)
+        .all(|(&i, extent)| extent.is_none_or(|extent| u64::try_from(i).is_ok_and(|i| i < extent)));
+    match inside {
+        true => Ok(()),
+        false => Err(ErrorKind::IndexOutOfBounds {
+            tensor: tensor.clone(),
+            index: index.to_vec(),
+            shape: extents.clone(),
+        }
+        .into()),
+    }
 }
 
-fn checked_offset(tensor: &TensorName, index: &[i64], extents: &[u64]) -> Result<u64, SpecError> {
-    offset(extents, index).ok_or_else(|| out_of_bounds(tensor, index.to_vec(), extents))
-}
-
-fn out_of_bounds(tensor: &TensorName, index: Vec<i64>, extents: &[u64]) -> SpecError {
-    let (tensor, shape) = (tensor.clone(), extents.to_vec());
+fn out_of_bounds(tensor: &TensorName, index: &[i64], extents: &[u64]) -> SpecError {
     ErrorKind::IndexOutOfBounds {
-        tensor,
-        index,
-        shape,
+        tensor: tensor.clone(),
+        index: index.to_vec(),
+        shape: extents.iter().copied().map(Some).collect(),
     }
     .into()
 }

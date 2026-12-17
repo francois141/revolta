@@ -4,11 +4,12 @@
 
 mod evaluator;
 mod footprint;
+mod integers;
 
 use revolta_expr::FullOutputs;
 
 use crate::core::TensorName;
-use crate::error::{ErrorKind, SpecError};
+use crate::error::{Context, ErrorKind, SpecError};
 use crate::instantiate::Instance;
 
 pub use footprint::footprint;
@@ -31,7 +32,11 @@ pub fn unfold(instance: &Instance, sample: u64) -> Result<FullOutputs, SpecError
 
         let mut elements = Vec::with_capacity(limit as usize);
         for (flat, index) in shape.indices().take(limit as usize).enumerate() {
-            let value = evaluator.element(tensor, &index)?;
+            let within = |e: SpecError| {
+                let (tensor, index) = (tensor.clone(), index.clone());
+                e.within(Context::Element { tensor, index })
+            };
+            let value = evaluator.element(tensor, &index).map_err(within)?;
             if !evaluator.arena().is_undefined(value) {
                 elements.push((flat as u64, value));
             }

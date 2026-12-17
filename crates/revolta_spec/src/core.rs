@@ -5,6 +5,8 @@ use std::fmt;
 
 use revolta_common::span::Span;
 
+use crate::error::ErrorKind;
+
 macro_rules! name_type {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
@@ -31,6 +33,15 @@ name_type!(
     /// A variable ranging over one axis: a definition's subscript or a reduction's `for`.
     IndexVar
 );
+impl IndexVar {
+    /// The variable as the spec writes it, without the suffix that keeps each binding of
+    /// a name apart.
+    pub fn written(&self) -> IndexVar {
+        let name = self.0.split('#').next().unwrap_or(&self.0);
+        IndexVar(name.to_string())
+    }
+}
+
 name_type!(
     /// A symbolic scalar declared with `param`, matched to a kernel parameter by name.
     ParamName
@@ -65,19 +76,30 @@ pub struct TensorDecl {
     pub shape: Vec<IndexExpr>,
 }
 
-/// `tensor[vars] = body`: an output's or intermediate's value at every element.
+/// `tensor[vars] = body`: an output's or intermediate's value at every element of
+/// `shape`. An intermediate's axis has no extent when no subscript bounds its variable.
 #[derive(Debug, Clone)]
 pub struct Definition {
     pub tensor: TensorName,
     pub vars: Vec<IndexVar>,
+    pub shape: Vec<Option<IndexExpr>>,
     pub body: SpecExpr,
 }
 
-/// Two element counts that must agree once dims have values, as a `reshape` requires.
+/// What must hold of some extents once dims have values.
 #[derive(Debug, Clone)]
-pub struct SizeCheck {
-    pub left: IndexExpr,
-    pub right: IndexExpr,
+pub enum Requirement {
+    /// Two element counts agree, as a `reshape` requires.
+    SameSize(IndexExpr, IndexExpr),
+    /// A slice bound or a reshaped extent is not negative.
+    NonNegative(IndexExpr),
+    /// A slice ends within the axis it slices: `end <= extent`.
+    WithinAxis { end: IndexExpr, extent: IndexExpr },
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtentCheck {
+    pub requirement: Requirement,
     pub span: Span,
 }
 
@@ -88,7 +110,7 @@ pub struct Spec {
     pub params: Vec<ParamName>,
     pub tensors: Vec<TensorDecl>,
     pub definitions: Vec<Definition>,
-    pub size_checks: Vec<SizeCheck>,
+    pub extent_checks: Vec<ExtentCheck>,
 }
 
 impl Spec {
@@ -101,6 +123,9 @@ impl Spec {
     }
 }
 
+/// The largest exponent `x ** n` accepts; it unrolls to `n` factors.
+pub const MAX_EXPONENT: i64 = 64;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum IndexOp {
     Add,
@@ -110,6 +135,8 @@ pub enum IndexOp {
     FloorDiv,
     /// The remainder of floor division, as Python's `%`.
     Mod,
+    /// The larger operand; no spec writes it, but a `mean` counts its terms with it.
+    Max,
 }
 
 /// An integer: a subscript, a range bound or an extent. Each takes one concrete value per
@@ -128,15 +155,33 @@ pub enum IndexExpr {
 }
 
 impl IndexOp {
-    /// `left op right`, or `None` for a division by 0.
-    pub fn apply(self, left: i64, right: i64) -> Option<i64> {
-        match self {
-            Self::Add => Some(left + right),
-            Self::Sub => Some(left - right),
-            Self::Mul => Some(left * right),
-            Self::FloorDiv => (right != 0).then(|| left.div_euclid(right)),
-            Self::Mod => (right != 0).then(|| left.rem_euclid(right)),
+    /// `left op right`, as Python computes it on integers that fit in 64 bits.
+    pub fn apply(self, left: i64, right: i64) -> Result<i64, ErrorKind> {
+        if right == 0 && matches!(self, Self::FloorDiv | Self::Mod) {
+            return Err(ErrorKind::DivisionByZero);
         }
+
+        let value = match self {
+            Self::Add => left.checked_add(right),
+            Self::Sub => left.checked_sub(right),
+            Self::Mul => left.checked_mul(right),
+            Self::FloorDiv => floor_div(left, right),
+            Self::Max => Some(left.max(right)),
+            Self::Mod => floor_div(left, right)
+                .and_then(|quotient| quotient.checked_mul(right))
+                .and_then(|product| left.checked_sub(product)),
+        };
+        value.ok_or(ErrorKind::IntegerOverflow)
+    }
+}
+
+/// The quotient rounded toward negative infinity, as Python's `//`.
+fn floor_div(left: i64, right: i64) -> Option<i64> {
+    let quotient = left.checked_div(right)?;
+    let inexact = quotient.checked_mul(right)? != left;
+    match inexact && (left < 0) != (right < 0) {
+        true => quotient.checked_sub(1),
+        false => Some(quotient),
     }
 }
 
@@ -154,6 +199,7 @@ impl IndexOp {
             Self::Mul => "*",
             Self::FloorDiv => "//",
             Self::Mod => "%",
+            Self::Max => "max",
         }
     }
 
@@ -161,6 +207,7 @@ impl IndexOp {
         match self {
             Self::Add | Self::Sub => 1,
             Self::Mul | Self::FloorDiv | Self::Mod => 2,
+            Self::Max => 3,
         }
     }
 }
@@ -175,6 +222,7 @@ impl fmt::Display for IndexExpr {
                 let indices: Vec<String> = indices.iter().map(Self::to_string).collect();
                 write!(f, "{tensor}[{}]", indices.join(", "))
             }
+            Self::Binary(IndexOp::Max, left, right) => write!(f, "max({left}, {right})"),
             Self::Binary(op, left, right) => {
                 let needs_parens = |child: &Self, is_right: bool| match child {
                     Self::Binary(inner, ..) => {
@@ -321,6 +369,27 @@ pub enum SpecExpr {
 }
 
 impl SpecExpr {
+    /// The values this one is built from; integers are not values.
+    pub fn children(&self) -> Vec<&SpecExpr> {
+        match self {
+            Self::Int(_)
+            | Self::Real(_)
+            | Self::Param(_)
+            | Self::Integer(_)
+            | Self::Read { .. }
+            | Self::Unwritten => Vec::new(),
+            Self::Unary(_, operand) => vec![operand],
+            Self::Binary(_, left, right) => vec![left, right],
+            Self::Reduce(reduction) => vec![&reduction.body],
+            Self::Where(select) => vec![
+                &select.condition.lhs,
+                &select.condition.rhs,
+                &select.then,
+                &select.otherwise,
+            ],
+        }
+    }
+
     pub fn unary(op: UnaryOp, operand: Self) -> Self {
         Self::Unary(op, Box::new(operand))
     }

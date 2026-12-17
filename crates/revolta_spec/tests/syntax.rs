@@ -78,3 +78,59 @@ fn operators_bind_as_in_python() {
         ["y[0] = ((-(x[0] * x[0])) + ((3 * x[0]) / 2))"]
     );
 }
+
+#[test]
+fn a_number_may_end_with_a_point() {
+    let source = "dims N\ninput x[N]\noutput y[N]\neps = 1.\ny = x * eps + 2.";
+    assert_eq!(
+        printed(&unfolded(source, &[("N", 1)])),
+        ["y[0] = ((x[0] * 1) + 2)"]
+    );
+
+    let exponents = "dims N\ninput x[N]\noutput y[N]\ny = x * 1.e2 + 5.E-1";
+    assert_eq!(
+        printed(&unfolded(exponents, &[("N", 1)])),
+        ["y[0] = ((x[0] * 100) + 0.5)"]
+    );
+}
+
+#[test]
+fn a_float_literal_is_finite() {
+    let source = "dims N\ninput x[N]\noutput y[N]\ny = x * 1e400";
+    let error = compile_error(source);
+    assert!(matches!(error.kind, ErrorKind::InvalidNumber(_)), "{error}");
+    assert_eq!(pointed_at(source, &error), "1e400");
+}
+
+#[test]
+fn an_integer_literal_fits_in_64_bits() {
+    let source = "dims N\ninput x[N]\noutput y[N]\ny = x + 18446744073709551615";
+    let error = compile_error(source);
+    assert!(matches!(error.kind, ErrorKind::IntegerOverflow), "{error}");
+    assert_eq!(pointed_at(source, &error), "18446744073709551615");
+
+    let largest = "dims N\ninput x[N]\noutput y[N]\ny = x + 9223372036854775807";
+    assert!(revolta_spec::compile(largest).is_ok());
+}
+
+#[test]
+fn nesting_is_limited_so_checking_never_exhausts_the_stack() {
+    let header = "dims N\ninput x[N]\noutput y[N]\ny = ";
+    let too_deep = [
+        format!("{header}{}x{}", "(".repeat(200), ")".repeat(200)),
+        format!("{header}{}x", "-".repeat(200)),
+        format!("{header}x{}", " + x".repeat(5000)),
+    ];
+    for source in &too_deep {
+        let error = compile_error(source);
+        assert!(matches!(error.kind, ErrorKind::TooDeep), "{error}");
+    }
+
+    let deep = [
+        format!("{header}{}x{}", "(".repeat(60), ")".repeat(60)),
+        format!("{header}x{}", " + x".repeat(120)),
+    ];
+    for source in &deep {
+        assert_eq!(unfolded(source, &[("N", 1)]).outputs[0].1.len(), 1);
+    }
+}

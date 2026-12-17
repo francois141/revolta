@@ -28,6 +28,11 @@ impl Extent {
         &self.expr
     }
 
+    /// The extent's value, when it involves no dim.
+    pub(crate) fn constant(&self) -> Option<i64> {
+        self.normal.constant()
+    }
+
     pub(crate) fn binary(op: IndexOp, left: &Self, right: &Self) -> Self {
         let expr = IndexExpr::binary(op, left.expr.clone(), right.expr.clone());
         Self::new(expr).expect("extents combine into an extent")
@@ -69,13 +74,18 @@ pub(crate) fn broadcast(a: &[Extent], b: &[Extent]) -> Option<Vec<Extent>> {
     (trailing == short).then(|| long.to_vec())
 }
 
-/// A factor that no polynomial rule simplifies: a dim, or a floor division or remainder
-/// kept whole.
+/// A factor that no polynomial rule simplifies: a dim, a floor division or remainder
+/// kept whole, or an expression too large to expand or whose coefficients overflow,
+/// kept as written so that it equals only itself.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Atom {
     Dim(String),
     Opaque(IndexOp, Polynomial, Polynomial),
+    Whole(String),
 }
+
+/// The most terms a normal form expands to before it is kept whole.
+const MAX_TERMS: usize = 64;
 
 /// A sum of integer multiples of products of atoms.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -89,15 +99,21 @@ impl Polynomial {
             IndexExpr::Var(_) | IndexExpr::Read { .. } => None,
             IndexExpr::Binary(op, left, right) => {
                 let (left, right) = (Self::of(left)?, Self::of(right)?);
-                Some(match op {
+                let expanded = match op {
                     IndexOp::Add => left.plus(&right, 1),
                     IndexOp::Sub => left.plus(&right, -1),
                     IndexOp::Mul => left.times(&right),
-                    IndexOp::FloorDiv | IndexOp::Mod => match (left.constant(), right.constant()) {
-                        (Some(a), Some(b)) if b != 0 => Self::term(Vec::new(), op.apply(a, b)?),
-                        _ => Self::term(vec![Atom::Opaque(*op, left, right)], 1),
-                    },
-                })
+                    IndexOp::FloorDiv | IndexOp::Mod | IndexOp::Max => {
+                        match (left.constant(), right.constant()) {
+                            (Some(a), Some(b)) => {
+                                op.apply(a, b).ok().map(|v| Self::term(Vec::new(), v))
+                            }
+                            _ => Some(Self::term(vec![Atom::Opaque(*op, left, right)], 1)),
+                        }
+                    }
+                };
+                let whole = || Self::term(vec![Atom::Whole(expr.to_string())], 1);
+                Some(expanded.unwrap_or_else(whole))
             }
         }
     }
@@ -118,25 +134,31 @@ impl Polynomial {
         }
     }
 
-    fn plus(&self, other: &Self, sign: i64) -> Self {
+    /// `self + sign * other`, or `None` when a coefficient overflows or the sum has too
+    /// many terms.
+    fn plus(&self, other: &Self, sign: i64) -> Option<Self> {
         let mut terms = self.0.clone();
         for (atoms, coefficient) in &other.0 {
-            *terms.entry(atoms.clone()).or_insert(0) += sign * coefficient;
+            let sum = terms.entry(atoms.clone()).or_insert(0);
+            *sum = sum.checked_add(sign.checked_mul(*coefficient)?)?;
         }
         terms.retain(|_, coefficient| *coefficient != 0);
-        Self(terms)
+        (terms.len() <= MAX_TERMS).then_some(Self(terms))
     }
 
-    fn times(&self, other: &Self) -> Self {
+    fn times(&self, other: &Self) -> Option<Self> {
+        if self.0.len() * other.0.len() > MAX_TERMS {
+            return None;
+        }
         let mut product = Self::default();
         for (a, x) in &self.0 {
             for (b, y) in &other.0 {
                 let mut atoms: Vec<Atom> = a.iter().chain(b).cloned().collect();
                 atoms.sort();
-                product = product.plus(&Self::term(atoms, x * y), 1);
+                product = product.plus(&Self::term(atoms, x.checked_mul(*y)?), 1)?;
             }
         }
-        product
+        Some(product)
     }
 }
 

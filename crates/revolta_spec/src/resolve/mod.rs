@@ -9,22 +9,30 @@ mod scope;
 mod shape;
 mod term;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use crate::core::{Definition, DimName, IndexExpr, ParamName, Role, Spec, TensorDecl, TensorName};
+use revolta_common::span::Span;
+
+use crate::core::{
+    Definition, DimName, IndexExpr, ParamName, Role, Spec, SpecExpr, TensorDecl, TensorName,
+};
 use crate::error::{ErrorKind, SpecError};
-use crate::syntax::ast::{DeclKind, Expr, Ident, Parameter, SpecAst, Statement, TensorShape};
+use crate::syntax::ast::{
+    DeclKind, Expr, ExprKind, Ident, Parameter, SpecAst, Statement, TensorShape,
+};
 use crate::syntax::parse;
 
-use calls::BUILTINS;
-use check::{Checker, err};
-use lower::{Fresh, Lowering};
+use check::{Checker, err, reserved};
+use lower::{Fresh, Lowering, MAX_LOWERED};
 use scope::{Boundary, Definedness, FunctionDef, Origin, Scope, Symbol, TensorInfo, TensorKind};
 use shape::{Extent, broadcast, render};
 use term::{Domain, Term};
 
 const PRELUDE: &str = include_str!("prelude.rvspec");
+
+/// The most expressions a spec may check, counting a function body once per call.
+const MAX_CHECKED: usize = 1_000_000;
 
 pub fn resolve(ast: &SpecAst) -> Result<Spec, SpecError> {
     let mut resolver = Resolver {
@@ -34,9 +42,12 @@ pub fn resolve(ast: &SpecAst) -> Result<Spec, SpecError> {
             reads: HashSet::new(),
             calls: Vec::new(),
             observed: Default::default(),
-            size_checks: Vec::new(),
+            budget: MAX_CHECKED,
+            depth: 0,
+            extent_checks: Vec::new(),
         },
         spec: Spec::default(),
+        depths: HashMap::new(),
     };
 
     for function in prelude() {
@@ -70,7 +81,14 @@ fn prelude() -> Vec<Rc<FunctionDef>> {
 struct Resolver {
     checker: Checker,
     spec: Spec,
+    /// How deeply computing an element of each definition recurses, through the
+    /// definitions it reads.
+    depths: HashMap<TensorName, usize>,
 }
+
+/// The deepest an element's computation may recurse, through definitions that read each
+/// other, so that unfolding never exhausts the stack.
+const MAX_FORMULA_DEPTH: usize = 128;
 
 impl Resolver {
     fn statement(&mut self, statement: &Statement) -> Result<(), SpecError> {
@@ -107,9 +125,7 @@ impl Resolver {
 
     /// Checks that `name` is new: not a builtin, not in the prelude, not declared.
     fn declare_name(&self, name: &Ident) -> Result<(), SpecError> {
-        let taken = BUILTINS.contains(&name.name.as_str())
-            || name.name == "unwritten"
-            || self.checker.scope.global(&name.name).is_some();
+        let taken = reserved(&name.name) || self.checker.scope.global(&name.name).is_some();
         match taken {
             true => Err(err(name.span, ErrorKind::DuplicateName(name.name.clone()))),
             false => Ok(()),
@@ -158,11 +174,8 @@ impl Resolver {
         body: &Expr,
     ) -> Result<(), SpecError> {
         self.declare_name(name)?;
-        let mut seen = HashSet::new();
-        if let Some(repeated) = params.iter().find(|p| !seen.insert(&p.name.name)) {
-            let name = repeated.name.name.clone();
-            return Err(err(repeated.name.span, ErrorKind::DuplicateName(name)));
-        }
+        let names: Vec<&Ident> = params.iter().map(|p| &p.name).collect();
+        distinct_bindable(&names)?;
 
         let function = FunctionDef {
             name: name.clone(),
@@ -209,6 +222,19 @@ impl Resolver {
             Some(vars) => self.define_elements(name, vars, declared.as_deref(), body)?,
             None => self.define_whole(name, declared.as_deref(), body)?,
         };
+        let whole_value_allowed = match declared {
+            Some(_) => unwritten_decidable(&definition.body),
+            None => !mentions_unwritten(&definition.body),
+        };
+        if !whole_value_allowed {
+            let span = find_name(body, "unwritten").unwrap_or(body.span);
+            return Err(err(span, ErrorKind::MisplacedUnwritten));
+        }
+        let depth = value_depth(&definition.body, &self.depths);
+        if depth > MAX_FORMULA_DEPTH {
+            return Err(err(body.span, ErrorKind::TooDeep));
+        }
+        self.depths.insert(definition.tensor.clone(), depth);
         self.spec.definitions.push(definition);
 
         let tensor = TensorName(name.name.clone());
@@ -258,6 +284,7 @@ impl Resolver {
             ));
         }
 
+        distinct_bindable(&vars.iter().collect::<Vec<_>>())?;
         self.checker.scope.push(Boundary::Open);
         let bound = vars
             .iter()
@@ -289,7 +316,11 @@ impl Resolver {
         let definition = Definition {
             tensor: TensorName(name.name.clone()),
             vars: bound,
-            body: self.lower(&term, &[]),
+            shape: shape
+                .iter()
+                .map(|e| e.as_ref().map(|e| e.expr().clone()))
+                .collect(),
+            body: self.lower(&term, &[], body.span)?,
         };
         Ok((definition, shape, term.domain))
     }
@@ -318,11 +349,12 @@ impl Resolver {
             .map(|_| self.checker.fresh.var("i"))
             .collect();
         let index: Vec<IndexExpr> = vars.iter().cloned().map(IndexExpr::Var).collect();
-        let body = self.lower(&term, &index[index.len() - term.rank()..]);
+        let body = self.lower(&term, &index[index.len() - term.rank()..], body.span)?;
 
         let definition = Definition {
             tensor: TensorName(name.name.clone()),
             vars,
+            shape: shape.iter().map(|e| Some(e.expr().clone())).collect(),
             body,
         };
         Ok((
@@ -334,17 +366,31 @@ impl Resolver {
 
     /// The core form of `term`: an integer definition stays an integer so subscripts can
     /// read it.
-    fn lower(&mut self, term: &Term, index: &[IndexExpr]) -> crate::core::SpecExpr {
+    fn lower(
+        &mut self,
+        term: &Term,
+        index: &[IndexExpr],
+        span: Span,
+    ) -> Result<SpecExpr, SpecError> {
         let mut lowering = Lowering {
             fresh: &mut self.checker.fresh,
+            budget: MAX_LOWERED,
         };
-        match term.domain {
-            Domain::Integer => crate::core::SpecExpr::Integer(lowering.integer(term, index)),
+        let lowered = match term.domain {
+            Domain::Integer => SpecExpr::Integer(lowering.integer(term, index)),
             Domain::Value => lowering.value(term, index),
+        };
+        match lowering.budget {
+            0 => Err(err(span, ErrorKind::TooLarge)),
+            _ => Ok(lowered),
         }
     }
 
     fn finish(mut self) -> Result<Spec, SpecError> {
+        if self.spec.outputs().next().is_none() {
+            return Err(ErrorKind::NoOutputs.into());
+        }
+
         let mut unread = Vec::new();
         for symbol in self.checker.scope.globals() {
             let (name, span) = match symbol {
@@ -374,7 +420,93 @@ impl Resolver {
             return Err(err(span, ErrorKind::Unused(name)));
         }
 
-        self.spec.size_checks = std::mem::take(&mut self.checker.size_checks);
+        self.spec.extent_checks = std::mem::take(&mut self.checker.extent_checks);
         Ok(self.spec)
     }
+}
+
+/// Checks that names bound together differ, and that none means something to the
+/// language itself.
+fn distinct_bindable(names: &[&Ident]) -> Result<(), SpecError> {
+    let mut seen = HashSet::new();
+    match names
+        .iter()
+        .find(|name| reserved(&name.name) || !seen.insert(&name.name))
+    {
+        Some(name) => Err(err(name.span, ErrorKind::DuplicateName(name.name.clone()))),
+        None => Ok(()),
+    }
+}
+
+/// Whether every `unwritten` in an output's body is decided by `where`s on integers, as
+/// `footprint` decides which elements the kernel writes.
+fn unwritten_decidable(body: &SpecExpr) -> bool {
+    match body {
+        SpecExpr::Unwritten => true,
+        SpecExpr::Where(select)
+            if is_integer(&select.condition.lhs) && is_integer(&select.condition.rhs) =>
+        {
+            unwritten_decidable(&select.then) && unwritten_decidable(&select.otherwise)
+        }
+        _ => !mentions_unwritten(body),
+    }
+}
+
+fn is_integer(expr: &SpecExpr) -> bool {
+    matches!(expr, SpecExpr::Int(_) | SpecExpr::Integer(_))
+}
+
+fn mentions_unwritten(expr: &SpecExpr) -> bool {
+    matches!(expr, SpecExpr::Unwritten) || expr.children().into_iter().any(mentions_unwritten)
+}
+
+fn find_name(expr: &Expr, name: &str) -> Option<Span> {
+    match &expr.kind {
+        ExprKind::Name(found) if found == name => Some(expr.span),
+        _ => expr
+            .children()
+            .into_iter()
+            .find_map(|child| find_name(child, name)),
+    }
+}
+
+fn value_depth(expr: &SpecExpr, depths: &HashMap<TensorName, usize>) -> usize {
+    let below = match expr {
+        SpecExpr::Integer(index) => integer_depth(index, depths),
+        SpecExpr::Read { tensor, indices } => read_depth(tensor, indices, depths),
+        SpecExpr::Reduce(reduction) => [&reduction.start, &reduction.end]
+            .map(|bound| integer_depth(bound, depths))
+            .into_iter()
+            .chain([value_depth(&reduction.body, depths)])
+            .max()
+            .unwrap_or(0),
+        _ => expr
+            .children()
+            .into_iter()
+            .map(|child| value_depth(child, depths))
+            .max()
+            .unwrap_or(0),
+    };
+    below + 1
+}
+
+fn integer_depth(expr: &IndexExpr, depths: &HashMap<TensorName, usize>) -> usize {
+    let below = match expr {
+        IndexExpr::Int(_) | IndexExpr::Var(_) | IndexExpr::Dim(_) => 0,
+        IndexExpr::Read { tensor, indices } => read_depth(tensor, indices, depths),
+        IndexExpr::Binary(_, left, right) => {
+            integer_depth(left, depths).max(integer_depth(right, depths))
+        }
+    };
+    below + 1
+}
+
+fn read_depth(
+    tensor: &TensorName,
+    indices: &[IndexExpr],
+    depths: &HashMap<TensorName, usize>,
+) -> usize {
+    let index = indices.iter().map(|i| integer_depth(i, depths)).max();
+    let element = depths.get(tensor).copied().unwrap_or(0);
+    element.max(index.unwrap_or(0))
 }

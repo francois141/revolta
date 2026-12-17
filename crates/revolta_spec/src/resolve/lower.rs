@@ -1,5 +1,5 @@
 //! Terms to core expressions: the value of a whole-tensor term at one element, given an
-//! index expression per axis. Checking has already ruled out every error.
+//! index expression per axis. Checking has already ruled out every error but size.
 
 use crate::core::{
     BinaryOp, Comparison, Condition, IndexExpr, IndexOp, IndexVar, ReduceOp, Reduction, Select,
@@ -20,22 +20,52 @@ impl Fresh {
     }
 }
 
+/// The most nodes one definition may lower to. Terms share their parts, but each
+/// element's formula is a tree, so nested calls and reshapes can multiply its size.
+pub(crate) const MAX_LOWERED: usize = 100_000;
+
 pub(crate) struct Lowering<'a> {
     pub fresh: &'a mut Fresh,
+    /// The nodes left to build; at 0 the rest lower to placeholders and the definition
+    /// is rejected as too large.
+    pub budget: usize,
 }
 
 impl Lowering<'_> {
-    /// The value of `term` at `index`, one index expression per axis.
+    /// Takes a node, and the nodes of the index it is lowered at, from the budget, or
+    /// reports that the budget is spent.
+    fn spend(&mut self, index: &[IndexExpr]) -> bool {
+        let mut cost = 1;
+        for position in index {
+            cost += index_size(position, self.budget.saturating_sub(cost));
+        }
+        self.budget = self.budget.saturating_sub(cost);
+        self.budget > 0
+    }
+
+    /// The value of `term` at `index`, one index expression per axis. Once the budget
+    /// is spent, every result is a placeholder, so no caller copies a large one.
     pub(crate) fn value(&mut self, term: &Term, index: &[IndexExpr]) -> SpecExpr {
         debug_assert_eq!(term.rank(), index.len());
+        if !self.spend(index) {
+            return SpecExpr::Int(0);
+        }
+        let value = self.lowered_value(term, index);
+        match self.budget {
+            0 => SpecExpr::Int(0),
+            _ => value,
+        }
+    }
+
+    fn lowered_value(&mut self, term: &Term, index: &[IndexExpr]) -> SpecExpr {
         if term.domain == Domain::Integer {
-            return match &term.kind {
+            return match term.kind.as_ref() {
                 TermKind::Int(value) => SpecExpr::Int(*value),
                 _ => SpecExpr::Integer(self.integer(term, index)),
             };
         }
 
-        match &term.kind {
+        match term.kind.as_ref() {
             TermKind::Real(value) => SpecExpr::Real(*value),
             TermKind::Param(name) => SpecExpr::Param(name.clone()),
             TermKind::Unwritten => SpecExpr::Unwritten,
@@ -110,10 +140,21 @@ impl Lowering<'_> {
         }
     }
 
-    /// The integer `term` is at `index`.
+    /// The integer `term` is at `index`, a placeholder once the budget is spent.
     pub(crate) fn integer(&mut self, term: &Term, index: &[IndexExpr]) -> IndexExpr {
         debug_assert_eq!(term.domain, Domain::Integer);
-        match &term.kind {
+        if !self.spend(index) {
+            return IndexExpr::Int(0);
+        }
+        let integer = self.lowered_integer(term, index);
+        match self.budget {
+            0 => IndexExpr::Int(0),
+            _ => integer,
+        }
+    }
+
+    fn lowered_integer(&mut self, term: &Term, index: &[IndexExpr]) -> IndexExpr {
+        match term.kind.as_ref() {
             TermKind::Int(value) => IndexExpr::Int(*value),
             TermKind::Var(var) => IndexExpr::Var(var.clone()),
             TermKind::Dim(dim) => IndexExpr::Dim(dim.clone()),
@@ -255,6 +296,8 @@ impl Lowering<'_> {
             max_body,
         );
 
+        let copies = 2 * expr_size(&row_max, self.budget);
+        self.budget = self.budget.saturating_sub(copies);
         let shifted_exp = |x: SpecExpr| {
             let difference = SpecExpr::binary(BinaryOp::Sub, x, row_max.clone());
             SpecExpr::unary(UnaryOp::Exp, difference)
@@ -380,4 +423,37 @@ fn reshaped(shape: &[Extent], base_shape: &[Extent], index: &[IndexExpr]) -> Vec
     }
     base_index.reverse();
     base_index
+}
+
+/// The nodes of `expr`, counted up to `limit`.
+fn index_size(expr: &IndexExpr, limit: usize) -> usize {
+    let children: Vec<&IndexExpr> = match expr {
+        IndexExpr::Int(_) | IndexExpr::Var(_) | IndexExpr::Dim(_) => Vec::new(),
+        IndexExpr::Read { indices, .. } => indices.iter().collect(),
+        IndexExpr::Binary(_, left, right) => vec![left, right],
+    };
+    counted(children, limit, index_size)
+}
+
+/// The nodes of `expr` and of the integers it reads at, counted up to `limit`.
+fn expr_size(expr: &SpecExpr, limit: usize) -> usize {
+    let integers: Vec<&IndexExpr> = match expr {
+        SpecExpr::Integer(index) => vec![index],
+        SpecExpr::Read { indices, .. } => indices.iter().collect(),
+        SpecExpr::Reduce(reduction) => vec![&reduction.start, &reduction.end],
+        _ => Vec::new(),
+    };
+    let size = counted(integers, limit, index_size);
+    size + counted(expr.children(), limit.saturating_sub(size), expr_size) - 1
+}
+
+fn counted<T>(children: Vec<&T>, limit: usize, size: fn(&T, usize) -> usize) -> usize {
+    let mut total = 1;
+    for child in children {
+        if total >= limit {
+            break;
+        }
+        total += size(child, limit - total);
+    }
+    total.min(limit.max(1))
 }

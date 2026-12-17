@@ -6,6 +6,8 @@ use crate::core::{
     UnaryOp,
 };
 
+use std::rc::Rc;
+
 use super::shape::Extent;
 
 /// Whether a term's elements are integers, usable in subscripts, or values.
@@ -15,20 +17,28 @@ pub(crate) enum Domain {
     Value,
 }
 
+/// Terms share their parts, so a function argument read many times is not copied.
 #[derive(Debug, Clone)]
 pub(crate) struct Term {
-    pub kind: TermKind,
+    pub kind: Rc<TermKind>,
     pub shape: Vec<Extent>,
     pub domain: Domain,
+    /// How deeply lowering this term recurses.
+    pub depth: usize,
 }
 
 impl Term {
-    pub(crate) fn scalar(kind: TermKind, domain: Domain) -> Self {
+    pub(crate) fn new(kind: TermKind, shape: Vec<Extent>, domain: Domain) -> Self {
         Self {
-            kind,
-            shape: Vec::new(),
+            depth: kind.depth(),
+            kind: Rc::new(kind),
+            shape,
             domain,
         }
+    }
+
+    pub(crate) fn scalar(kind: TermKind, domain: Domain) -> Self {
+        Self::new(kind, Vec::new(), domain)
     }
 
     pub(crate) fn rank(&self) -> usize {
@@ -37,7 +47,7 @@ impl Term {
 
     /// The integer extent this term is, when it is built from dims and integers alone.
     pub(crate) fn as_extent(&self) -> Option<Extent> {
-        let expr = match &self.kind {
+        let expr = match self.kind.as_ref() {
             TermKind::Int(value) => IndexExpr::Int(*value),
             TermKind::Dim(dim) => IndexExpr::Dim(dim.clone()),
             TermKind::Extent(extent) => return Some(extent.clone()),
@@ -111,6 +121,48 @@ pub(crate) enum TermKind {
     Unwritten,
 }
 
+impl TermKind {
+    fn depth(&self) -> usize {
+        let deepest = |terms: &[&Term]| terms.iter().map(|t| t.depth).max().unwrap_or(0);
+        let below = match self {
+            Self::Int(_)
+            | Self::Real(_)
+            | Self::Param(_)
+            | Self::Var(_)
+            | Self::Dim(_)
+            | Self::Extent(_)
+            | Self::Tensor(_)
+            | Self::Unwritten => 0,
+            Self::Subscript { base, items } => {
+                let mut terms: Vec<&Term> = items.iter().filter_map(Item::term).collect();
+                if let SubscriptBase::Term(base) = base {
+                    terms.push(base);
+                }
+                deepest(&terms)
+            }
+            Self::Permute { base: term, .. }
+            | Self::Reshape(term)
+            | Self::Unary(_, term)
+            | Self::ReduceAxes { arg: term, .. }
+            | Self::Softmax { arg: term, .. } => term.depth,
+            Self::Binary(_, left, right)
+            | Self::IntBinary(_, left, right)
+            | Self::MatMul(left, right)
+            | Self::Gather {
+                source: left,
+                index: right,
+                ..
+            } => deepest(&[left, right]),
+            Self::Where { operands, .. } => deepest(&operands.iter().collect::<Vec<_>>()),
+            Self::Generate {
+                start, end, body, ..
+            } => deepest(&[start, end, body]),
+            Self::Cat { parts, .. } => parts.len() + deepest(&parts.iter().collect::<Vec<_>>()),
+        };
+        below + 1
+    }
+}
+
 /// What a subscript reads from: a named tensor, which may be read element by element
 /// before its whole shape is known, or any other term.
 #[derive(Debug, Clone)]
@@ -128,4 +180,13 @@ pub(crate) enum Item {
     Slice { start: IndexExpr },
     /// An integer tensor: the axis is replaced by its axes.
     Gather(Term),
+}
+
+impl Item {
+    fn term(&self) -> Option<&Term> {
+        match self {
+            Self::At(term) | Self::Gather(term) => Some(term),
+            Self::Slice { .. } => None,
+        }
+    }
 }
