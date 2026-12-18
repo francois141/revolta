@@ -61,6 +61,7 @@ pub enum LeanError {
     },
 
     NegativeTolerance,
+    NegativeInputBound,
     InvalidNamespace(String),
 
     /// A node Lean is not given: bitwise ops, roundings, `erf`, infinities, undefined values.
@@ -92,6 +93,7 @@ impl fmt::Display for LeanError {
                 "the candidate and the baseline write different elements of `{array}`"
             ),
             Self::NegativeTolerance => write!(f, "the tolerance must be nonnegative"),
+            Self::NegativeInputBound => write!(f, "the input bound must be nonnegative"),
             Self::InvalidNamespace(ns) => write!(f, "`{ns}` is not a Lean namespace"),
             Self::Unsupported {
                 side,
@@ -139,7 +141,7 @@ pub fn to_lean(
     domain: &Domain,
     namespace: &str,
 ) -> Result<LeanModule, LeanError> {
-    validate_request(arrays, claim, namespace)?;
+    validate_request(arrays, claim, domain, namespace)?;
 
     let mut statements: Vec<Statement> = Vec::new();
     let mut by_definition: HashMap<String, usize> = HashMap::new();
@@ -239,7 +241,12 @@ pub fn to_lean(
     })
 }
 
-fn validate_request(arrays: &[String], claim: &Claim, namespace: &str) -> Result<(), LeanError> {
+fn validate_request(
+    arrays: &[String],
+    claim: &Claim,
+    domain: &Domain,
+    namespace: &str,
+) -> Result<(), LeanError> {
     if arrays.is_empty() {
         return Err(LeanError::NoArrays);
     }
@@ -248,6 +255,12 @@ fn validate_request(arrays: &[String], claim: &Claim, namespace: &str) -> Result
         && *tolerance < 0
     {
         return Err(LeanError::NegativeTolerance);
+    }
+
+    if let Domain::InputsWithin(bound) = domain
+        && *bound < 0
+    {
+        return Err(LeanError::NegativeInputBound);
     }
 
     if namespace.split('.').any(|part| !is_plain_identifier(part)) {

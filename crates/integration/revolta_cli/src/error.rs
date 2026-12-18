@@ -22,10 +22,7 @@ pub(crate) fn report_pipeline_failure(
         return Ok(code);
     }
 
-    // Keep only the first line so graph witnesses already printed above are not repeated.
-    let text = error.to_string();
-    let verdict = text.lines().next().unwrap_or_default();
-    emit_error(out, &verdict)
+    emit_error(out, &error)
 }
 
 pub(crate) fn emit_error(out: &mut dyn Write, error: &impl fmt::Display) -> io::Result<ExitCode> {

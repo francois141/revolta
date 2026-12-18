@@ -37,8 +37,7 @@ impl KernelVerificationPy {
         py: Python<'_>,
         verification: KernelVerification<CanonicalSolution>,
     ) -> PyResult<Py<Self>> {
-        let report = &verification.solution.equiv_report;
-        let spec_verdict = if report.elements_checked == report.elements_total {
+        let spec_verdict = if verification.solution.is_fully_checked() {
             "EQUIVALENT"
         } else {
             "SAMPLED_EQUIVALENT"

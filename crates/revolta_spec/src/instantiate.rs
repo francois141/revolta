@@ -18,6 +18,7 @@ pub enum InstantiateErrorKind {
     DuplicateDim(String),
     DuplicateParam(String),
     DuplicateArray(String),
+    DuplicateOutput(String),
     /// An output equation's LHS array was never declared via `array`.
     UnknownArray(String),
     /// An index array with no caller-supplied integers.
@@ -52,6 +53,9 @@ impl fmt::Display for InstantiateErrorKind {
                 )
             }
             Self::DuplicateArray(name) => write!(f, "array '{}' declared more than once", name),
+            Self::DuplicateOutput(name) => {
+                write!(f, "output array '{}' defined more than once", name)
+            }
             Self::UnknownArray(name) => write!(
                 f,
                 "output equation for '{}', which was never declared as an array",
@@ -156,6 +160,7 @@ pub fn instantiate_with_indices(
         return Err(InstantiateErrorKind::NotAnIndexArray(name.clone()));
     }
 
+    let mut defined_outputs = HashSet::with_capacity(spec.outputs.len());
     let outputs = spec
         .outputs
         .iter()
@@ -167,6 +172,9 @@ pub fn instantiate_with_indices(
                 .get(&o.array)
                 .cloned()
                 .ok_or_else(|| InstantiateErrorKind::UnknownArray(o.array.clone()))?;
+            if !defined_outputs.insert(o.array.as_str()) {
+                return Err(InstantiateErrorKind::DuplicateOutput(o.array.clone()));
+            }
             Ok(OutputSpec {
                 array: o.array.clone(),
                 shape,

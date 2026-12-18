@@ -33,16 +33,19 @@ pub(crate) struct PrepTimes {
 }
 
 impl CanonicalBackend {
-    /// `sample = 0` checks every element; `verify_numeric` cross-checks verdicts in f64.
-    pub fn new(sample: u64, verify_numeric: bool, rewrite_activations: bool) -> CanonicalBackend {
-        let options = EquivCheckOptions {
-            sample,
-            verify_numeric,
-            rewrite: rewrite_activations,
-            ..EquivCheckOptions::default()
-        };
+    pub fn with_sample_limit(mut self, limit: Option<u64>) -> Self {
+        self.options.sample = limit.unwrap_or(0);
+        self
+    }
 
-        CanonicalBackend { options }
+    pub fn with_numeric_verification(mut self, enabled: bool) -> Self {
+        self.options.verify_numeric = enabled;
+        self
+    }
+
+    pub fn with_activation_rewrites(mut self, enabled: bool) -> Self {
+        self.options.rewrite = enabled;
+        self
     }
 }
 
@@ -87,20 +90,26 @@ impl Backend for CanonicalBackend {
             original
         });
 
-        let (decided, rewrite) = check_symbolic_outputs(kernel, &baseline, arrays, options);
+        let (decided, rewrite) =
+            check_symbolic_outputs(kernel, &baseline, arrays, options, Some(total_elements));
 
         if let Some(original) = saved_outputs {
             kernel.outputs = original;
         }
 
-        let mut equiv_report = decided?;
-        equiv_report.elements_total = total_elements;
+        let equiv_report = decided?;
         let prep_times = PrepTimes { unfold, rewrite };
 
         Ok(CanonicalSolution {
             equiv_report,
             prep_times,
         })
+    }
+}
+
+impl CanonicalSolution {
+    pub fn is_fully_checked(&self) -> bool {
+        self.equiv_report.elements_checked == self.equiv_report.elements_total
     }
 }
 
@@ -111,7 +120,7 @@ pub fn check_equivalence(
     arrays: &[String],
     options: &EquivCheckOptions,
 ) -> EquivalenceVerdict {
-    let (decided, _) = check_symbolic_outputs(reference, optimized, arrays, options);
+    let (decided, _) = check_symbolic_outputs(reference, optimized, arrays, options, None);
     decided.map(|report| Equivalent::from_verified_report(&report))
 }
 
@@ -120,6 +129,7 @@ fn check_symbolic_outputs(
     right_outputs: &SymbolicOutputs,
     arrays: &[String],
     options: &EquivCheckOptions,
+    total_elements: Option<u64>,
 ) -> (Result<EquivCheckReport, NotProved>, Duration) {
     info!("[equivalence] checking arrays {}", arrays.join(", "));
     let start = Instant::now();
@@ -143,8 +153,11 @@ fn check_symbolic_outputs(
         .map_err(|err| NotProved::Failed {
             reason: err.to_string(),
         })
-        .and_then(|report| {
+        .and_then(|mut report| {
             let EquivOutcome::NotEquivalent { mismatches } = &report.outcome else {
+                if let Some(total) = total_elements {
+                    report.elements_total = total;
+                }
                 return Ok(report);
             };
 

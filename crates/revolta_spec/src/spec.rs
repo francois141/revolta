@@ -476,8 +476,8 @@ impl From<NanError> for SpecError {
 }
 
 /// Unfold every `OutputSpec` into one `FullOutputs` over one shared arena (repeated reads
-/// share `InputElement` identity). `sample` keeps each array's first `sample` indices (0 =
-/// all), bounding construction too; sample the kernel's output identically so indices pair.
+/// share `InputElement` identity). `sample` keeps each array's first `sample` written elements
+/// (0 = all); sample the kernel's output identically so indices pair.
 pub fn unfold(specs: &[OutputSpec], env: &SpecEnv, sample: u64) -> Result<FullOutputs, SpecError> {
     let mut arena = ExprArena::new();
     let mut array_ids: HashMap<String, StringId> = HashMap::new();
@@ -496,7 +496,10 @@ pub fn unfold(specs: &[OutputSpec], env: &SpecEnv, sample: u64) -> Result<FullOu
             n => spec.shape.size().min(n),
         } as usize;
         let mut elems = Vec::with_capacity(limit);
-        for idx in spec.shape.indices().take(limit) {
+        for idx in spec.shape.indices() {
+            if sample > 0 && elems.len() >= limit {
+                break;
+            }
             let bindings: Bindings = spec
                 .vars
                 .iter()
@@ -530,23 +533,33 @@ pub fn unfold(specs: &[OutputSpec], env: &SpecEnv, sample: u64) -> Result<FullOu
     Ok(FullOutputs { arena, outputs })
 }
 
-/// The flat indices each output writes: every element of its shape but those whose value is
-/// `unwritten`, as the `where`s on index values decide without building any value.
+/// The flat indices each output writes: every element of its shape except those whose value
+/// evaluates to `unwritten`, decided without building an expression arena.
 pub fn footprint(
     specs: &[OutputSpec],
     env: &SpecEnv,
 ) -> Result<Vec<(String, Vec<u64>)>, SpecError> {
     let mut out = Vec::with_capacity(specs.len());
     for spec in specs {
+        if spec.vars.len() != spec.shape.rank() {
+            return Err(SpecError::ShapeVarMismatch {
+                array: spec.array.clone(),
+                expected: spec.shape.rank(),
+                found: spec.vars.len(),
+            });
+        }
         let mut written = Vec::new();
         for idx in spec.shape.indices() {
-            let bindings: Bindings = spec
+            let bindings: HashMap<String, FootprintValue> = spec
                 .vars
                 .iter()
                 .cloned()
-                .zip(idx.iter().map(|&i| Bound::Index(i)))
+                .zip(idx.iter().map(|&i| FootprintValue::Index(i as i64)))
                 .collect();
-            if writes(&spec.body, env, &bindings)? {
+            if !matches!(
+                eval_footprint(&spec.body, env, &bindings),
+                FootprintValue::Unwritten
+            ) {
                 written.push(spec.shape.flatten(&idx));
             }
         }
@@ -555,20 +568,66 @@ pub fn footprint(
     Ok(out)
 }
 
-/// Whether `expr` is a written value here: not `unwritten`, nor a `where` on index values that
-/// takes an `unwritten` branch.
-fn writes(expr: &SpecExpr, env: &SpecEnv, bindings: &Bindings) -> Result<bool, SpecError> {
+#[derive(Clone, Copy)]
+enum FootprintValue {
+    Index(i64),
+    Written,
+    Unwritten,
+}
+
+// Lightweight arena-free evaluator for `footprint`: tracks integer index expressions,
+// `unwritten` values, and `let` bindings/shadowing so `footprint` matches `unfold`.
+fn eval_footprint(
+    expr: &SpecExpr,
+    env: &SpecEnv,
+    bindings: &HashMap<String, FootprintValue>,
+) -> FootprintValue {
     match expr {
-        SpecExpr::Unwritten => Ok(false),
+        SpecExpr::Unwritten => FootprintValue::Unwritten,
+        SpecExpr::Int(v) => FootprintValue::Index(*v),
+        SpecExpr::Var(name) => match bindings.get(name) {
+            Some(&value) => value,
+            None if env.params.contains(name) => FootprintValue::Written,
+            None => env.dims.get(name).map_or(FootprintValue::Written, |&d| {
+                FootprintValue::Index(d as i64)
+            }),
+        },
+        SpecExpr::Add(a, b) => match (
+            eval_footprint(a, env, bindings),
+            eval_footprint(b, env, bindings),
+        ) {
+            (FootprintValue::Index(x), FootprintValue::Index(y)) => x
+                .checked_add(y)
+                .map_or(FootprintValue::Written, FootprintValue::Index),
+            _ => FootprintValue::Written,
+        },
+        SpecExpr::Sub(a, b) => match (
+            eval_footprint(a, env, bindings),
+            eval_footprint(b, env, bindings),
+        ) {
+            (FootprintValue::Index(x), FootprintValue::Index(y)) => x
+                .checked_sub(y)
+                .map_or(FootprintValue::Written, FootprintValue::Index),
+            _ => FootprintValue::Written,
+        },
+        SpecExpr::Mul(a, b) => match (
+            eval_footprint(a, env, bindings),
+            eval_footprint(b, env, bindings),
+        ) {
+            (FootprintValue::Index(x), FootprintValue::Index(y)) => x
+                .checked_mul(y)
+                .map_or(FootprintValue::Written, FootprintValue::Index),
+            _ => FootprintValue::Written,
+        },
         SpecExpr::Where {
             condition,
             then,
             otherwise,
         } => match (
-            index_value(&condition.lhs, env, bindings),
-            index_value(&condition.rhs, env, bindings),
+            eval_footprint(&condition.lhs, env, bindings),
+            eval_footprint(&condition.rhs, env, bindings),
         ) {
-            (Some(a), Some(b)) => {
+            (FootprintValue::Index(a), FootprintValue::Index(b)) => {
                 let holds = match condition.op {
                     Comparison::Greater => a > b,
                     Comparison::GreaterEq => a >= b,
@@ -577,29 +636,17 @@ fn writes(expr: &SpecExpr, env: &SpecEnv, bindings: &Bindings) -> Result<bool, S
                     Comparison::Equal => a == b,
                     Comparison::NotEqual => a != b,
                 };
-                writes(if holds { then } else { otherwise }, env, bindings)
+                eval_footprint(if holds { then } else { otherwise }, env, bindings)
             }
-            _ => Ok(true),
+            _ => FootprintValue::Written,
         },
-        _ => Ok(true),
-    }
-}
-
-/// `expr`'s integer value when it is built from index variables, dims and integers alone.
-fn index_value(expr: &SpecExpr, env: &SpecEnv, bindings: &Bindings) -> Option<i64> {
-    match expr {
-        SpecExpr::Int(v) => Some(*v),
-        SpecExpr::Var(name) => resolve_var(name, env, bindings).ok().map(|v| v as i64),
-        SpecExpr::Add(a, b) => {
-            Some(index_value(a, env, bindings)? + index_value(b, env, bindings)?)
+        SpecExpr::Let { name, value, body } => {
+            let bound = eval_footprint(value, env, bindings);
+            let mut inner = bindings.clone();
+            inner.insert(name.clone(), bound);
+            eval_footprint(body, env, &inner)
         }
-        SpecExpr::Sub(a, b) => {
-            Some(index_value(a, env, bindings)? - index_value(b, env, bindings)?)
-        }
-        SpecExpr::Mul(a, b) => {
-            Some(index_value(a, env, bindings)? * index_value(b, env, bindings)?)
-        }
-        _ => None,
+        _ => FootprintValue::Written,
     }
 }
 
@@ -1268,6 +1315,52 @@ mod tests {
             unfold(&specs, &SpecEnv::default(), 0),
             Err(SpecError::NegativeRangeStart { start: -1, .. })
         ));
+    }
+
+    // Defining the same output array twice fails during instantiation.
+    #[test]
+    fn duplicate_output_equation_is_rejected() {
+        let parsed =
+            crate::parse_spec("dim N; array a[N]; array out[N]; out[i] = a[i]; out[i] = a[i] + 1;")
+                .unwrap();
+        let dims = HashMap::from([("N".to_string(), 4)]);
+        assert!(matches!(
+            crate::instantiate(&parsed, &dims),
+            Err(crate::InstantiateErrorKind::DuplicateOutput(ref name)) if name == "out"
+        ));
+    }
+
+    // `footprint` and `unfold` agree when `let` binds `unwritten` or shadows an index.
+    #[test]
+    fn sparse_footprint_and_sampling_agree() {
+        let dims = HashMap::from([("N".to_string(), 4)]);
+        let cases = [
+            (
+                "dim N; array x[N]; array out[N]; out[i] = let(t, where(i == 0, unwritten, x[i]), t);",
+                vec![1, 2, 3],
+                vec![1],
+            ),
+            (
+                "dim N; array x[N]; array out[N]; out[i] = let(i, x[0], where(i == 0, x[1], i));",
+                vec![0, 1, 2, 3],
+                vec![0],
+            ),
+        ];
+
+        for (spec_text, expected_full, expected_sample) in cases {
+            let (env, specs) =
+                crate::instantiate(&crate::parse_spec(spec_text).unwrap(), &dims).unwrap();
+            let indices = |sample| {
+                unfold(&specs, &env, sample).unwrap().outputs[0]
+                    .1
+                    .iter()
+                    .map(|&(i, _)| i)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(footprint(&specs, &env).unwrap()[0].1, expected_full);
+            assert_eq!(indices(0), expected_full);
+            assert_eq!(indices(1), expected_sample);
+        }
     }
 
     /// The number of input-element reads under `id`, counting shared nodes once per use.

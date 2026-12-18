@@ -3,7 +3,7 @@
 use pyo3::PyErr;
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
-use revolta_pipeline::PipelineError;
+use revolta_pipeline::{ListedChecks, PipelineError};
 
 create_exception!(
     revolta,
@@ -31,11 +31,11 @@ pub(crate) fn to_revolta_error(err: impl std::fmt::Display) -> PyErr {
 }
 
 pub(crate) fn to_py_error(err: PipelineError) -> PyErr {
-    let message = err.to_string();
-
     match err {
-        PipelineError::GraphCheckFailed(_) => GraphCheckError::new_err(message),
-        PipelineError::EquivalenceFailed { .. } => EquivalenceError::new_err(message),
-        _ => RevoltaError::new_err(message),
+        PipelineError::GraphCheckFailed(kernel) => {
+            GraphCheckError::new_err(kernel.format_graph(ListedChecks::Failing))
+        }
+        PipelineError::EquivalenceFailed { .. } => EquivalenceError::new_err(err.to_string()),
+        _ => RevoltaError::new_err(err.to_string()),
     }
 }
