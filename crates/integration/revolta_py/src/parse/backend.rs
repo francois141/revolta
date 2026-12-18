@@ -51,11 +51,10 @@ pub(crate) fn parse_solver_backend(
             "sample, verify_numeric and rewrites need backend=\"canonical\"",
         )),
         "canonical" => {
-            let solver = CanonicalBackend::new(
-                canonical.sample,
-                canonical.verify_numeric,
-                canonical.rewrites,
-            );
+            let solver = CanonicalBackend::default()
+                .with_sample_limit((canonical.sample > 0).then_some(canonical.sample))
+                .with_numeric_verification(canonical.verify_numeric)
+                .with_activation_rewrites(canonical.rewrites);
             Ok(SolverBackend::Canonical(solver))
         }
         "lean" => build_lean_backend(py, lean).map(|solver| SolverBackend::Lean(Box::new(solver))),

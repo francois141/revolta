@@ -54,14 +54,16 @@ impl LeanBackend {
         tolerance: Option<&str>,
         input_bound: Option<&str>,
         prover: Option<LeanProver>,
-    ) -> Result<LeanBackend, String> {
+    ) -> Result<Self, String> {
         let claim = match tolerance {
             None => Claim::Equal,
-            Some(raw) => Claim::Within(parse_rational(raw, "tolerance", "1/1000")?),
+            Some(raw) => Claim::Within(parse_nonnegative_rational(raw, "tolerance", "1/1000")?),
         };
         let domain = match input_bound {
             None => Domain::AllReals,
-            Some(raw) => Domain::InputsWithin(parse_rational(raw, "input bound", "88")?),
+            Some(raw) => {
+                Domain::InputsWithin(parse_nonnegative_rational(raw, "input bound", "88")?)
+            }
         };
 
         Ok(LeanBackend {
@@ -79,7 +81,7 @@ impl LeanProver {
         project: Option<&Path>,
         agent: ClaudeCode,
         tool_server: ToolServer,
-    ) -> Result<LeanProver, revolta_lean::Error> {
+    ) -> Result<Self, revolta_lean::Error> {
         Ok(LeanProver {
             output_dir,
             lean_project: lean_project(project)?,
@@ -144,10 +146,18 @@ impl fmt::Display for LeanSolution {
     }
 }
 
-fn parse_rational(raw_value: &str, label: &str, example: &str) -> Result<Rational, String> {
-    raw_value
+fn parse_nonnegative_rational(
+    raw_value: &str,
+    label: &str,
+    example: &str,
+) -> Result<Rational, String> {
+    let value = raw_value
         .parse::<Rational>()
-        .map_err(|_| format!("{label} `{raw_value}` is not a rational such as {example}"))
+        .map_err(|_| format!("{label} `{raw_value}` is not a rational such as {example}"))?;
+    if value < 0 {
+        return Err(format!("{label} must be nonnegative"));
+    }
+    Ok(value)
 }
 
 fn run_lean_prover(

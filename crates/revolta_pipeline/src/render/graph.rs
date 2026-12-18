@@ -9,6 +9,9 @@ use revolta_graph::{
 
 use crate::result::AnalyzedKernel;
 
+const MAX_BLOCKED_SHOWN: usize = 3;
+const MAX_FINDINGS_SHOWN: usize = 3;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ListedChecks {
     #[default]
@@ -23,14 +26,32 @@ impl AnalyzedKernel {
         write_graph(&mut out, self, listed).expect("infallible String formatting");
         out
     }
-}
 
-const BLOCKED_SHOWN: usize = 3;
-const FINDINGS_SHOWN: usize = 3;
+    pub(crate) fn graph_conclusion_summary(&self) -> &'static str {
+        let (headline, _) = describe_conclusion(&self.graph_report.conclusion());
+        headline
+    }
+}
 
 fn write_graph(out: &mut impl Write, kernel: &AnalyzedKernel, listed: ListedChecks) -> fmt::Result {
     let report = &kernel.graph_report;
-    let (conclusion, failing_verdict) = match report.conclusion() {
+    let (headline, failing_verdict) = describe_conclusion(&report.conclusion());
+
+    write!(out, "{headline}")?;
+    write_trace_termination(out, kernel, &report.terminal)?;
+
+    let should_list = |check: &&PropertySummary| match listed {
+        ListedChecks::Every => true,
+        ListedChecks::Failing => Some(check.verdict) == failing_verdict,
+    };
+    for check in report.summaries().iter().filter(should_list) {
+        write_check_summary(out, kernel, check)?;
+    }
+    Ok(())
+}
+
+fn describe_conclusion(conclusion: &GraphConclusion) -> (&'static str, Option<Verdict>) {
+    match conclusion {
         GraphConclusion::Verified => ("every graph check passed", None),
         GraphConclusion::Rejected { .. } => {
             ("the graph checks rejected the kernel", Some(Verdict::Fail))
@@ -39,19 +60,7 @@ fn write_graph(out: &mut impl Write, kernel: &AnalyzedKernel, listed: ListedChec
             "the graph checks could not verify the kernel",
             Some(Verdict::Unknown),
         ),
-    };
-
-    write!(out, "{conclusion}")?;
-    write_trace_termination(out, kernel, &report.terminal)?;
-
-    let should_list = |summary: &&PropertySummary| match listed {
-        ListedChecks::Every => true,
-        ListedChecks::Failing => Some(summary.verdict) == failing_verdict,
-    };
-    for summary in report.summaries().iter().filter(should_list) {
-        write_check_summary(out, kernel, summary)?;
     }
-    Ok(())
 }
 
 fn write_trace_termination(
@@ -70,12 +79,13 @@ fn write_trace_termination(
                 "\n  the trace deadlocked with {} blocked thread(s)",
                 blocked.len()
             )?;
-            for thread in blocked.iter().take(BLOCKED_SHOWN) {
+            for thread in blocked.iter().take(MAX_BLOCKED_SHOWN) {
                 let source = format_instruction_source(kernel, Some(thread.pc));
                 write!(out, "\n    t{:<4} {source}", thread.thread.0)?;
             }
-            if blocked.len() > BLOCKED_SHOWN {
-                write!(out, "\n    ... ({} more)", blocked.len() - BLOCKED_SHOWN)?;
+            let hidden = blocked.len().saturating_sub(MAX_BLOCKED_SHOWN);
+            if hidden > 0 {
+                write!(out, "\n    ... ({hidden} more)")?;
             }
             Ok(())
         }
@@ -84,8 +94,8 @@ fn write_trace_termination(
                 out,
                 "\n  the trace aborted, so the graph is only a prefix: {reason}"
             )?;
-            if pc.is_some() {
-                write!(out, "\n    {}", format_instruction_source(kernel, *pc))?;
+            if let Some(pc) = *pc {
+                write!(out, "\n    {}", format_instruction_source(kernel, Some(pc)))?;
             }
             Ok(())
         }
@@ -95,22 +105,22 @@ fn write_trace_termination(
 fn write_check_summary(
     out: &mut impl Write,
     kernel: &AnalyzedKernel,
-    summary: &PropertySummary,
+    check: &PropertySummary,
 ) -> fmt::Result {
-    let property = summary.property;
+    let property = check.property;
     let label = format!("{} ({})", property.name(), property.algorithm());
-    write!(out, "\n  {label:<55} {}", summary.verdict.name())?;
+    write!(out, "\n  {label:<55} {}", check.verdict.name())?;
 
-    for finding in summary.findings.iter().take(FINDINGS_SHOWN) {
+    for finding in check.findings.iter().take(MAX_FINDINGS_SHOWN) {
         write!(out, "\n      {finding}")?;
         for &event in &finding.events {
             write!(out, "\n        {}", format_event_source(kernel, event))?;
         }
     }
 
-    let hidden_count = summary.findings.len().saturating_sub(FINDINGS_SHOWN);
-    if hidden_count > 0 {
-        write!(out, "\n      ... ({hidden_count} more)")?;
+    let hidden = check.findings.len().saturating_sub(MAX_FINDINGS_SHOWN);
+    if hidden > 0 {
+        write!(out, "\n      ... ({hidden} more)")?;
     }
     Ok(())
 }

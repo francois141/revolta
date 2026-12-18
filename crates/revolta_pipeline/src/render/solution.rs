@@ -41,7 +41,11 @@ fn write_canonical_report(
         write!(out, "]")?;
     }
 
-    write!(out, "\nEQUIVALENT (matches spec)\n")?;
+    if verification.solution.is_fully_checked() {
+        write!(out, "\nEQUIVALENT (matches spec)\n")?;
+    } else {
+        write!(out, "\nSAMPLED EQUIVALENT (checked elements match spec)\n")?;
+    }
     write_stage_timings(out, verification)
 }
 

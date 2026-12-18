@@ -16,7 +16,10 @@ pub(crate) fn parse_kernel_input(args: &KernelArgs) -> KernelInput {
 }
 
 pub(crate) fn parse_canonical_backend(opts: &CanonicalBackendArgs) -> CanonicalBackend {
-    CanonicalBackend::new(opts.sample, opts.verify_numeric, !opts.no_rewrites)
+    CanonicalBackend::default()
+        .with_sample_limit((opts.sample > 0).then_some(opts.sample))
+        .with_numeric_verification(opts.verify_numeric)
+        .with_activation_rewrites(!opts.no_rewrites)
 }
 
 pub(crate) fn parse_lean_backend(opts: &LeanBackendArgs) -> Result<LeanBackend, String> {

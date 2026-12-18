@@ -25,10 +25,16 @@ pub(crate) fn report_canonical_verified(
     args: &KernelArgs,
     verified: &KernelVerification<CanonicalSolution>,
 ) -> io::Result<ExitCode> {
-    let footer = format!(
-        "{}\nVERIFIED: every graph check passed and the outputs equal the spec",
-        verified.format_report()
-    );
+    let verdict = if verified.solution.is_fully_checked() {
+        "VERIFIED: every graph check passed and the outputs equal the spec".to_string()
+    } else {
+        let report = &verified.solution.equiv_report;
+        format!(
+            "SAMPLED: every graph check passed and {}/{} sampled outputs equal the spec",
+            report.elements_checked, report.elements_total
+        )
+    };
+    let footer = format!("{}\n{verdict}", verified.format_report());
     report_verified(out, args, &verified.kernel, &footer)
 }
 

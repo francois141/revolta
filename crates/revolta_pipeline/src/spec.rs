@@ -52,14 +52,7 @@ impl Spec {
         let (env, outputs) = revolta_spec::instantiate(&parsed_spec, dims)
             .map_err(|err| SpecBuildError::Invalid(InvalidSpec::Instantiate(err)))?;
 
-        // Collect each output array name once while keeping declaration order.
-        let mut arrays = Vec::new();
-        for output in &parsed_spec.outputs {
-            if !arrays.contains(&output.array) {
-                arrays.push(output.array.clone());
-            }
-        }
-
+        let arrays: Vec<String> = outputs.iter().map(|output| output.array.clone()).collect();
         if arrays.is_empty() {
             return Err(SpecBuildError::Invalid(InvalidSpec::NoOutputs));
         }
@@ -82,7 +75,8 @@ impl Spec {
         for array_name in &self.arrays {
             let expected_indices: BTreeSet<u64> = footprint
                 .iter()
-                .filter(|(array, _)| array == array_name)
+                .find(|(array, _)| array == array_name)
+                .into_iter()
                 .flat_map(|(_, indices)| indices.iter().copied())
                 .collect();
 
