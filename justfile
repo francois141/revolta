@@ -34,7 +34,7 @@ trainium_example:
 
 # Prove the AMD sigmoid example with Lean and Claude Code
 lean_example:
-    @uv run --no-sync python examples/lean/prove_sigmoid_amd.py
+    @. ./scripts/lean-env.sh && uv run --no-sync python examples/lean/prove_sigmoid_amd.py
 
 # =======================================================================
 # Workspace checks

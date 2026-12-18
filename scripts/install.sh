@@ -3,7 +3,6 @@ set -eu
 
 install_lean() (
     project=$1
-    export PATH="${ELAN_HOME:-$HOME/.elan}/bin:$HOME/.local/bin:$PATH"
     installer=$(mktemp)
     trap 'rm -f "$installer"' EXIT
 
@@ -41,7 +40,8 @@ if [ "$#" -ne 0 ]; then
     exit 2
 fi
 
-lean_project=${REVOLTA_LEAN_PROJECT:-"$HOME/mathlib-project"}
+. ./scripts/lean-env.sh
+lean_project=$REVOLTA_LEAN_PROJECT
 if [ -e "$lean_project" ] &&
     [ ! -f "$lean_project/lakefile.toml" ] && [ ! -f "$lean_project/lakefile.lean" ]; then
     echo "$lean_project already exists and has no Lake project. Set REVOLTA_LEAN_PROJECT to another path." >&2
@@ -52,12 +52,11 @@ fi
 ./scripts/generate-bindings.sh
 cargo build --release -p revolta_cli
 install_lean "$lean_project"
+(cd "$lean_project" && pwd -P) > target/lean-project
 
 cat <<'EOF'
 Revolta is ready. Run 'just quickstart' to try the examples.
 
-For Lean proofs, run these commands in your shell, then sign in once and exit Claude Code.
-  export PATH="${ELAN_HOME:-$HOME/.elan}/bin:$HOME/.local/bin:$PATH"
-  export REVOLTA_LEAN_PROJECT="${REVOLTA_LEAN_PROJECT:-$HOME/mathlib-project}"
-  claude
+For Lean proofs, sign in to Claude Code once, then run 'just lean_example'.
+  PATH="$HOME/.local/bin:$PATH" claude
 EOF
