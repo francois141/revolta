@@ -1,5 +1,6 @@
 use std::fmt;
 
+use revolta_common::rectangle::{Grid, Rectangle};
 use revolta_expr::symbolic_full::ExprId;
 
 use crate::ids::{
@@ -7,7 +8,6 @@ use crate::ids::{
     ThreadIdx, ValueId,
 };
 use crate::properties::Annotations;
-use crate::rectangle::{Grid, Rectangle};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExecContext {

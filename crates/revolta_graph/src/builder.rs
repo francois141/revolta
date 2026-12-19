@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use id_collections::IdVec;
+use revolta_common::rectangle::Grid;
 
 use crate::graph::EventGraph;
 use crate::ids::{
@@ -18,7 +19,6 @@ use crate::model::{
     Space, StoredValue, SyncObject, SyncObjectKind, Terminal,
 };
 use crate::properties::{InOrder, Key, Value, is_builtin_kind};
-use crate::rectangle::Grid;
 
 #[derive(Debug)]
 pub struct GraphBuilder {

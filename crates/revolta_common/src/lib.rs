@@ -1,8 +1,10 @@
 pub mod commutative;
 pub mod file_cache;
+pub mod flow;
 pub mod launch;
 pub mod logging;
 pub mod monomial;
+pub mod rectangle;
 pub mod report;
 pub mod run_log;
 pub mod span;

@@ -1,34 +1,41 @@
-//! Picard's minimum cut reduction (1976), adapted from SentryWard's `MinimumWeightIdealSolver`.
-
 use std::collections::VecDeque;
 
-const INFINITE: i128 = i128::MAX / 4;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Node(usize);
+pub struct Node(pub usize);
+
+#[derive(Debug)]
+pub struct Cut {
+    source_side: Vec<bool>,
+}
+
+impl Cut {
+    pub fn on_source_side(&self, node: Node) -> bool {
+        self.source_side[node.0]
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct Edge {
     to: Node,
-    capacity: i128,
+    capacity: u128,
 }
 
 // Each edge and its residual occupy consecutive slots so `e ^ 1` selects the reverse edge.
 #[derive(Debug)]
-struct Network {
+pub struct Network {
     edges: Vec<Edge>,
     out: Vec<Vec<usize>>,
 }
 
 impl Network {
-    fn new(nodes: usize) -> Network {
+    pub fn new(nodes: usize) -> Network {
         Network {
             edges: Vec::new(),
             out: vec![Vec::new(); nodes],
         }
     }
 
-    fn add(&mut self, from: Node, to: Node, capacity: i128) {
+    pub fn add(&mut self, from: Node, to: Node, capacity: u128) {
         self.out[from.0].push(self.edges.len());
         self.edges.push(Edge { to, capacity });
         self.out[to.0].push(self.edges.len());
@@ -38,10 +45,16 @@ impl Network {
         });
     }
 
-    fn max_flow(&mut self, source: Node, sink: Node) {
+    pub fn min_cut(mut self, source: Node, sink: Node) -> Cut {
+        assert_ne!(source, sink);
+
         while let Some(level) = self.levels(source, sink) {
             let mut next = vec![0usize; self.out.len()];
-            while self.augment(source, sink, INFINITE, &level, &mut next) > 0 {}
+            while self.augment(source, sink, u128::MAX, &level, &mut next) > 0 {}
+        }
+
+        Cut {
+            source_side: self.reachable(source),
         }
     }
 
@@ -66,10 +79,10 @@ impl Network {
         &mut self,
         u: Node,
         sink: Node,
-        limit: i128,
+        limit: u128,
         level: &[Option<u32>],
         next: &mut [usize],
-    ) -> i128 {
+    ) -> u128 {
         if u == sink {
             return limit;
         }
@@ -107,42 +120,25 @@ impl Network {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct WeightedOrder {
-    pub weights: Vec<i128>,
-    pub below: Vec<Vec<usize>>,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ideal {
-    pub members: Vec<usize>,
-    pub weight: i128,
-}
+    #[test]
+    fn min_cut_reroutes_flow_through_a_reverse_edge() {
+        let [source, a, b, c, d, sink] = [0, 1, 2, 3, 4, 5].map(Node);
+        let mut network = Network::new(6);
+        network.add(source, a, 1);
+        network.add(source, b, 2);
 
-impl WeightedOrder {
-    // Infinite edges force the source side to include every predecessor of each member.
-    // The cut cost is then the members' total weight plus a constant.
-    pub fn minimum_ideal(&self, excluded: Option<usize>) -> Ideal {
-        let n = self.weights.len();
-        let (source, sink) = (Node(n), Node(n + 1));
-        let mut network = Network::new(n + 2);
-        for (v, &w) in self.weights.iter().enumerate() {
-            if w < 0 {
-                network.add(source, Node(v), -w);
-            } else if w > 0 {
-                network.add(Node(v), sink, w);
-            }
-            for &u in &self.below[v] {
-                network.add(Node(v), Node(u), INFINITE);
-            }
-        }
-        if let Some(x) = excluded {
-            network.add(Node(x), sink, INFINITE);
-        }
-        network.max_flow(source, sink);
-        let side = network.reachable(source);
-        let members: Vec<usize> = (0..n).filter(|&v| side[v]).collect();
-        let weight = members.iter().map(|&v| self.weights[v]).sum();
-        Ideal { members, weight }
+        network.add(a, c, 1);
+        network.add(a, d, 1);
+        network.add(b, c, 2);
+        network.add(c, sink, 1);
+        network.add(d, sink, 1);
+
+        let cut = network.min_cut(source, sink);
+        assert!([source, b, c].into_iter().all(|v| cut.on_source_side(v)));
+        assert!([a, d, sink].into_iter().all(|v| !cut.on_source_side(v)));
     }
 }

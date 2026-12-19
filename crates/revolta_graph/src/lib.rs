@@ -8,7 +8,6 @@ mod labels;
 mod model;
 mod properties;
 mod race_check;
-mod rectangle;
 mod report;
 mod result;
 mod stage_log;
@@ -39,9 +38,9 @@ pub use properties::{
     Agreement, Annotations, Condition, InOrder, Key, Pairing, Path, Pattern, Step, Value,
 };
 pub use race_check::conflict::{ByteLocation, CellLocation, ConflictKind, Location};
-pub use rectangle::{Column, Grid, Rectangle, Row};
 pub use report::{Deadlock, Finding, GraphConclusion, GraphReport, PropertySummary};
 pub use result::{Property, PropertyResult, Unresolved, Verdict};
+pub use revolta_common::rectangle::{Column, Grid, Rectangle, Row};
 pub use synchronization_check::separation::Unseparated;
 
 pub fn check_graph(graph: &EventGraph) -> GraphReport {

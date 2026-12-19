@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::{Builtin, EventId, GenerationId, Scope, Terminal, Update};
+use revolta_common::flow::{Network, Node};
 
-use crate::custom_rules::flow::WeightedOrder;
 use crate::happens_before::HappensBefore;
 use crate::result::{PropertyResult, Unresolved};
+use crate::{Builtin, EventId, GenerationId, Scope, Terminal, Update};
 
 const UPDATE_CAP: usize = 4096;
+const INFINITE: u128 = u128::MAX;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrefixViolation {
@@ -222,4 +223,80 @@ fn premature(
         }
     }
     Ok(None)
+}
+
+/// Picard's minimum cut reduction (1976), adapted from SentryWard's `MinimumWeightIdealSolver`.
+#[derive(Debug, Clone)]
+struct WeightedOrder {
+    weights: Vec<i128>,
+    below: Vec<Vec<usize>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Ideal {
+    members: Vec<usize>,
+    weight: i128,
+}
+
+impl WeightedOrder {
+    // Infinite edges force the source side to include every predecessor of each member.
+    // The cut cost is then the members' total weight plus a constant.
+    fn minimum_ideal(&self, excluded: Option<usize>) -> Ideal {
+        let n = self.weights.len();
+        let (source, sink) = (Node(n), Node(n + 1));
+        let mut network = Network::new(n + 2);
+
+        for (v, &w) in self.weights.iter().enumerate() {
+            if w < 0 {
+                network.add(source, Node(v), w.unsigned_abs());
+            } else if w > 0 {
+                network.add(Node(v), sink, w.unsigned_abs());
+            }
+
+            for &u in &self.below[v] {
+                network.add(Node(v), Node(u), INFINITE);
+            }
+        }
+
+        if let Some(x) = excluded {
+            network.add(Node(x), sink, INFINITE);
+        }
+
+        let cut = network.min_cut(source, sink);
+        let members: Vec<usize> = (0..n).filter(|&v| cut.on_source_side(Node(v))).collect();
+        let weight = members.iter().map(|&v| self.weights[v]).sum();
+        Ideal { members, weight }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WeightedOrder;
+
+    #[test]
+    fn two_members_can_share_the_cost_of_a_predecessor() {
+        let order = WeightedOrder {
+            weights: vec![5, -4, -3],
+            below: vec![vec![], vec![0], vec![0]],
+        };
+
+        let ideal = order.minimum_ideal(None);
+        assert_eq!(ideal.members, [0, 1, 2]);
+        assert_eq!(ideal.weight, -2);
+
+        let excluded = order.minimum_ideal(Some(2));
+        assert!(excluded.members.is_empty());
+        assert_eq!(excluded.weight, 0);
+    }
+
+    #[test]
+    fn exclusion_holds_even_for_the_most_negative_weight() {
+        let order = WeightedOrder {
+            weights: vec![i128::MIN],
+            below: vec![vec![]],
+        };
+
+        assert_eq!(order.minimum_ideal(None).weight, i128::MIN);
+        assert!(order.minimum_ideal(Some(0)).members.is_empty());
+    }
 }
