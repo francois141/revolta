@@ -6,16 +6,17 @@ use std::rc::Rc;
 
 use revolta_common::span::Span;
 
-use crate::core::{BinaryOp, IndexOp};
+use crate::core::{BinaryOp, IndexOp, ReduceOp};
 use crate::error::{Arity, ErrorKind, SpecError};
 use crate::limits::MAX_CAT_PARTS;
 use crate::syntax::ast::{Argument, Expr, ExprKind, Generator, Parameter, UnaryOperator};
 
-use super::super::scope::{Boundary, Found, FunctionDef, Local, Origin, Symbol};
-use super::super::shape::{Extent, render};
-use super::super::term::{Domain, Term, TermKind, broadcast_all, elementwise, matmul, unary};
+use crate::resolve::scope::{Boundary, Found, FunctionDef, Local, Origin, Symbol};
+use crate::resolve::shape::{Extent, render};
+use crate::resolve::term::{Domain, Term, TermKind, broadcast_all, elementwise, matmul, unary};
+
 use super::Checker;
-use super::builtin::Builtin;
+use super::builtin::{Builtin, Mean};
 
 /// A call's arguments, positional in order and keyword by name.
 pub(super) struct Arguments<'a> {
@@ -159,7 +160,9 @@ impl Checker<'_> {
                     no_generators(generators, span)?;
                     self.apply(function, args, span)
                 }
-                (Found::Missing, Some(builtin)) => self.builtin(builtin, args, generators, span),
+                (Found::Missing, Some(builtin)) => {
+                    self.builtin(name, builtin, args, generators, span)
+                }
                 (Found::Missing, None) if name == "range" => {
                     Err(SpecError::at(callee.span, ErrorKind::MisplacedRange))
                 }
@@ -181,16 +184,46 @@ impl Checker<'_> {
 
     fn builtin(
         &mut self,
+        name: &str,
         builtin: Builtin,
         args: &[Argument],
         generators: &[Generator],
         span: Span,
     ) -> Result<Term, SpecError> {
-        let name = builtin.name();
+        let reduces = matches!(builtin, Builtin::Reduce(..));
+        if !reduces && !generators.is_empty() {
+            return Err(SpecError::at(span, ErrorKind::MisplacedGenerator));
+        }
+
+        match builtin {
+            Builtin::Unary(op) => {
+                let [arg] = self.positional(name, args, span)?;
+                Ok(unary(op, arg))
+            }
+            Builtin::Reduce(op, mean) => self.reduction(name, op, mean, args, generators, span),
+            Builtin::Matmul => {
+                let [a, b] = self.positional(name, args, span)?;
+                matmul(a, b, span)
+            }
+            Builtin::Where => self.where_(args, span),
+            Builtin::Softmax => self.softmax(args, span),
+            Builtin::Gather => self.gather(args, span),
+            Builtin::Cat => self.cat(args, span),
+        }
+    }
+
+    /// `sum(x[k] for k)` over a body, `max(a, b)` of two tensors, or `sum(x, dim=1)` over
+    /// the axes of one.
+    fn reduction(
+        &mut self,
+        name: &str,
+        op: ReduceOp,
+        mean: Mean,
+        args: &[Argument],
+        generators: &[Generator],
+        span: Span,
+    ) -> Result<Term, SpecError> {
         if !generators.is_empty() {
-            let Some((op, mean)) = builtin.reduction() else {
-                return Err(SpecError::at(span, ErrorKind::MisplacedGenerator));
-            };
             let [
                 Argument {
                     keyword: None,
@@ -203,38 +236,12 @@ impl Checker<'_> {
             return self.generate(op, mean, body, generators);
         }
 
-        if let Some(op) = builtin.unary() {
-            let [arg] = self.positional(name, args, span)?;
-            return Ok(unary(op, arg));
-        }
-
-        match builtin {
-            Builtin::Max | Builtin::Min if positional_count(args) == 2 => {
+        match (pairwise(op), positional_count(args)) {
+            (Some(op), 2) => {
                 let [a, b] = self.positional(name, args, span)?;
-                let op = match builtin {
-                    Builtin::Max => BinaryOp::Max,
-                    _ => BinaryOp::Min,
-                };
                 elementwise(op, a, b, span)
             }
-            Builtin::Sum | Builtin::Mean | Builtin::Max | Builtin::Min => {
-                self.reduce(builtin, args, span)
-            }
-            Builtin::Matmul => {
-                let [a, b] = self.positional(name, args, span)?;
-                matmul(a, b, span)
-            }
-            Builtin::Where => self.where_(args, span),
-            Builtin::Softmax => self.softmax(args, span),
-            Builtin::Gather => self.gather(args, span),
-            Builtin::Cat => self.cat(args, span),
-            Builtin::Exp
-            | Builtin::Log
-            | Builtin::Sqrt
-            | Builtin::Abs
-            | Builtin::Sign
-            | Builtin::Erf
-            | Builtin::Popc => unreachable!("one-argument builtins are applied above"),
+            _ => self.reduce(name, op, mean, args, span),
         }
     }
 
@@ -261,12 +268,12 @@ impl Checker<'_> {
     /// `sum(x)`, `mean(x, dim=1)`: a whole tensor reduced over some or all of its axes.
     fn reduce(
         &mut self,
-        builtin: Builtin,
+        name: &str,
+        op: ReduceOp,
+        mean: Mean,
         args: &[Argument],
         span: Span,
     ) -> Result<Term, SpecError> {
-        let name = builtin.name();
-        let (op, mean) = builtin.reduction().expect("a reduction");
         let call = arguments(name, args, &["dim"])?;
         let [arg] = call.positional[..] else {
             return Err(count(name, Arity::Exactly(1), call.positional.len(), span));
@@ -504,6 +511,15 @@ fn no_generators(generators: &[Generator], span: Span) -> Result<(), SpecError> 
     match generators.is_empty() {
         true => Ok(()),
         false => Err(SpecError::at(span, ErrorKind::MisplacedGenerator)),
+    }
+}
+
+/// The operation `max(a, b)` or `min(a, b)` applies to two tensors.
+fn pairwise(op: ReduceOp) -> Option<BinaryOp> {
+    match op {
+        ReduceOp::Sum => None,
+        ReduceOp::Max => Some(BinaryOp::Max),
+        ReduceOp::Min => Some(BinaryOp::Min),
     }
 }
 

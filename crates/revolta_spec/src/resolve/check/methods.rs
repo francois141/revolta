@@ -6,8 +6,9 @@ use crate::core::Requirement;
 use crate::error::{Arity, ErrorKind, SpecError};
 use crate::syntax::ast::{Argument, Expr, ExprKind, Ident};
 
-use super::super::shape::Extent;
-use super::super::term::{Term, TermKind, permute};
+use crate::resolve::shape::Extent;
+use crate::resolve::term::{Term, TermKind, permute};
+
 use super::Checker;
 use super::calls::{arguments, axis, literal};
 
