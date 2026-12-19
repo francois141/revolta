@@ -43,18 +43,8 @@ fn writes(
         return Ok(!matches!(expr, SpecExpr::Unwritten));
     };
 
-    let condition = &select.condition;
-    let (Some(lhs), Some(rhs)) = (
-        integers.of_value(&condition.lhs, bindings)?,
-        integers.of_value(&condition.rhs, bindings)?,
-    ) else {
-        return Ok(true);
-    };
-
-    let taken = if condition.op.holds(lhs, rhs) {
-        &select.then
-    } else {
-        &select.otherwise
-    };
-    writes(integers, taken, bindings)
+    match integers.taken(select, bindings)? {
+        Some(taken) => writes(integers, taken, bindings),
+        None => Ok(true),
+    }
 }

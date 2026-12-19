@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use crate::core::{IndexExpr, SpecExpr, TensorName};
+use crate::core::{IndexExpr, Select, SpecExpr, TensorName};
 use crate::error::SpecError;
 use crate::instantiate::Instance;
 
@@ -22,12 +22,29 @@ impl<'a> Integers<'a> {
         }
     }
 
-    /// The value of `expr` when it is an integer, as a condition on indices is.
-    pub(super) fn of_value(
+    /// The branch a `where` takes, when its condition compares integers; such a where is
+    /// decided while unfolding, so the branch it does not take may read past a tensor.
+    pub(super) fn taken<'s>(
         &mut self,
-        expr: &SpecExpr,
+        select: &'s Select,
         bindings: &Bindings,
-    ) -> Result<Option<i64>, SpecError> {
+    ) -> Result<Option<&'s SpecExpr>, SpecError> {
+        let condition = &select.condition;
+        let (Some(lhs), Some(rhs)) = (
+            self.of_value(&condition.lhs, bindings)?,
+            self.of_value(&condition.rhs, bindings)?,
+        ) else {
+            return Ok(None);
+        };
+
+        match condition.op.holds(lhs, rhs) {
+            true => Ok(Some(&select.then)),
+            false => Ok(Some(&select.otherwise)),
+        }
+    }
+
+    /// The value of `expr` when it is an integer.
+    fn of_value(&mut self, expr: &SpecExpr, bindings: &Bindings) -> Result<Option<i64>, SpecError> {
         match expr {
             SpecExpr::Int(value) => Ok(Some(*value)),
             SpecExpr::Integer(index) => self.value(index, bindings).map(Some),

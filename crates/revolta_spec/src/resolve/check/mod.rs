@@ -39,8 +39,9 @@ pub(super) struct Checker<'a> {
     locals: Locals,
     /// The functions being called, innermost last.
     calls: Vec<Rc<FunctionDef>>,
-    /// For each variable, the extents of the axes it is the whole subscript of.
-    subscripted: HashMap<IndexVar, Vec<Extent>>,
+    /// For each variable, the extents of the axes it is the whole subscript of: a bare
+    /// `for`, or an intermediate's subscript, ranges over them once its body is checked.
+    whole_subscripts: HashMap<IndexVar, Vec<Extent>>,
     /// The expressions left to check; functions are checked at each call, so nested
     /// calls can multiply the work.
     budget: usize,
@@ -69,7 +70,7 @@ pub(super) struct Findings {
 /// whole subscript of.
 pub(super) struct BoundVars {
     pub vars: Vec<IndexVar>,
-    pub subscripted: Vec<Vec<Extent>>,
+    pub whole_subscripts: Vec<Vec<Extent>>,
 }
 
 /// An axis of a subscripted tensor. An intermediate's axis that no subscript bounded
@@ -98,7 +99,7 @@ impl<'a> Checker<'a> {
             fresh,
             locals: Locals::default(),
             calls: Vec::new(),
-            subscripted: HashMap::new(),
+            whole_subscripts: HashMap::new(),
             budget: MAX_CHECKED_EXPRESSIONS,
             depth: 0,
             findings: Findings::default(),
@@ -115,15 +116,17 @@ impl<'a> Checker<'a> {
             return Err(SpecError::at(expr.span, ErrorKind::TooMuchChecking));
         }
         if self.depth == MAX_INLINED_DEPTH {
-            return Err(SpecError::at(expr.span, ErrorKind::TooDeep));
+            return Err(SpecError::at(expr.span, ErrorKind::InlinedTooDeep));
         }
 
         self.depth += 1;
         let term = self.unbounded_term(expr);
         self.depth -= 1;
+        // Recursion bounds the expressions checked; the term's own depth also counts what
+        // checking builds without recursing, such as the factors of `x ** n`.
         match term? {
             term if term.depth > MAX_INLINED_DEPTH => {
-                Err(SpecError::at(expr.span, ErrorKind::TooDeep))
+                Err(SpecError::at(expr.span, ErrorKind::InlinedTooDeep))
             }
             term => Ok(term),
         }
@@ -146,17 +149,20 @@ impl<'a> Checker<'a> {
         vars: &[Ident],
         body: &Expr,
     ) -> Result<(BoundVars, Term), SpecError> {
-        self.locals.push(Boundary::Open);
-        let bound = vars
-            .iter()
-            .map(|var| self.local_var(var))
-            .collect::<Result<Vec<_>, _>>();
-        let term = bound.and_then(|bound| Ok((bound, self.term(body)?)));
-        self.locals.pop();
+        let (vars, term) = self.in_frame(Boundary::Open, |checker| {
+            let vars = vars
+                .iter()
+                .map(|var| checker.local_var(var))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((vars, checker.term(body)?))
+        })?;
 
-        let (vars, term) = term?;
-        let subscripted = vars.iter().map(|var| self.take_subscripted(var)).collect();
-        Ok((BoundVars { vars, subscripted }, term))
+        let whole_subscripts = vars.iter().map(|var| self.whole_subscripts(var)).collect();
+        let bound = BoundVars {
+            vars,
+            whole_subscripts,
+        };
+        Ok((bound, term))
     }
 }
 
@@ -467,7 +473,7 @@ impl Checker<'_> {
         }
 
         if let (TermKind::Var(var), Axis::Known(extent)) = (position.kind.as_ref(), axis) {
-            let extents = self.subscripted.entry(var.clone()).or_default();
+            let extents = self.whole_subscripts.entry(var.clone()).or_default();
             extents.push(extent.clone());
         }
         match position.rank() {
@@ -529,11 +535,10 @@ impl Checker<'_> {
             independent_ranges(generators)?;
         }
 
-        self.locals.push(Boundary::Open);
-        let loops = self.bind_generators(generators);
-        let body = loops.and_then(|loops| Ok((loops, self.term(body)?)));
-        self.locals.pop();
-        let (loops, body) = body?;
+        let (loops, body) = self.in_frame(Boundary::Open, |checker| {
+            let loops = checker.bind_generators(generators)?;
+            Ok((loops, checker.term(body)?))
+        })?;
 
         let ranges = loops
             .into_iter()
@@ -579,8 +584,8 @@ impl Checker<'_> {
             return Ok((var, start, end));
         }
 
-        let subscripted = self.take_subscripted(&var);
-        let Some(extent) = agreed_extent(&var, &subscripted, span)? else {
+        let whole_subscripts = self.whole_subscripts(&var);
+        let Some(extent) = agreed_extent(&var, &whole_subscripts, span)? else {
             return Err(SpecError::at(span, ErrorKind::UnknownRange(var)));
         };
         let zero = Term::scalar(TermKind::Int(0), Domain::Integer);
@@ -627,10 +632,22 @@ impl Checker<'_> {
         Ok(var)
     }
 
-    /// The extents of the axes `var` was the whole subscript of, which no later
-    /// statement needs.
-    fn take_subscripted(&mut self, var: &IndexVar) -> Vec<Extent> {
-        self.subscripted.remove(var).unwrap_or_default()
+    /// The extents of the axes `var` was the whole subscript of, taken once its body is
+    /// checked.
+    fn whole_subscripts(&mut self, var: &IndexVar) -> Vec<Extent> {
+        self.whole_subscripts.remove(var).unwrap_or_default()
+    }
+
+    /// Runs `check` in a new frame of locals, which it may bind, popped even on error.
+    fn in_frame<T>(
+        &mut self,
+        boundary: Boundary,
+        check: impl FnOnce(&mut Self) -> Result<T, SpecError>,
+    ) -> Result<T, SpecError> {
+        self.locals.push(boundary);
+        let result = check(self);
+        self.locals.pop();
+        result
     }
 
     /// `op(arg, dim=axes)`, every axis when `axes` is `None`.
@@ -672,13 +689,13 @@ impl Checker<'_> {
 /// were none.
 pub(super) fn agreed_extent(
     var: &IndexVar,
-    subscripted: &[Extent],
+    extents: &[Extent],
     span: Span,
 ) -> Result<Option<Extent>, SpecError> {
-    let Some(first) = subscripted.first() else {
+    let Some(first) = extents.first() else {
         return Ok(None);
     };
-    match subscripted.iter().find(|extent| *extent != first) {
+    match extents.iter().find(|extent| *extent != first) {
         None => Ok(Some(first.clone())),
         Some(other) => Err(SpecError::at(
             span,

@@ -6,8 +6,12 @@
 /// How deeply brackets and unary operators nest, as the parser recurses into them.
 pub const MAX_NESTING: usize = 64;
 
-/// How deeply one written expression nests, and how many operators one chain links.
+/// How deeply one written expression nests.
 pub const MAX_EXPRESSION_DEPTH: usize = 128;
+
+/// How many operators one chain such as `a + b + ...` links. The parser builds a chain
+/// without recursing, so it counts the operators to stop a tree too deep to drop.
+pub const MAX_OPERATOR_CHAIN: usize = 128;
 
 /// How many `for` clauses one reduction takes.
 pub const MAX_FOR_CLAUSES: usize = 64;

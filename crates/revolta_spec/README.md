@@ -34,7 +34,8 @@ element-by-element form before anything else happens.
 | `output y[M, N]` | Values the kernel must write; the spec defines each one. |
 
 An extent is an integer expression over dims: `output y[C, H // S, W // S]`. A name with no
-brackets declares a scalar.
+brackets declares a scalar. These words start a declaration only when a name follows them, so
+they are not reserved: `input = x + 1` defines a tensor named `input`.
 
 ### Definitions
 
@@ -131,7 +132,7 @@ redefine a builtin or a prelude function, and cannot bind `range` or `unwritten`
 ### Lines and comments
 
 A line break ends a statement, except inside brackets, after a line that ends with an
-operator, `=` or `,`, and before a line that starts with an operator. `#` starts a
+operator, `=`, `,`, `:` or `.`, and before a line that starts with an operator. `#` starts a
 comment.
 
 Limits, all in [`limits.rs`](src/limits.rs), keep a spec from exhausting the checker's

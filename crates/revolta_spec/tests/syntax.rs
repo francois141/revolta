@@ -123,7 +123,7 @@ fn nesting_is_limited_so_checking_never_exhausts_the_stack() {
     ];
     for source in &too_deep {
         let error = compile_error(source);
-        assert!(matches!(error.kind, ErrorKind::TooDeep), "{error}");
+        assert!(matches!(error.kind, ErrorKind::WrittenTooDeep), "{error}");
     }
 
     let deep = [
