@@ -56,7 +56,9 @@ pub(super) fn check(
     end: End,
 ) -> Outcome {
     let graph = order.graph();
+
     let (starts, ends) = (check.events(keys.start), check.events(keys.end));
+
     let effects = by_actor(graph, check.events(keys.effect).iter().copied());
     let mut outcome = Outcome::default();
 
