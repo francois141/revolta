@@ -88,11 +88,13 @@ struct Step {
 impl Step {
     fn of(graph: &EventGraph, check: &CustomCheck, label: ViaLabel, placement: Placement) -> Step {
         let mut by_thread: BTreeMap<ThreadIdx, Vec<EventId>> = BTreeMap::new();
+
         for &e in check.events(label) {
             if let Some(t) = graph.thread_of(e) {
                 by_thread.entry(t).or_default().push(e);
             }
         }
+
         Step {
             label,
             placement,
@@ -102,6 +104,7 @@ impl Step {
 
     fn allows(&self, graph: &EventGraph, thread: ThreadIdx, a: EventId, b: EventId) -> bool {
         let (first, second) = (graph.acting_thread(a), graph.acting_thread(b));
+
         match self.placement {
             Placement::Anywhere => true,
             Placement::OnFirst => first == Some(thread),
@@ -119,6 +122,7 @@ pub(crate) fn check(
 ) -> Outcome {
     let graph = order.graph();
     let firsts = InScope::new(graph, check.scope, check.events(keys.first));
+
     let labels = keys.via.iter().zip(via);
     let steps: Vec<Step> = labels
         .map(|(&label, &placement)| Step::of(graph, check, label, placement))
@@ -133,9 +137,11 @@ pub(crate) fn check(
             let Some(&a) = events.iter().rev().find(|&&a| view.precedes(a)) else {
                 continue;
             };
+
             outcome.record(runs(order, check, &steps, a, b), a, Some(b));
         }
     }
+
     outcome
 }
 
@@ -153,6 +159,7 @@ fn runs(
     for step in steps {
         let threads = step.by_thread.iter();
         let allowed = threads.filter(|(t, _)| step.allows(graph, **t, a, b));
+
         let in_scope = |e| match check.region(step.label, e) {
             None => true,
             Some(region) => target.is_some_and(|t| region.overlaps(t)),
@@ -170,7 +177,9 @@ fn runs(
         if next.is_empty() {
             return false;
         }
+
         frontier = next;
     }
+
     frontier.iter().any(|&x| order.precedes(x, b))
 }

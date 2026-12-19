@@ -110,6 +110,7 @@ impl fmt::Display for PrefixViolation {
                      to {potential}",
                     generation.0
                 )?;
+
                 match pending {
                     Some(pending) => write!(f, " before e{}", pending.0),
                     None => Ok(()),
@@ -163,6 +164,7 @@ impl Counter {
         // both counters are zero.
         let lambda = 1 + bytes(1).max(bytes(-1));
         let weight = |u: &Update| lambda * i128::from(u.delta.arrivals) + i128::from(u.delta.bytes);
+
         let mut updates: Vec<Weighted> = updates
             .iter()
             .map(|u| Weighted {
@@ -172,6 +174,7 @@ impl Counter {
             .filter(|u| u.weight != 0)
             .collect();
         updates.sort_by_key(|u| u.event);
+
         Counter {
             initial: lambda * i128::from(arrivals),
             updates,
@@ -189,6 +192,7 @@ pub fn check_prefixes(order: &HappensBefore<'_>) -> PrefixResult {
         generations: 0,
         cuts: 0,
     };
+
     let mut violations = Vec::new();
     let mut unresolved = Vec::new();
     let aborted = matches!(graph.terminal(), Terminal::Aborted { .. });
@@ -199,9 +203,11 @@ pub fn check_prefixes(order: &HappensBefore<'_>) -> PrefixResult {
         else {
             continue;
         };
+
         if order.refused().0.contains(&object) {
             continue;
         }
+
         let mut by_generation: BTreeMap<GenerationId, Vec<Update>> = BTreeMap::new();
         for update in check.updates() {
             by_generation
@@ -209,13 +215,16 @@ pub fn check_prefixes(order: &HappensBefore<'_>) -> PrefixResult {
                 .or_default()
                 .push(*update);
         }
+
         for (g, updates) in by_generation {
             let counter = Counter::of(*arrivals, &updates);
             if counter.updates.is_empty() {
                 continue;
             }
+
             evidence.generations += 1;
             let completed = graph.generation(g).completion.is_some();
+
             if completed && counter.total() != 0 {
                 violations.push(PrefixViolation::Unbalanced {
                     generation: g,
@@ -223,9 +232,11 @@ pub fn check_prefixes(order: &HappensBefore<'_>) -> PrefixResult {
                 });
                 continue;
             }
+
             if !completed && aborted {
                 continue;
             }
+
             match premature(order, g, &counter, completed, &mut evidence) {
                 Ok(Some(violation)) => violations.push(violation),
                 Ok(None) => {}
@@ -233,6 +244,7 @@ pub fn check_prefixes(order: &HappensBefore<'_>) -> PrefixResult {
             }
         }
     }
+
     PropertyResult::from_findings(evidence, violations, unresolved)
 }
 
@@ -245,6 +257,7 @@ fn premature(
 ) -> Result<Option<PrefixViolation>, Unresolved> {
     let updates = &counter.updates;
     let negative: i128 = updates.iter().map(|u| u.weight.min(0)).sum();
+
     // Applying all available negative weights bounds the potential from below.
     let reachable = |m: Option<usize>| {
         let kept = m.map_or(0, |i| updates[i].weight.min(0));
@@ -258,6 +271,7 @@ fn premature(
             let above = |j: usize| order.precedes(updates[i].event, updates[j].event);
             !(0..updates.len()).any(above)
         };
+
         (0..updates.len())
             .filter(|&i| reachable(Some(i)))
             .filter(maximal)
@@ -266,28 +280,34 @@ fn premature(
     } else {
         [None].into_iter().filter(|&m| reachable(m)).collect()
     };
+
     if hard.is_empty() {
         return Ok(None);
     }
+
     if updates.len() > UPDATE_CAP {
         let events = updates.iter().map(|u| u.event).collect();
         let reason = format!("{} updates exceed the prefix check's cap", updates.len());
         return Err(Unresolved { events, reason });
     }
+
     let below = (0..updates.len())
         .map(|v| {
             let under = |&u: &usize| order.precedes(updates[u].event, updates[v].event);
             (0..updates.len()).filter(under).collect()
         })
         .collect();
+
     let weighted = WeightedOrder {
         weights: updates.iter().map(|u| u.weight).collect(),
         below,
     };
+
     for m in hard {
         evidence.cuts += 1;
         let ideal = weighted.minimum_ideal(m);
         let potential = counter.initial + ideal.weight;
+
         if potential <= 0 {
             return Ok(Some(PrefixViolation::Premature {
                 generation: g,
@@ -297,6 +317,7 @@ fn premature(
             }));
         }
     }
+
     Ok(None)
 }
 
@@ -340,6 +361,7 @@ impl WeightedOrder {
         let cut = network.min_cut(source, sink);
         let members: Vec<usize> = (0..n).filter(|&v| cut.on_source_side(Node(v))).collect();
         let weight = members.iter().map(|&v| self.weights[v]).sum();
+
         Ideal { members, weight }
     }
 }

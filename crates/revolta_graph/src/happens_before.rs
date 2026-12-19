@@ -88,8 +88,10 @@ impl<'g> HappensBefore<'g> {
             refused,
             relation,
         };
+
         let mut counts = vec![0u32; threads];
         let mut current: Vec<Stamp> = (0..threads).map(|_| Stamp::zero(threads)).collect();
+
         for (e, event) in graph.events().iter() {
             match event.ctx {
                 ExecContext::Thread(t) => {
@@ -97,6 +99,7 @@ impl<'g> HappensBefore<'g> {
                     counts[ti] += 1;
                     let position = Position(counts[ti]);
                     hb.points[e.0 as usize] = Some((t, position));
+
                     if let EventKind::Resume(g) = event.kind
                         && let Some(stamp) = hb.generations.get(&g)
                     {
@@ -112,10 +115,12 @@ impl<'g> HappensBefore<'g> {
                 ExecContext::Generation(_) | ExecContext::Async(_) => {}
             }
         }
+
         for (g, generation) in graph.generations().iter() {
             if !hb.generations.contains_key(&g) {
                 continue;
             }
+
             for c in &generation.contributions {
                 if let ContributionKind::AsyncCompletion { op } = c.kind {
                     let observers = hb.observers.entry(op).or_default();
@@ -123,6 +128,7 @@ impl<'g> HappensBefore<'g> {
                 }
             }
         }
+
         hb
     }
 
@@ -142,13 +148,16 @@ impl<'g> HappensBefore<'g> {
         let graph = self.graph;
         let generation = graph.generation(g);
         let mut stamp = Stamp::zero(graph.threads() as usize);
+
         if generation.kind == GenerationKind::PreInit
             && let Some(init) = graph.object(generation.object).init
         {
             stamp.join(&self.stamp_of(init));
         }
+
         for c in &generation.contributions {
             let async_completion = matches!(c.kind, ContributionKind::AsyncCompletion { .. });
+
             match self.relation {
                 Relation::Memory if async_completion => {
                     let issue = self.stamp_of(c.event);
@@ -159,6 +168,7 @@ impl<'g> HappensBefore<'g> {
                 Relation::Memory | Relation::Execution => stamp.join(&self.stamp_of(c.event)),
             }
         }
+
         stamp
     }
 
@@ -167,10 +177,12 @@ impl<'g> HappensBefore<'g> {
         let Some((t, position)) = self.points[self.anchor(event).0 as usize] else {
             return Stamp::zero(threads);
         };
+
         let mut stamp = match self.last_release(t, position) {
             Some((_, release)) => release.clone(),
             None => Stamp::zero(threads),
         };
+
         stamp.full[t.0 as usize] = position.0;
         stamp
     }
@@ -214,6 +226,7 @@ impl<'g> HappensBefore<'g> {
                 let release = self.last_release(t, position);
                 let (full, observed) =
                     release.map_or((0, 0), |(_, s)| (s.full[ti], s.observed[ti]));
+
                 (if t == thread { position.0 } else { full }, observed)
             }
         }
@@ -223,18 +236,21 @@ impl<'g> HappensBefore<'g> {
         if a == b {
             return false;
         }
+
         let graph = self.graph;
         let position = |r: EventId| self.points[r.0 as usize].expect("a thread event");
         let ordered = |r: EventId| {
             let (t, p) = position(r);
             self.components(b, t).0 >= p.0
         };
+
         match graph.event(a).ctx {
             ExecContext::Thread(_) => ordered(a),
             ExecContext::Async(op) => {
                 if graph.event(b).ctx == ExecContext::Async(op) {
                     return graph.event(b).kind == EventKind::AsyncComplete(op);
                 }
+
                 let observers = self.observers.get(&op).map_or(&[][..], Vec::as_slice);
                 observers.iter().any(|&r| {
                     let (t, p) = position(r);
@@ -284,24 +300,29 @@ impl View<'_, '_> {
         let hb = self.hb;
         let graph = hb.graph;
         let b = self.event;
+
         if a == b {
             return false;
         }
+
         let position = |r: EventId| hb.points[r.0 as usize].expect("a release is a thread event");
         let ordered = |r: EventId| {
             let (t, p) = position(r);
             self.stamp.full[t.0 as usize] >= p.0
         };
+
         let observed = |r: EventId| {
             let (t, p) = position(r);
             r == b || ordered(r) || self.stamp.observed[t.0 as usize] >= p.0
         };
+
         match graph.event(a).ctx {
             ExecContext::Thread(_) => ordered(a),
             ExecContext::Async(op) => {
                 if graph.event(b).ctx == ExecContext::Async(op) {
                     return graph.event(b).kind == EventKind::AsyncComplete(op);
                 }
+
                 let observers = hb.observers.get(&op).map_or(&[][..], Vec::as_slice);
                 observers.iter().any(|&r| observed(r))
             }

@@ -124,34 +124,42 @@ pub fn check_conflicts(order: &HappensBefore<'_>) -> RaceResult {
     let mut racy: HashSet<Location> = HashSet::new();
     let in_order = InOrderPairs::of(graph);
     let mut effects = 0;
+
     for (b, event) in graph.events().iter() {
         let EventKind::Access(a) = event.kind else {
             continue;
         };
+
         let access = graph.access(a);
         let (class, locations) = (class(access), locations(access));
         effects += 1;
         let view = order.view(b);
+
         for location in locations {
             let frontier = frontiers.entry(location).or_default();
             for x in needed(frontier, class) {
                 if view.precedes(x) || same_op(graph, x, b) || in_order.ordered(order, x, b) {
                     continue;
                 }
+
                 racy.insert(location);
                 break;
             }
+
             update(frontier, class, b, &view);
         }
     }
+
     let evidence = RaceEvidence {
         effects,
         locations: frontiers.len(),
     };
+
     let races = match racy.is_empty() {
         true => Vec::new(),
         false => every_race(order, &in_order, &racy),
     };
+
     PropertyResult::from_findings(evidence, races, Vec::new())
 }
 
@@ -169,9 +177,11 @@ fn needed(frontier: &Frontier, class: Class) -> Vec<EventId> {
         Class::Commuting(group) if frontier.group == Some(group) => frontier.before.clone(),
         Class::Exclusive | Class::Commuting(_) => frontier.writes.clone(),
     };
+
     if class != Class::Read {
         needed.extend(&frontier.reads);
     }
+
     needed
 }
 
@@ -191,6 +201,7 @@ fn update(frontier: &mut Frontier, class: Class, b: EventId, view: &View<'_, '_>
         Class::Commuting(group) => {
             let mut before = std::mem::take(&mut frontier.writes);
             before.append(&mut frontier.reads);
+
             *frontier = Frontier {
                 writes: vec![b],
                 group: Some(group),
@@ -208,10 +219,12 @@ fn every_race(
 ) -> Vec<Race> {
     let graph = order.graph();
     let mut at: BTreeMap<Location, Vec<(EventId, AccessMode, OrderingKind)>> = BTreeMap::new();
+
     for (b, event) in graph.events().iter() {
         let EventKind::Access(a) = event.kind else {
             continue;
         };
+
         let access = graph.access(a);
         for location in locations(access) {
             if racy.contains(&location) {
@@ -220,15 +233,19 @@ fn every_race(
             }
         }
     }
+
     let mut reported = HashSet::new();
     let mut races = Vec::new();
+
     for (location, effects) in at {
         for (j, &(b, later_mode, later)) in effects.iter().enumerate() {
             let view = order.view(b);
+
             for &(x, earlier_mode, earlier) in &effects[..j] {
                 let Some(kind) = ConflictKind::of(earlier_mode, later_mode) else {
                     continue;
                 };
+
                 if commute(earlier, later)
                     || view.precedes(x)
                     || same_op(graph, x, b)
@@ -236,6 +253,7 @@ fn every_race(
                 {
                     continue;
                 }
+
                 if races.len() < RACE_CAP && reported.insert((x, b)) {
                     races.push(Race {
                         kind,
@@ -247,6 +265,7 @@ fn every_race(
             }
         }
     }
+
     races
 }
 

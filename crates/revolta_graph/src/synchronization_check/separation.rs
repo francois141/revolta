@@ -70,6 +70,7 @@ pub type SeparationResult = PropertyResult<SeparationEvidence, Unseparated>;
 pub fn separate(candidate: &HappensBefore<'_>) -> (SeparationResult, Refused) {
     let graph = candidate.graph();
     let counters = CounterUpdates::of(graph);
+
     let mut evidence = SeparationEvidence {
         pairs: 0,
         operations: 0,
@@ -89,6 +90,7 @@ pub fn separate(candidate: &HappensBefore<'_>) -> (SeparationResult, Refused) {
                     releases.iter().any(|&r| candidate.reaches(r, p))
                         || (!entries.is_empty() && entries.iter().all(|&e| candidate.reaches(e, p)))
                 });
+
                 if completed {
                     evidence.operations += 1;
                 } else {
@@ -117,6 +119,7 @@ pub fn separate(candidate: &HappensBefore<'_>) -> (SeparationResult, Refused) {
                     }
                 }
             }
+
             if violations.len() == before {
                 evidence.pairs += 1;
             } else {
@@ -124,6 +127,7 @@ pub fn separate(candidate: &HappensBefore<'_>) -> (SeparationResult, Refused) {
             }
         }
     }
+
     let result = PropertyResult::from_findings(evidence, violations, Vec::<Unresolved>::new());
     (result, refused)
 }
@@ -132,11 +136,13 @@ fn entries(graph: &EventGraph, g: GenerationId) -> Vec<EventId> {
     let generation = graph.generation(g);
     let init = graph.object(generation.object).init;
     let pre_init = generation.kind == crate::GenerationKind::PreInit;
+
     let contributions = generation
         .contributions
         .iter()
         .filter(|c| c.kind != ContributionKind::FenceRelease)
         .map(|c| c.event);
+
     init.filter(|_| pre_init)
         .into_iter()
         .chain(contributions)
@@ -158,9 +164,11 @@ fn operations(graph: &EventGraph, g: GenerationId, counters: &CounterUpdates) ->
             | ContributionKind::CounterUpdate => Some(c.event),
         })
         .collect();
+
     ops.extend(waits(graph, g));
     ops.sort_unstable();
     ops.dedup();
+
     ops
 }
 
@@ -170,11 +178,13 @@ fn waits(graph: &EventGraph, g: GenerationId) -> Vec<EventId> {
         let order = graph.program_order(graph.thread_of(r)?);
         let at = order.binary_search(&r).ok()?;
         let p = order[at.checked_sub(1)?];
+
         match graph.event(p).kind {
             EventKind::WaitStart { object } if object == generation.object => Some(p),
             _ => None,
         }
     };
+
     generation
         .releases
         .iter()

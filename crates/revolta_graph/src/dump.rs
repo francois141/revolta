@@ -26,9 +26,11 @@ impl EventGraph {
             p.grid_dim.2,
             p.targets.join(",")
         )?;
+
         if let Some(description) = p.thread_description {
             writeln!(out, "threads are {description}")?;
         }
+
         for (o, obj) in self.objects.iter() {
             write!(out, "object o{} ", o.0)?;
             match &obj.kind {
@@ -42,6 +44,7 @@ impl EventGraph {
                     write!(out, "dependency t{}", producer.0)?
                 }
             }
+
             writeln!(
                 out,
                 " init={} inval={}",
@@ -49,12 +52,14 @@ impl EventGraph {
                 opt_event(obj.inval)
             )?;
         }
+
         for (g, genr) in self.generations.iter() {
             write!(
                 out,
                 "generation g{} o{}#{} ",
                 g.0, genr.object.0, genr.index
             )?;
+
             match genr.kind {
                 GenerationKind::Barrier { arrivals } => match arrivals {
                     BarrierArrivals::AllThreads => write!(out, "barrier full-cta")?,
@@ -85,6 +90,7 @@ impl EventGraph {
                 }
                 GenerationKind::Dependency => write!(out, "dependency")?,
             }
+
             write!(
                 out,
                 " complete={} surplus={}",
@@ -92,6 +98,7 @@ impl EventGraph {
                 genr.evidence.surplus_arrivals,
             )?;
             write_annotations(out, genr.annotations.as_slice())?;
+
             for c in &genr.contributions {
                 write!(out, "  contrib e{} ", c.event.0)?;
                 match c.kind {
@@ -112,6 +119,7 @@ impl EventGraph {
                     ContributionKind::FenceRelease => writeln!(out, "fence-release")?,
                 }
             }
+
             if !genr.releases.is_empty() {
                 write!(out, "  release")?;
                 for r in &genr.releases {
@@ -120,6 +128,7 @@ impl EventGraph {
                 writeln!(out)?;
             }
         }
+
         for update in self.counter_updates() {
             writeln!(
                 out,
@@ -127,6 +136,7 @@ impl EventGraph {
                 update.generation.0, update.event.0, update.delta.arrivals, update.delta.bytes
             )?;
         }
+
         for (op, a) in self.async_ops.iter() {
             write!(
                 out,
@@ -138,9 +148,11 @@ impl EventGraph {
                 a.issue.0,
                 opt_event(a.completion)
             )?;
+
             let tracking: Vec<String> = a.tracking.iter().map(|g| format!("g{}", g.0)).collect();
             writeln!(out, "[{}] effects={}", tracking.join(","), a.effects.len())?;
         }
+
         for (id, ev) in self.events.iter() {
             write!(out, "e{} ", id.0)?;
             match ev.ctx {
@@ -148,10 +160,12 @@ impl EventGraph {
                 ExecContext::Async(op) => write!(out, "a{}", op.0)?,
                 ExecContext::Generation(g) => write!(out, "g{}", g.0)?,
             }
+
             match ev.pc {
                 Some(pc) => write!(out, " pc{} ", pc.0)?,
                 None => write!(out, " - ")?,
             }
+
             match ev.kind {
                 EventKind::Access(acc) => {
                     let a = &self.accesses[acc];
@@ -159,6 +173,7 @@ impl EventGraph {
                         AccessMode::Read => write!(out, "read ")?,
                         AccessMode::Write => write!(out, "write ")?,
                     }
+
                     match a.ordering {
                         OrderingKind::Ordinary => write!(out, "ordinary")?,
                         OrderingKind::Commuting(group) => {
@@ -181,6 +196,7 @@ impl EventGraph {
                             rect.cols
                         )?,
                     }
+
                     if let Some(v) = a.value {
                         match self.values[v] {
                             StoredValue::Scalar(e) => write!(out, " = n{}", e.to_index())?,
@@ -213,10 +229,12 @@ impl EventGraph {
 
             write_annotations(out, self.annotations(id))?;
         }
+
         match &self.terminal {
             Terminal::Completed => writeln!(out, "terminal completed")?,
             Terminal::Stuck { blocked } => {
                 writeln!(out, "terminal stuck")?;
+
                 for b in blocked {
                     write!(out, "  blocked t{} pc{} ", b.thread.0, b.pc.0)?;
                     match &b.on {
@@ -229,6 +247,7 @@ impl EventGraph {
                         } => {
                             let missing: Vec<String> =
                                 missing.iter().map(|t| format!("t{}", t.0)).collect();
+
                             writeln!(
                                 out,
                                 "collective g{} missing [{}]",
@@ -253,6 +272,7 @@ impl EventGraph {
                     AbortCause::Unsupported => "unsupported",
                     AbortCause::Error => "error",
                 };
+
                 write!(out, "terminal aborted {cause}")?;
                 if let Some(t) = thread {
                     write!(out, " t{}", t.0)?;
@@ -260,9 +280,11 @@ impl EventGraph {
                 if let Some(pc) = pc {
                     write!(out, " pc{}", pc.0)?;
                 }
+
                 writeln!(out, ": {}", reason)?;
             }
         }
+
         Ok(())
     }
 
@@ -270,6 +292,7 @@ impl EventGraph {
         let mut text = String::new();
         self.write_dump(&mut text)
             .expect("writing to a String cannot fail");
+
         text
     }
 }
@@ -289,5 +312,6 @@ fn write_annotations(out: &mut impl Write, annotations: &[(Key, Value)]) -> fmt:
             Value::Int(n) => write!(out, "{n}")?,
         }
     }
+
     writeln!(out)
 }

@@ -34,6 +34,7 @@ impl<'g> InOrderPairs<'g> {
                 })
                 .collect()
         };
+
         let declarations = graph
             .in_order()
             .iter()
@@ -44,6 +45,7 @@ impl<'g> InOrderPairs<'g> {
                 through: d.through.as_ref().map(|path| Candidates::of(graph, path)),
             })
             .collect();
+
         InOrderPairs {
             graph,
             declarations,
@@ -56,14 +58,17 @@ impl<'g> InOrderPairs<'g> {
             ExecContext::Async(op) => graph.async_op(op).issue,
             ExecContext::Thread(_) | ExecContext::Generation(_) => x,
         };
+
         self.declarations.iter().any(|d| {
             let (Some(vx), Some(vb)) = (d.firsts.get(&x), d.seconds.get(&b)) else {
                 return false;
             };
+
             let in_scope = match d.scope {
                 Pairing::SameValue(_) => vx.is_some() && vx == vb,
                 Pairing::Overlap => graph.overlaps(x, b),
             };
+
             let through = d.through.as_ref();
             in_scope && through.is_none_or(|path| path.runs(order, graph, issue, b))
         })
@@ -81,6 +86,7 @@ impl<'p> Candidates<'p> {
             .iter()
             .map(|step| {
                 let mut by_thread: BTreeMap<ThreadIdx, Vec<EventId>> = BTreeMap::new();
+
                 for e in graph.events().iter().map(|(e, _)| e) {
                     if let Some(t) = graph.thread_of(e)
                         && graph.matches(e, &step.pattern)
@@ -88,14 +94,17 @@ impl<'p> Candidates<'p> {
                         by_thread.entry(t).or_default().push(e);
                     }
                 }
+
                 (step, by_thread)
             })
             .collect();
+
         Candidates { steps }
     }
 
     fn runs(&self, order: &HappensBefore<'_>, graph: &EventGraph, a: EventId, b: EventId) -> bool {
         let mut frontier = vec![a];
+
         for (step, by_thread) in &self.steps {
             let (first, second) = (graph.acting_thread(a), graph.acting_thread(b));
             let placed = |t: ThreadIdx| match step.placement {
@@ -104,6 +113,7 @@ impl<'p> Candidates<'p> {
                 Placement::OnSecond => second == Some(t),
                 Placement::OnEither => first == Some(t) || second == Some(t),
             };
+
             let agreeing = |e: EventId| match &step.agreement {
                 Agreement::Free => true,
                 Agreement::WithFirst(key) => {
@@ -115,6 +125,7 @@ impl<'p> Candidates<'p> {
                         && graph.property(e, key) == graph.property(b, key)
                 }
             };
+
             let threads = by_thread.iter().filter(|(t, _)| placed(**t));
             let next: Vec<EventId> = threads
                 .filter_map(|(_, events)| {
@@ -124,11 +135,14 @@ impl<'p> Candidates<'p> {
                         .find(|&e| agreeing(e) && frontier.iter().any(|&x| order.precedes(x, e)))
                 })
                 .collect();
+
             if next.is_empty() {
                 return false;
             }
+
             frontier = next;
         }
+
         frontier.iter().any(|&x| order.precedes(x, b))
     }
 }

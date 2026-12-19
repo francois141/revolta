@@ -96,6 +96,7 @@ fn check_custom(order: &HappensBefore<'_>) -> RuleResult {
 
         evidence.checks += 1;
         evidence.pairs += outcome.shown;
+
         let broken = outcome.broken.into_iter();
         violations.extend(broken.map(|(first, second)| RuleViolation {
             check: id,
@@ -104,5 +105,6 @@ fn check_custom(order: &HappensBefore<'_>) -> RuleResult {
             second,
         }));
     }
+
     PropertyResult::from_findings(evidence, violations, Vec::new())
 }

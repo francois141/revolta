@@ -106,6 +106,7 @@ impl CustomCheck {
             (_, scope) => !matches!(scope, Scope::Generation(_)),
         };
         assert!(scoped, "{} has no meaning over {scope:?}", builtin.name());
+
         let labeled = vec![Vec::new(); builtin.roles()];
         CustomCheck {
             name,

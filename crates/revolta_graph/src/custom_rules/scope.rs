@@ -23,14 +23,17 @@ pub(super) fn by_actor(
     events: impl IntoIterator<Item = EventId>,
 ) -> BTreeMap<Actor, Vec<EventId>> {
     let mut grouped: BTreeMap<Actor, Vec<EventId>> = BTreeMap::new();
+
     for e in events {
         if let Some(actor) = actor(graph, e) {
             grouped.entry(actor).or_default().push(e);
         }
     }
+
     for events in grouped.values_mut() {
         events.sort_unstable();
     }
+
     grouped
 }
 
@@ -51,6 +54,7 @@ fn granules(space: Space, footprint: Footprint) -> Vec<Granule> {
         Footprint::Rectangle(rect) => {
             let cols = rect.column_range();
             let groups = cols.start / 64..cols.end.div_ceil(64);
+
             rect.row_range()
                 .flat_map(|row| {
                     groups
@@ -72,15 +76,18 @@ impl<'c> InScope<'c> {
         if scope != Scope::Address {
             return InScope::Resource(events);
         }
+
         let mut index: HashMap<Granule, Vec<EventId>> = HashMap::new();
         for &a in events {
             let Some((space, footprint)) = graph.footprint(a) else {
                 continue;
             };
+
             for g in granules(space, footprint) {
                 index.entry(g).or_default().push(a);
             }
         }
+
         InScope::Address(index)
     }
 
@@ -91,6 +98,7 @@ impl<'c> InScope<'c> {
                 let Some((space, footprint)) = graph.footprint(b) else {
                     return Vec::new();
                 };
+
                 let mut found: Vec<EventId> = granules(space, footprint)
                     .iter()
                     .filter_map(|g| index.get(g))
@@ -98,11 +106,13 @@ impl<'c> InScope<'c> {
                     .copied()
                     .filter(|&a| graph.overlaps(a, b))
                     .collect();
+
                 found.sort_unstable();
                 found.dedup();
                 found
             }
         };
+
         related.retain(|&a| a != b);
         related
     }

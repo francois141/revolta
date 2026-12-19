@@ -112,6 +112,7 @@ impl GraphBuilder {
             "a commuting group needs a distinct ordering name from ordinary writes"
         );
         assert!(!dump_name.is_empty(), "empty commuting group name");
+
         self.graph.commuting_groups.push(CommutingGroup {
             ordering,
             dump_name,
@@ -128,6 +129,7 @@ impl GraphBuilder {
         let (builtin, keys) = check.register(id);
         let registered = CustomCheck::new(name.into(), builtin, scope);
         assert_eq!(self.graph.checks.push(registered), id);
+
         keys
     }
 
@@ -140,11 +142,13 @@ impl GraphBuilder {
         self.register_footprint(region.space, region.locations);
         let label = Label::from(via);
         let check = &mut self.graph.checks[label.check()];
+
         assert_eq!(
             check.scope,
             Scope::Address,
             "a region requires address scope"
         );
+
         check.label(event, label, Some(region));
     }
 
@@ -157,6 +161,7 @@ impl GraphBuilder {
     ) {
         let check = &mut self.graph.checks[label.check()];
         let object = self.graph.generations[generation].object;
+
         assert_eq!(
             check.scope,
             Scope::Generation(object),
@@ -183,6 +188,7 @@ impl GraphBuilder {
         if let ExecContext::Thread(t) = ctx {
             self.graph.program_order[t].push(id);
         }
+
         id
     }
 
@@ -199,6 +205,7 @@ impl GraphBuilder {
                 panic!("a rectangle requires a grid")
             }
         };
+
         assert!(rect.fits(grid), "rectangle outside its grid");
 
         let reserved = ["", Space::Global.name(), Space::Shared.name()];
@@ -265,6 +272,7 @@ impl GraphBuilder {
                 Some(self.value(StoredValue::Opaque)),
             ),
         };
+
         MemAccess {
             space: access.space,
             mode,
@@ -290,6 +298,7 @@ impl GraphBuilder {
             EventKind::AsyncIssue(op),
             Some(pc),
         );
+
         self.graph.async_ops.push(AsyncOp {
             kind,
             dump_name,
@@ -313,12 +322,14 @@ impl GraphBuilder {
         if let Some(done) = self.graph.async_ops[op].completion {
             return done;
         }
+
         let pc = self.graph.async_ops[op].pc;
         let done = self.push(
             ExecContext::Async(op),
             EventKind::AsyncComplete(op),
             Some(pc),
         );
+
         self.graph.async_ops[op].completion = Some(done);
         done
     }
@@ -327,12 +338,14 @@ impl GraphBuilder {
     pub fn track(&mut self, op: AsyncOpId, generation: GenerationId) -> EventId {
         let done = self.async_complete(op);
         self.graph.async_ops[op].tracking.push(generation);
+
         self.graph.generations[generation]
             .contributions
             .push(Contribution {
                 event: done,
                 kind: ContributionKind::AsyncCompletion { op },
             });
+
         done
     }
 
@@ -347,17 +360,21 @@ impl GraphBuilder {
         if ops.is_empty() {
             return None;
         }
+
         let GroupWait {
             family,
             counter,
             keep_pending,
         } = wait;
+
         let object = SyncObjectKind::AsyncGroupWait { thread, family };
         let kind = GenerationKind::AsyncGroupWait { keep_pending };
         let generation = self.next_generation(object, counter, kind);
+
         for &op in ops {
             self.track(op, generation);
         }
+
         self.complete_generation(generation, GenerationEvidence::default());
         self.resume(thread, pc, generation);
         Some(generation)
@@ -387,6 +404,7 @@ impl GraphBuilder {
             EventKind::ObjectInit(object),
             Some(pc),
         );
+
         self.graph.objects[object].init = Some(id);
         id
     }
@@ -402,6 +420,7 @@ impl GraphBuilder {
             EventKind::ObjectInval(object),
             Some(pc),
         );
+
         self.graph.objects[object].inval = Some(id);
         id
     }
@@ -436,9 +455,11 @@ impl GraphBuilder {
             EventKind::Contribute(generation),
             Some(pc),
         );
+
         self.graph.generations[generation]
             .contributions
             .push(Contribution { event: id, kind });
+
         id
     }
 
@@ -495,6 +516,7 @@ impl GraphBuilder {
             }
             None => (self.sync_object(object.clone(), counter), 0),
         };
+
         self.numbered.insert(object, (id, index + 1));
         self.open_generation(id, index, kind)
     }
@@ -505,10 +527,12 @@ impl GraphBuilder {
             GenerationCounter::None,
         );
         let generation = self.open_generation(object, 0, GenerationKind::Dependency);
+
         let release = ContributionKind::Arrival {
             count: 1,
             ordering: ArrivalOrdering::Release,
         };
+
         self.contribute(thread, pc, generation, release);
         self.complete_generation(generation, GenerationEvidence::default());
         generation
@@ -537,6 +561,7 @@ impl GraphBuilder {
                 generation
             }
         };
+
         let kind = match wait {
             BarrierWait::Blocking => ContributionKind::Blocking,
             BarrierWait::NonBlocking => ContributionKind::Arrival {
@@ -544,6 +569,7 @@ impl GraphBuilder {
                 ordering: ArrivalOrdering::Release,
             },
         };
+
         self.contribute(thread, pc, generation, kind)
     }
 
@@ -567,9 +593,11 @@ impl GraphBuilder {
 
         let blocked = self.blocked_arrivals(generation);
         self.complete_generation(generation, GenerationEvidence::default());
+
         for (thread, pc) in blocked {
             self.resume(thread, pc, generation);
         }
+
         generation
     }
 
@@ -589,6 +617,7 @@ impl GraphBuilder {
                 )
             })
             .collect();
+
         blocked.sort_by_key(|&(thread, _)| thread);
         blocked
     }
@@ -616,6 +645,7 @@ impl GraphBuilder {
             EventKind::GenerationComplete(generation),
             None,
         );
+
         let g = &mut self.graph.generations[generation];
         g.completion = Some(id);
         g.evidence = evidence;
@@ -633,6 +663,7 @@ impl GraphBuilder {
             EventKind::Resume(generation),
             Some(pc),
         );
+
         self.graph.generations[generation].releases.push(id);
         id
     }
@@ -654,9 +685,11 @@ impl GraphBuilder {
             EventKind::Custom(kind),
             Some(pc),
         );
+
         self.graph
             .custom_descriptions
             .insert(id, description.into());
+
         id
     }
 

@@ -64,6 +64,7 @@ impl Annotations {
             "{} is an intrinsic property",
             key.name()
         );
+
         self.0.push((key, value));
     }
 
@@ -211,6 +212,7 @@ impl EventGraph {
             _ => None,
         };
         let text = |t: &'static str| Some(Value::text(t));
+
         match key.name() {
             "kind" => text(kind_name(ev.kind)),
             "instruction" => {
