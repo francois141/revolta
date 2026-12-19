@@ -39,15 +39,21 @@ impl Check for Before {
 
 pub(super) fn check(order: &HappensBefore<'_>, check: &CustomCheck, keys: BeforeKeys) -> Outcome {
     let graph = order.graph();
-    let firsts = InScope::new(graph, check.scope, check.events(keys.first));
+
+    let first_events = InScope::new(graph, check.scope, check.events(keys.first));
     let mut outcome = Outcome::default();
 
-    for &b in check.events(keys.second) {
-        let view = order.view(b);
+    for &second_event in check.events(keys.second) {
+        let second_event_view = order.view(second_event);
 
-        for events in by_actor(graph, firsts.with(graph, b)).into_values() {
-            let latest = *events.last().expect("an actor has events");
-            outcome.record(view.precedes(latest), latest, Some(b));
+        for events in by_actor(graph, first_events.with(graph, second_event)).into_values() {
+            let first_event = *events.last().expect("an actor has events");
+
+            outcome.record(
+                second_event_view.precedes(first_event),
+                first_event,
+                Some(second_event),
+            );
         }
     }
 
