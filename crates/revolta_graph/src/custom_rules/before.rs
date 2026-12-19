@@ -1,8 +1,6 @@
-use crate::custom_rules::Outcome;
-use crate::custom_rules::labels::key;
-use crate::custom_rules::scope::{InScope, by_actor};
-use crate::happens_before::HappensBefore;
-use crate::{Builtin, Check, CheckId, CustomCheck, Label};
+use super::scope::{InScope, by_actor};
+use super::{Builtin, Check, CustomCheck, Label, check::Outcome, labels::key};
+use crate::{CheckId, happens_before::HappensBefore};
 
 // =================================================================
 // Labels
@@ -39,7 +37,7 @@ impl Check for Before {
 // Verification
 // =================================================================
 
-pub(crate) fn check(order: &HappensBefore<'_>, check: &CustomCheck, keys: BeforeKeys) -> Outcome {
+pub(super) fn check(order: &HappensBefore<'_>, check: &CustomCheck, keys: BeforeKeys) -> Outcome {
     let graph = order.graph();
     let firsts = InScope::new(graph, check.scope, check.events(keys.first));
     let mut outcome = Outcome::default();

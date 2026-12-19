@@ -1,9 +1,8 @@
 use std::fmt;
 
-use crate::custom_rules::RuleResult;
-use crate::custom_rules::prefix::PrefixResult;
-use crate::race_check::conflict::RaceResult;
-use crate::synchronization_check::separation::SeparationResult;
+use crate::custom_rules::{PrefixResult, RuleResult};
+use crate::race_check::RaceResult;
+use crate::synchronization_check::SeparationResult;
 use crate::{BlockedThread, Property, Terminal, Verdict};
 
 // =================================================================

@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
 
-use crate::custom_rules::between::End;
-use crate::custom_rules::prefix::Update;
-use crate::custom_rules::through::{Region, ViaLabel};
-use crate::ids::{CheckId, EventId, SyncObjectId};
+use super::{End, Region, Update, ViaLabel};
+use crate::{CheckId, EventId, SyncObjectId};
 
 // =================================================================
 // Shared labels and scope

@@ -3,16 +3,9 @@ use std::collections::BTreeMap;
 
 use id_collections::IdVec;
 
-use crate::ids::{
-    AccessId, AsyncOpId, CheckId, CommutingGroupId, EventId, GenerationId, SyncObjectId, ThreadIdx,
-    ValueId,
-};
-use crate::model::{
-    AsyncOp, CommutingGroup, Event, ExecContext, Generation, MemAccess, Provenance, StoredValue,
-    SyncObject, Terminal,
-};
-use crate::properties::{Annotations, InOrder};
-use crate::{CustomCheck, Update};
+use crate::ids::*;
+use crate::model::*;
+use crate::{Annotations, CustomCheck, InOrder, Update};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventGraph {
@@ -123,7 +116,7 @@ impl EventGraph {
         match ev.ctx {
             ExecContext::Thread(t) => Some(t),
             ExecContext::Async(op) => match ev.kind {
-                crate::model::EventKind::Access(a) => Some(self.accesses[a].attributed),
+                EventKind::Access(a) => Some(self.accesses[a].attributed),
                 _ => Some(self.async_ops[op].issuer),
             },
             ExecContext::Generation(_) => None,

@@ -2,13 +2,8 @@ use std::fmt::{self, Write};
 
 use id_collections::Id;
 
-use crate::graph::EventGraph;
-use crate::model::{
-    AbortCause, AccessMode, ArrivalOrdering, BarrierArrivals, BlockedOn, CollectiveSide,
-    ContributionKind, EventKind, ExecContext, Footprint, GenerationKind, MemberOrdering,
-    OrderingKind, StoredValue, SyncObjectKind, Terminal,
-};
-use crate::properties::{Key, Value};
+use crate::model::*;
+use crate::{EventGraph, EventId, Key, Value};
 
 impl EventGraph {
     pub fn write_dump(&self, out: &mut impl Write) -> fmt::Result {
@@ -297,7 +292,7 @@ impl EventGraph {
     }
 }
 
-fn opt_event(e: Option<crate::ids::EventId>) -> String {
+fn opt_event(e: Option<EventId>) -> String {
     match e {
         Some(e) => format!("e{}", e.0),
         None => "-".to_string(),

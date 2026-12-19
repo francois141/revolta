@@ -1,12 +1,9 @@
 use std::collections::BTreeMap;
 
-use crate::custom_rules::Outcome;
-use crate::custom_rules::labels::key;
-use crate::custom_rules::scope::{InScope, by_actor};
-use crate::happens_before::HappensBefore;
+use super::scope::{InScope, by_actor};
+use super::{Builtin, Check, CustomCheck, Label, Placement, check::Outcome, labels::key};
 use crate::{
-    Builtin, Check, CheckId, CustomCheck, EventGraph, EventId, Footprint, Label, Placement, Space,
-    ThreadIdx,
+    CheckId, EventGraph, EventId, Footprint, Space, ThreadIdx, happens_before::HappensBefore,
 };
 
 // =================================================================
@@ -114,7 +111,7 @@ impl Step {
     }
 }
 
-pub(crate) fn check(
+pub(super) fn check(
     order: &HappensBefore<'_>,
     check: &CustomCheck,
     keys: &ThroughKeys,

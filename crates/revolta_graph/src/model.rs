@@ -3,11 +3,8 @@ use std::fmt;
 use revolta_common::rectangle::{Grid, Rectangle};
 use revolta_expr::symbolic_full::ExprId;
 
-use crate::ids::{
-    AccessId, AsyncOpId, CommutingGroupId, EventId, GenerationId, ProgramPoint, SyncObjectId,
-    ThreadIdx, ValueId,
-};
-use crate::properties::Annotations;
+use crate::Annotations;
+use crate::ids::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExecContext {

@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 
-use crate::Placement;
-use crate::graph::EventGraph;
-use crate::ids::EventId;
-use crate::model::{AccessMode, EventKind, ExecContext, Footprint, OrderingKind, Space};
+use crate::{
+    AccessMode, EventGraph, EventId, EventKind, ExecContext, Footprint, OrderingKind, Placement,
+    Space,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Key(&'static str);

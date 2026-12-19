@@ -1,2 +1,5 @@
-pub(crate) mod conflict;
-pub(crate) mod declared;
+mod conflict;
+mod declared;
+
+pub use conflict::{ByteLocation, CellLocation, ConflictKind, Location};
+pub(crate) use conflict::{RaceResult, check_conflicts};

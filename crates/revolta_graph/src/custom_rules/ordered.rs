@@ -1,8 +1,6 @@
-use crate::custom_rules::Outcome;
-use crate::custom_rules::labels::key;
-use crate::custom_rules::scope::{InScope, by_actor};
-use crate::happens_before::HappensBefore;
-use crate::{Builtin, Check, CheckId, CustomCheck, Label};
+use super::scope::{InScope, by_actor};
+use super::{Builtin, Check, CustomCheck, Label, check::Outcome, labels::key};
+use crate::{CheckId, happens_before::HappensBefore};
 
 // =================================================================
 // Labels
@@ -37,7 +35,7 @@ impl Check for Ordered {
 // Verification
 // =================================================================
 
-pub(crate) fn check(order: &HappensBefore<'_>, check: &CustomCheck, keys: OrderedKeys) -> Outcome {
+pub(super) fn check(order: &HappensBefore<'_>, check: &CustomCheck, keys: OrderedKeys) -> Outcome {
     let graph = order.graph();
     let members = check.events(keys.member);
     let related = InScope::new(graph, check.scope, members);

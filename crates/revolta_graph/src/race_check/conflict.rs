@@ -1,14 +1,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
+use super::declared::InOrderPairs;
+use crate::happens_before::{HappensBefore, View};
 use crate::{
     AccessMode, Column, CommutingGroupId, EventGraph, EventId, EventKind, ExecContext, Footprint,
-    Grid, MemAccess, OrderingKind, Row, Space,
+    Grid, MemAccess, OrderingKind, PropertyResult, Row, Space, Witness,
 };
-
-use crate::happens_before::{HappensBefore, View};
-use crate::race_check::declared::InOrderPairs;
-use crate::result::{PropertyResult, Witness};
 
 const RACE_CAP: usize = 4096;
 

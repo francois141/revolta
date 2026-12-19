@@ -2,21 +2,14 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use id_collections::IdVec;
-use revolta_common::rectangle::Grid;
 
-use crate::graph::EventGraph;
-use crate::ids::{
-    AccessId, AsyncOpId, CheckId, CommutingGroupId, EventId, GenerationId, ProgramPoint,
-    SyncObjectId, ThreadIdx, ValueId,
+use crate::ids::*;
+use crate::model::*;
+use crate::properties::is_builtin_kind;
+use crate::{
+    Check, CustomCheck, Delta, EventGraph, Grid, InOrder, Key, Label, Region, Scope, Update,
+    UpdateLabel, Value, ViaLabel,
 };
-use crate::model::{
-    AbortCause, AccessMode, ArrivalOrdering, AsyncOp, BarrierArrivals, CommutingGroup,
-    Contribution, ContributionKind, Event, EventKind, ExecContext, Footprint, Generation,
-    GenerationCounter, GenerationEvidence, GenerationKind, MemAccess, OrderingKind, Provenance,
-    Space, StoredValue, SyncObject, SyncObjectKind, Terminal,
-};
-use crate::properties::{InOrder, Key, Value, is_builtin_kind};
-use crate::{Check, CustomCheck, Delta, Label, Region, Scope, Update, UpdateLabel, ViaLabel};
 
 #[derive(Debug)]
 pub struct GraphBuilder {

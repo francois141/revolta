@@ -1,10 +1,11 @@
 use std::fmt;
 
-use crate::{ContributionKind, EventGraph, EventId, EventKind, GenerationId, SyncObjectId};
-
+use super::counter::{CounterUpdates, sequences};
 use crate::happens_before::{HappensBefore, Refused};
-use crate::result::{PropertyResult, Unresolved, Witness};
-use crate::synchronization_check::counter::{CounterUpdates, sequences};
+use crate::{
+    ContributionKind, EventGraph, EventId, EventKind, GenerationId, PropertyResult, SyncObjectId,
+    Unresolved, Witness,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unseparated {

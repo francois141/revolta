@@ -1,8 +1,6 @@
-use crate::custom_rules::Outcome;
-use crate::custom_rules::labels::key;
-use crate::custom_rules::scope::by_actor;
-use crate::happens_before::HappensBefore;
-use crate::{Builtin, Check, CheckId, CustomCheck, Label, Terminal};
+use super::scope::by_actor;
+use super::{Builtin, Check, CustomCheck, Label, check::Outcome, labels::key};
+use crate::{CheckId, Terminal, happens_before::HappensBefore};
 
 // =================================================================
 // Labels
@@ -51,7 +49,7 @@ impl Check for Between {
 // Verification
 // =================================================================
 
-pub(crate) fn check(
+pub(super) fn check(
     order: &HappensBefore<'_>,
     check: &CustomCheck,
     keys: BetweenKeys,

@@ -3,9 +3,11 @@ use std::fmt;
 
 use revolta_common::flow::{Network, Node};
 
-use crate::happens_before::HappensBefore;
-use crate::result::{PropertyResult, Unresolved, Witness};
-use crate::{Builtin, Check, CheckId, EventId, GenerationId, Scope, Terminal};
+use super::{Builtin, Check, Scope};
+use crate::{
+    CheckId, EventId, GenerationId, PropertyResult, Terminal, Unresolved, Witness,
+    happens_before::HappensBefore,
+};
 
 // =================================================================
 // Labels
