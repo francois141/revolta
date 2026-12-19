@@ -1,11 +1,7 @@
-//! Which labeled events a check's scope relates, and who performs them.
-
 use std::collections::{BTreeMap, HashMap};
 
 use crate::{AsyncOpId, EventGraph, EventId, ExecContext, Footprint, Row, Scope, Space, ThreadIdx};
 
-/// Who performs an event: a thread's events are in its program order, an async op's share
-/// their predecessors (its issue's) and their successors (its completion's observers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) enum Actor {
     Thread(ThreadIdx),
@@ -20,7 +16,8 @@ fn actor(graph: &EventGraph, e: EventId) -> Option<Actor> {
     }
 }
 
-/// `events` by actor, each actor's in trace order.
+// Checking the first or last effect per actor suffices because thread events follow
+// program order and an async operation's effects share predecessors and successors.
 pub(super) fn by_actor(
     graph: &EventGraph,
     events: impl IntoIterator<Item = EventId>,
@@ -65,11 +62,8 @@ fn granules(space: Space, footprint: Footprint) -> Vec<Granule> {
     }
 }
 
-/// One key's events, indexed by their check's scope.
 pub(super) enum InScope<'c> {
-    /// One resource: every event relates to every other.
     Resource(&'c [EventId]),
-    /// By the granules each event's footprint touches.
     Address(HashMap<Granule, Vec<EventId>>),
 }
 
@@ -90,7 +84,6 @@ impl<'c> InScope<'c> {
         InScope::Address(index)
     }
 
-    /// The indexed events in scope with `b`, in trace order, `b` excluded.
     pub(super) fn with(&self, graph: &EventGraph, b: EventId) -> Vec<EventId> {
         let mut related = match self {
             InScope::Resource(events) => events.to_vec(),

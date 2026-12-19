@@ -1,20 +1,3 @@
-//! `BETWEEN(k_start, k_eff, k_end)`: a resource lifetime (PTX: Tensor Memory columns between
-//! `tcgen05.alloc` and `tcgen05.dealloc`, an mbarrier between `mbarrier.init` and
-//! `mbarrier.inval`).
-//!
-//! ```text
-//! if two events are labeled k_start, or two k_end then VIOLATION(the first, the other)
-//! s <- the event labeled k_start;  d <- the event labeled k_end, if any
-//! for all actors with events e labeled k_eff:
-//!     if not s <_H (the actor's earliest e) then VIOLATION(s, e)
-//!     if d and not (the actor's latest e) <_H d then VIOLATION(e, d)
-//! if d and not s <_H d then VIOLATION(s, d)
-//! if no d, the end is required and the trace completed then VIOLATION(s, none)
-//! ```
-//!
-//! An actor's earliest effect covers its later ones after `s`, and its latest its earlier ones
-//! before `d` (see [`super::ordered`]). An effect of a lifetime with no start is a violation.
-
 use crate::{BetweenKeys, CustomCheck, End, Terminal};
 
 use crate::custom_rules::Outcome;

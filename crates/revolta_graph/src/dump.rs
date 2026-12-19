@@ -1,5 +1,3 @@
-//! A deterministic text dump of an [`EventGraph`] (`revolta-graph 5`).
-
 use std::fmt::{self, Write};
 
 use id_collections::Id;
@@ -13,7 +11,6 @@ use crate::model::{
 use crate::properties::{Key, Value};
 
 impl EventGraph {
-    /// Write the dump to `out`.
     pub fn write_dump(&self, out: &mut impl Write) -> fmt::Result {
         let p = &self.provenance;
         writeln!(out, "revolta-graph 5")?;
@@ -269,7 +266,6 @@ impl EventGraph {
         Ok(())
     }
 
-    /// The dump as a string.
     pub fn dump(&self) -> String {
         let mut text = String::new();
         self.write_dump(&mut text)

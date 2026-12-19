@@ -1,5 +1,3 @@
-//! The producer's [`crate::InOrder`] declarations, each event's matches computed once.
-
 use std::collections::{BTreeMap, HashMap};
 
 use crate::happens_before::HappensBefore;
@@ -8,7 +6,6 @@ use crate::{
     ThreadIdx, Value,
 };
 
-/// One `InOrder` declaration: its matching events with their scope value, and its path.
 struct Declared<'g> {
     scope: &'g Pairing,
     firsts: HashMap<EventId, Option<Value>>,
@@ -53,7 +50,6 @@ impl<'g> InOrderPairs<'g> {
         }
     }
 
-    /// Whether a declaration says the hardware performs `x`, then `b`, in that order.
     pub fn ordered(&self, order: &HappensBefore<'_>, x: EventId, b: EventId) -> bool {
         let graph = self.graph;
         let issue = match graph.event(x).ctx {
@@ -74,7 +70,6 @@ impl<'g> InOrderPairs<'g> {
     }
 }
 
-/// A path's steps with their candidate thread events, per thread in program order.
 struct Candidates<'p> {
     steps: Vec<(&'p Step, BTreeMap<ThreadIdx, Vec<EventId>>)>,
 }
@@ -99,7 +94,6 @@ impl<'p> Candidates<'p> {
         Candidates { steps }
     }
 
-    /// A chain `a < s1 < ... < sn < b` through the path's steps.
     fn runs(&self, order: &HappensBefore<'_>, graph: &EventGraph, a: EventId, b: EventId) -> bool {
         let mut frontier = vec![a];
         for (step, by_thread) in &self.steps {

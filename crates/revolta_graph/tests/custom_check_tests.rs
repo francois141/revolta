@@ -1,6 +1,3 @@
-//! A custom check as a producer states it: register a builtin, label events with its keys, and
-//! `check_graph` enforces it. No ISA is involved.
-
 use revolta_graph::{
     ArrivalOrdering, BarrierArrivals, Before, CellLocation, Column, ConflictKind, ContributionKind,
     Delta, Effect, EventGraph, EventKind, Footprint, GenerationCounter, GenerationEvidence,

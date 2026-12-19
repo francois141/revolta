@@ -1,19 +1,3 @@
-//! The orders a generation map induces, and their transitive closures.
-//!
-//! Edges: program order; an async op's issue before its effects and completion; the
-//! contributions of an admitted generation before its completion, and the completion before
-//! each release; a barrier's `init` before its pre-init phase's completion. In
-//! [`Relation::Execution`] every contribution is an edge; in [`Relation::Memory`] only those
-//! that [`joins`] (releases, blocking arrivals of synchronizing barriers, async completions),
-//! and an async completion carries only the async effects that reached its op's issue, not the
-//! issuer's own accesses (PTX ISA 9.7.9.25.2).
-//!
-//! The closure is kept as vector clocks over the threads, recorded at releases only: a thread
-//! event gains predecessors on other threads only at a release, so its clock is its thread's
-//! last release clock with its own component raised. An async effect reaches what an observer
-//! of its op's completion (a release of an admitted generation the completion joins) reaches,
-//! through either clock: `full` orders thread events, `observed` only carries observations.
-
 use std::collections::{HashMap, HashSet};
 
 use crate::{
@@ -22,31 +6,25 @@ use crate::{
 };
 use id_collections::IdVec;
 
-/// Per thread, the latest position known to happen before.
 type Clock = Box<[u32]>;
 
-/// A thread event's place in its thread's program order, from 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Position(pub u32);
 
-/// Which order an extraction builds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Relation {
-    /// What must have executed before what: the order generation membership depends on.
     Execution,
-    /// What is visible to what: the order data races are judged by.
     Memory,
 }
 
-/// The objects whose generations add no edge: those the separation phase refused.
 #[derive(Debug, Clone, Default)]
 pub struct Refused(pub HashSet<SyncObjectId>);
 
-/// What reaches a point: `full` orders every thread event before it; `observed` additionally
-/// holds the releases whose observed async effects reach it, and orders nothing else.
 #[derive(Debug, Clone)]
 struct Stamp {
     full: Clock,
+    // An async completion carries observations of earlier async effects without making
+    // the issuer's own accesses visible (PTX ISA 9.7.9.25.2).
     observed: Clock,
 }
 
@@ -64,24 +42,18 @@ impl Stamp {
     }
 }
 
-/// The happens-before closure of one generation map.
 #[derive(Debug)]
 pub struct HappensBefore<'g> {
     graph: &'g EventGraph,
-    /// Per event: its thread and position for a thread event.
     points: Vec<Option<(ThreadIdx, Position)>>,
-    /// Per thread: the stamp after each release, by the release's position.
+    // Only a release can give a thread new predecessors on other threads.
     releases: IdVec<ThreadIdx, Vec<(Position, Stamp)>>,
-    /// Per admitted completed generation: the join of its edges.
     generations: HashMap<GenerationId, Stamp>,
-    /// Per async op: the releases observing its completion.
     observers: HashMap<AsyncOpId, Vec<EventId>>,
     refused: Refused,
     relation: Relation,
 }
 
-/// Whether a contribution orders the memory effects before it before the generation's
-/// releases.
 pub fn joins(kind: GenerationKind, contribution: ContributionKind) -> bool {
     match contribution {
         ContributionKind::Blocking => !matches!(
@@ -101,8 +73,6 @@ pub fn joins(kind: GenerationKind, contribution: ContributionKind) -> bool {
 }
 
 impl<'g> HappensBefore<'g> {
-    /// The closure of `graph`'s edges of `relation`, the generations of `refused` objects
-    /// adding none.
     pub fn extract(
         graph: &'g EventGraph,
         refused: Refused,
@@ -192,8 +162,6 @@ impl<'g> HappensBefore<'g> {
         stamp
     }
 
-    /// What reaches `event`, `event` included when it is a thread event; an async event shares
-    /// its op's issue's.
     fn stamp_of(&self, event: EventId) -> Stamp {
         let threads = self.graph.threads() as usize;
         let Some((t, position)) = self.points[self.anchor(event).0 as usize] else {
@@ -207,7 +175,6 @@ impl<'g> HappensBefore<'g> {
         stamp
     }
 
-    /// The thread event whose predecessors `event` shares: itself, or an async op's issue.
     fn anchor(&self, event: EventId) -> EventId {
         match self.graph.event(event).ctx {
             ExecContext::Async(op) => self.graph.async_op(op).issue,
@@ -221,12 +188,10 @@ impl<'g> HappensBefore<'g> {
         i.checked_sub(1).map(|i| &releases[i])
     }
 
-    /// The thread and position of a thread event.
     pub fn point(&self, event: EventId) -> Option<(ThreadIdx, Position)> {
         self.points[event.0 as usize]
     }
 
-    /// What reaches `event`, from its generation's stamp for a completion.
     fn stamp_at(&self, event: EventId) -> Stamp {
         match self.graph.event(event).ctx {
             ExecContext::Generation(g) => match self.generations.get(&g) {
@@ -237,7 +202,6 @@ impl<'g> HappensBefore<'g> {
         }
     }
 
-    /// `b`'s components of `thread`: the latest positions ordered before it, and observed.
     fn components(&self, b: EventId, thread: ThreadIdx) -> (u32, u32) {
         let ti = thread.0 as usize;
         match self.graph.event(b).ctx {
@@ -255,7 +219,6 @@ impl<'g> HappensBefore<'g> {
         }
     }
 
-    /// `a` happens before `b`, strictly.
     pub fn precedes(&self, a: EventId, b: EventId) -> bool {
         if a == b {
             return false;
@@ -290,7 +253,6 @@ impl<'g> HappensBefore<'g> {
         }
     }
 
-    /// What happens before `b`, for many queries against one `b`.
     pub fn view(&self, b: EventId) -> View<'_, 'g> {
         View {
             hb: self,
@@ -299,12 +261,10 @@ impl<'g> HappensBefore<'g> {
         }
     }
 
-    /// `a` is `b` or happens before it.
     pub fn reaches(&self, a: EventId, b: EventId) -> bool {
         a == b || self.precedes(a, b)
     }
 
-    /// The program predecessor of a thread event.
     pub fn predecessor(&self, event: EventId) -> Option<EventId> {
         let (t, position) = self.point(event)?;
         let index = position.0.checked_sub(2)?;
@@ -312,7 +272,6 @@ impl<'g> HappensBefore<'g> {
     }
 }
 
-/// One event's stamp: [`HappensBefore::precedes`] against it in constant time per thread.
 #[derive(Debug)]
 pub struct View<'h, 'g> {
     hb: &'h HappensBefore<'g>,
@@ -321,7 +280,6 @@ pub struct View<'h, 'g> {
 }
 
 impl View<'_, '_> {
-    /// `a` happens before the view's event, strictly.
     pub fn precedes(&self, a: EventId) -> bool {
         let hb = self.hb;
         let graph = hb.graph;

@@ -1,20 +1,3 @@
-//! Data races: every two overlapping effects of which one writes, unless they commute, are
-//! ordered by the extracted happens-before.
-//!
-//! ```text
-//! for all effects b in trace order, locations l of b:
-//!     for all x in NEEDED(frontier(l), b): if not x <_H b then RACE(x, b)
-//!     frontier(l) <- UPDATE(frontier(l), b)
-//! ```
-//!
-//! A location's frontier keeps the writes a later effect must follow (one exclusive write, or
-//! the members of a commuting group with what the group followed) and the reads since. An
-//! entry leaves the frontier only once a later entry it happens before replaces it, so a pair
-//! the frontier no longer holds is ordered or shadows an unordered pair it reports instead:
-//! the frontier finds every racy location. A failure then lists every racy pair there.
-//! Two effects of one async op (one instruction) never race; any other order outside the
-//! graph's edges, and what is not checked, comes from the producer's declarations.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
@@ -27,10 +10,8 @@ use crate::happens_before::{HappensBefore, View};
 use crate::race_check::declared::InOrderPairs;
 use crate::result::PropertyResult;
 
-/// Races beyond which no more are collected.
 const RACE_CAP: usize = 4096;
 
-/// How a conflicting pair's earlier and later effects access their shared location.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ConflictKind {
     WriteRead,
@@ -39,7 +20,6 @@ pub enum ConflictKind {
 }
 
 impl ConflictKind {
-    /// The kind of an `earlier` -> `later` pair; `None` for two reads, which never conflict.
     pub fn of(earlier: AccessMode, later: AccessMode) -> Option<ConflictKind> {
         match (earlier, later) {
             (AccessMode::Write, AccessMode::Read) => Some(ConflictKind::WriteRead),
@@ -50,8 +30,7 @@ impl ConflictKind {
     }
 }
 
-/// One byte of global or shared memory. A single CTA is analyzed, so every shared byte has the
-/// same owner.
+/// The single-CTA assumption gives every shared address a single owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ByteLocation {
     pub space: Space,
@@ -65,7 +44,6 @@ pub struct CellLocation {
     pub col: Column,
 }
 
-/// One location an effect touches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Location {
     Byte(ByteLocation),
@@ -81,7 +59,6 @@ impl Location {
     }
 }
 
-/// RACE(x, b): overlapping effects no order relates, `earlier` first in the trace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Race {
     pub kind: ConflictKind,
@@ -119,7 +96,6 @@ pub struct RaceEvidence {
 
 pub type RaceResult = PropertyResult<RaceEvidence, Race>;
 
-/// How an effect orders against the others at its locations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Class {
     Read,
@@ -131,7 +107,7 @@ enum Class {
 struct Frontier {
     writes: Vec<EventId>,
     group: Option<CommutingGroupId>,
-    /// What every member of the commuting group follows.
+    // Commuting writes can be unordered, so each must follow the group's predecessors.
     before: Vec<EventId>,
     reads: Vec<EventId>,
 }
@@ -181,7 +157,6 @@ fn class(access: &MemAccess) -> Class {
     }
 }
 
-/// The frontier entries `class` must follow.
 fn needed(frontier: &Frontier, class: Class) -> Vec<EventId> {
     let mut needed = match class {
         Class::Read => frontier.writes.clone(),
@@ -220,7 +195,6 @@ fn update(frontier: &mut Frontier, class: Class, b: EventId, view: &View<'_, '_>
     }
 }
 
-/// Every unordered conflicting pair at the racy locations, by location, then later effect.
 fn every_race(
     order: &HappensBefore<'_>,
     in_order: &InOrderPairs<'_>,
@@ -274,7 +248,7 @@ fn commute(a: OrderingKind, b: OrderingKind) -> bool {
     matches!((a, b), (OrderingKind::Commuting(x), OrderingKind::Commuting(y)) if x == y)
 }
 
-/// Two effects of one async op: one instruction, whose effects need no order among them.
+// One async operation models a single instruction whose effects cannot race each other.
 fn same_op(graph: &EventGraph, x: EventId, b: EventId) -> bool {
     match (graph.event(x).ctx, graph.event(b).ctx) {
         (ExecContext::Async(p), ExecContext::Async(q)) => p == q,

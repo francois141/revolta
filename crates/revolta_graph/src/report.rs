@@ -9,7 +9,6 @@ use crate::{
     Unresolved, Unseparated, Verdict,
 };
 
-/// Every stage's result for one graph, and how the trace ended.
 #[derive(Debug, Clone)]
 pub struct GraphReport {
     pub terminal: Terminal,
@@ -19,42 +18,35 @@ pub struct GraphReport {
     pub rules: RuleResult,
 }
 
-/// The trace generator's deadlock: no thread can proceed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deadlock {
     pub blocked: Vec<BlockedThread>,
 }
 
-/// The graph branch's conclusion for one kernel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphConclusion {
     /// The trace completed and every stage passed.
     Verified,
-    /// Some stage failed (those stages, with their witnesses), or the trace deadlocked.
+    /// A failure or deadlock takes precedence over unresolved checks.
     Rejected {
         failed: Vec<PropertySummary>,
         deadlock: Option<Deadlock>,
     },
-    /// Nothing failed, but these obligations are unresolved or the trace was aborted.
+    /// An aborted trace is inconclusive even when every stage passed.
     Unknown { reasons: Vec<String> },
 }
 
-/// One stage's outcome, without its typed payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PropertySummary {
     pub property: Property,
     pub verdict: Verdict,
-    /// The violations (`Fail`) or unresolved obligations (`Unknown`); empty on `Pass`.
     pub findings: Vec<Finding>,
-    /// The `Pass` evidence, rendered.
     pub evidence: Option<String>,
 }
 
-/// One violation or unresolved obligation, rendered, with the events it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub text: String,
-    /// In the order the witness names them, without duplicates.
     pub events: Vec<EventId>,
 }
 
@@ -74,8 +66,6 @@ impl fmt::Display for Deadlock {
     }
 }
 
-/// A failure names its first witness; an unknown stage names its first finding and how many
-/// more there are.
 impl fmt::Display for PropertySummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = self.property.name();
@@ -93,7 +83,6 @@ impl fmt::Display for PropertySummary {
     }
 }
 
-/// A stage's violation type: the events its witness names, and its text.
 trait Witness: fmt::Display {
     fn events(&self) -> Vec<EventId>;
 }
@@ -184,7 +173,6 @@ impl GraphReport {
         }
     }
 
-    /// Every stage's summary, in [`Property::ALL`]'s order.
     pub fn summaries(&self) -> Vec<PropertySummary> {
         Property::ALL.iter().map(|&p| self.summary(p)).collect()
     }
@@ -198,7 +186,6 @@ impl GraphReport {
         }
     }
 
-    /// The trace generator's deadlock, if the trace is stuck with blocked threads.
     pub fn deadlock(&self) -> Option<Deadlock> {
         match &self.terminal {
             Terminal::Stuck { blocked } if !blocked.is_empty() => Some(Deadlock {
@@ -242,8 +229,7 @@ impl GraphReport {
         }
     }
 
-    /// `Fail` if any stage fails, else `Unknown` if any is unknown, else `Pass`. Says nothing
-    /// about the trace's end: see `conclusion`.
+    /// Only [`Self::conclusion`] accounts for deadlock and aborted traces.
     pub fn verdict_overall(&self) -> Verdict {
         let verdicts: Vec<Verdict> = Property::ALL.iter().map(|&p| self.verdict(p)).collect();
         if verdicts.contains(&Verdict::Fail) {

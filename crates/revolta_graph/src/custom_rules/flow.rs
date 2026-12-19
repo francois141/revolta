@@ -1,9 +1,7 @@
-//! Maximum flow by Dinic's algorithm, and the minimum-weight ideal of a partial order as one
-//! minimum cut (Picard 1976), ported from SentryWard's `MinimumWeightIdealSolver`.
+//! Picard's minimum cut reduction (1976), adapted from SentryWard's `MinimumWeightIdealSolver`.
 
 use std::collections::VecDeque;
 
-/// A capacity no finite cut reaches.
 const INFINITE: i128 = i128::MAX / 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -15,7 +13,7 @@ struct Edge {
     capacity: i128,
 }
 
-/// A flow network; edge `2i + 1` is the residual of edge `2i`.
+// Each edge and its residual occupy consecutive slots so `e ^ 1` selects the reverse edge.
 #[derive(Debug)]
 struct Network {
     edges: Vec<Edge>,
@@ -40,7 +38,6 @@ impl Network {
         });
     }
 
-    /// Saturates the network from `source` to `sink`.
     fn max_flow(&mut self, source: Node, sink: Node) {
         while let Some(level) = self.levels(source, sink) {
             let mut next = vec![0usize; self.out.len()];
@@ -48,7 +45,6 @@ impl Network {
         }
     }
 
-    /// BFS levels of the residual graph, if `sink` is reachable.
     fn levels(&self, source: Node, sink: Node) -> Option<Vec<Option<u32>>> {
         let mut level = vec![None; self.out.len()];
         level[source.0] = Some(0);
@@ -94,7 +90,6 @@ impl Network {
         0
     }
 
-    /// The nodes the residual graph reaches from `source`.
     fn reachable(&self, source: Node) -> Vec<bool> {
         let mut seen = vec![false; self.out.len()];
         seen[source.0] = true;
@@ -112,14 +107,12 @@ impl Network {
     }
 }
 
-/// A finite partial order on `0..n` with integer weights: `below[v]` lists every `u < v`.
 #[derive(Debug, Clone)]
 pub struct WeightedOrder {
     pub weights: Vec<i128>,
     pub below: Vec<Vec<usize>>,
 }
 
-/// A downward-closed subset and its weight.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ideal {
     pub members: Vec<usize>,
@@ -127,11 +120,8 @@ pub struct Ideal {
 }
 
 impl WeightedOrder {
-    /// The ideal of minimum weight that excludes `excluded` (and so everything above it).
-    ///
-    /// Source edges carry negative weights and sink edges positive ones; an infinite edge
-    /// from each element to each element below keeps the source side downward closed, so a
-    /// minimum cut's source side is a minimum-weight ideal.
+    // Infinite edges force the source side to include every predecessor of each member.
+    // The cut cost is then the members' total weight plus a constant.
     pub fn minimum_ideal(&self, excluded: Option<usize>) -> Ideal {
         let n = self.weights.len();
         let (source, sink) = (Node(n), Node(n + 1));

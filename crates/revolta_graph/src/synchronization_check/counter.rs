@@ -1,7 +1,3 @@
-//! The counted synchronization objects, which reuse one counter across generations, and the
-//! contributions that move it. How far each moves it is the producer's declaration (a `PREFIX`
-//! check's deltas), not the graph's.
-
 use std::collections::{BTreeMap, HashSet};
 
 use crate::{

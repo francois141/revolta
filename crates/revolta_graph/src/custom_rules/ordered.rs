@@ -1,16 +1,3 @@
-//! `ORDERED(k)`: every two distinct events labeled `k` in scope are ordered, in either
-//! direction (PTX: the CTA's `tcgen05.alloc`s, whose column counts must not grow along it).
-//!
-//! ```text
-//! for all b labeled k, actors with events labeled k in scope with b, earlier in the trace:
-//!     a <- the actor's latest such event
-//!     if not a <_H b then VIOLATION(a, b)
-//! ```
-//!
-//! Every edge runs forward in the trace, so only the earlier event of a pair can precede the
-//! other. One event per actor suffices: a thread's events are ordered by program order and an
-//! async op's effects share their successors, so the latest covers the earlier ones.
-
 use crate::{CustomCheck, OrderedKeys};
 
 use crate::custom_rules::Outcome;

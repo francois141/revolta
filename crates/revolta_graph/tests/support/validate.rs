@@ -1,5 +1,3 @@
-//! Structural checks shared by graph and frontend integration tests.
-
 use std::collections::HashMap;
 
 use revolta_graph::{
@@ -8,7 +6,6 @@ use revolta_graph::{
     Terminal, ThreadIdx,
 };
 
-/// What tells two generations of one object at one index apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum IndexSlot {
     Plain,
@@ -17,7 +14,6 @@ enum IndexSlot {
     Side(CollectiveSide),
 }
 
-/// One violated representation invariant.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphDefect {
     pub event: Option<EventId>,
@@ -95,7 +91,6 @@ fn validate_contexts(graph: &EventGraph, d: &mut Defects) {
     }
 }
 
-/// Checks every access and returns access -> the one event holding it.
 fn validate_accesses(graph: &EventGraph, d: &mut Defects) -> HashMap<AccessId, EventId> {
     let mut holder: HashMap<AccessId, EventId> = HashMap::new();
     for (id, ev) in graph.events().iter() {

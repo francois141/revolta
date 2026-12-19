@@ -1,6 +1,3 @@
-//! The event graph on its own: hand-built graphs, their representation invariants, the
-//! deterministic dump, and footprint overlap. No producer and no property checker involved.
-
 #[path = "support/validate.rs"]
 mod validate;
 
@@ -51,7 +48,6 @@ const PHASED_BARRIER: SyncObjectKind = SyncObjectKind::PhasedBarrier {
     phase_name: "round",
 };
 
-/// Two threads exchange through shared memory around a barrier for all threads.
 fn barrier_exchange() -> revolta_graph::EventGraph {
     let mut b = builder(2);
     let bar = b.sync_object(

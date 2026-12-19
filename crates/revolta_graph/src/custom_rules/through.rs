@@ -1,22 +1,3 @@
-//! `THROUGH(k1, k_via, k2)`: whenever an event labeled `k1` precedes one labeled `k2` in scope,
-//! a path runs between them through one event of each via key, in order (PTX: a
-//! `fence.proxy.async` between a generic write and an async-proxy read; a tensor-map release,
-//! then an acquire, between a generic write and a TMA's read of its map).
-//!
-//! ```text
-//! for all b labeled k2, actors with events labeled k1 in scope with b:
-//!     a <- the actor's latest such event with a <_H b, if any
-//!     F <- {a}
-//!     for all via keys v, in order:
-//!         F <- on each thread v's placement allows, the earliest event e labeled v,
-//!              in scope with b, with some x in F, x <_H e
-//!     if no x in F has x <_H b then VIOLATION(a, b)
-//! ```
-//!
-//! The latest ordered `a` covers its actor's earlier ones: a path from it is a path from them.
-//! On one thread "follows `F`" is upward closed and "precedes `b`" downward closed, so the
-//! earliest candidate is the best. An unordered pair is the race check's, not this one's.
-
 use std::collections::BTreeMap;
 
 use crate::{CustomCheck, EventGraph, EventId, Placement, ThreadIdx, ThroughKeys, ViaLabel};
@@ -25,7 +6,6 @@ use crate::custom_rules::Outcome;
 use crate::custom_rules::scope::{InScope, by_actor};
 use crate::happens_before::HappensBefore;
 
-/// One via key: where its event must run, and its thread events per thread in program order.
 struct Step {
     label: ViaLabel,
     placement: Placement,
@@ -86,7 +66,6 @@ pub(crate) fn check(
     outcome
 }
 
-/// A chain `a < v1 < ... < vn < b` through one event of each step.
 fn runs(
     order: &HappensBefore<'_>,
     check: &CustomCheck,
@@ -106,6 +85,7 @@ fn runs(
             Some(region) => target.is_some_and(|t| region.overlaps(t)),
         };
 
+        // The earliest matching event on a thread can reach every successor of a later match.
         let next: Vec<EventId> = allowed
             .filter_map(|(_, events)| {
                 let follows = |e: EventId| frontier.iter().any(|&x| order.precedes(x, e));
