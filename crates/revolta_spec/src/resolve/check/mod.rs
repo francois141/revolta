@@ -6,6 +6,7 @@ mod calls;
 mod methods;
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use revolta_common::span::Span;
 
@@ -18,7 +19,9 @@ use crate::syntax::ast::{
     BinaryOperator, Expr, ExprKind, ForRange, Generator, Ident, SubscriptItem, UnaryOperator,
 };
 
-use super::scope::{Boundary, Definedness, Found, Globals, Local, Locals, Symbol, TensorInfo};
+use super::scope::{
+    Boundary, Definedness, Found, FunctionDef, Globals, Local, Locals, Symbol, TensorInfo,
+};
 use super::shape::Extent;
 use super::term::{
     Domain, Item, SubscriptBase, Term, TermKind, divided, elementwise, elementwise_integer,
@@ -34,7 +37,7 @@ pub(super) struct Checker<'a> {
     fresh: &'a mut Fresh,
     locals: Locals,
     /// The functions being called, innermost last.
-    calls: Vec<String>,
+    calls: Vec<Rc<FunctionDef>>,
     /// For each variable, the extents of the axes it is the whole subscript of.
     subscripted: HashMap<IndexVar, Vec<Extent>>,
     /// The expressions left to check; functions are checked at each call, so nested

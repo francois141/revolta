@@ -157,7 +157,7 @@ impl Checker<'_> {
                 (Found::Global(Symbol::Function(function)), _) => {
                     let function = Rc::clone(function);
                     no_generators(generators, span)?;
-                    self.apply(&function, args, span)
+                    self.apply(function, args, span)
                 }
                 (Found::Missing, Some(builtin)) => self.builtin(builtin, args, generators, span),
                 (Found::Missing, None) if name == "range" => {
@@ -415,17 +415,12 @@ impl Checker<'_> {
     /// elementwise to tensors of any shape.
     fn apply(
         &mut self,
-        function: &FunctionDef,
+        function: Rc<FunctionDef>,
         args: &[Argument],
         span: Span,
     ) -> Result<Term, SpecError> {
+        self.callable(&function, span)?;
         let name = &function.name.name;
-        if self.calls.contains(name) {
-            return Err(SpecError::at(
-                span,
-                ErrorKind::RecursiveFunction(name.clone()),
-            ));
-        }
 
         let allowed: Vec<&str> = function
             .params
@@ -456,12 +451,34 @@ impl Checker<'_> {
         if function.origin == Origin::Spec {
             self.findings.reads.insert(name.clone());
         }
-        self.calls.push(name.clone());
+        self.calls.push(Rc::clone(&function));
         self.locals.push(Boundary::Function);
-        let result = self.function_body(function, bound, span);
+        let result = self.function_body(&function, bound, span);
         self.locals.pop();
         self.calls.pop();
         result
+    }
+
+    /// Checks that the function whose body is being checked may call `function`: only one
+    /// defined before it, so no function calls itself, directly or through others.
+    fn callable(&self, function: &FunctionDef, span: Span) -> Result<(), SpecError> {
+        let Some(caller) = self.calls.last() else {
+            return Ok(());
+        };
+        let name = function.name.name.clone();
+        if caller.name.name == name {
+            return Err(SpecError::at(span, ErrorKind::RecursiveFunction(name)));
+        }
+        if function.defined_before(caller) {
+            return Ok(());
+        }
+
+        let caller = caller.name.name.clone();
+        let kind = ErrorKind::CalledBeforeDefinition {
+            caller,
+            function: name,
+        };
+        Err(SpecError::at(span, kind))
     }
 
     /// Binds each parameter to its argument, or else to its default, then checks the body.
