@@ -9,3 +9,4 @@ pub mod report;
 pub mod run_log;
 pub mod span;
 pub mod timing;
+pub mod vector_clock;

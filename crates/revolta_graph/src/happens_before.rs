@@ -5,11 +5,7 @@ use crate::{
     GenerationId, GenerationKind, MemberOrdering, SyncObjectId, ThreadIdx,
 };
 use id_collections::IdVec;
-
-type Clock = Box<[u32]>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Position(pub u32);
+use revolta_common::vector_clock::{Position, VectorClock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Relation {
@@ -22,23 +18,27 @@ pub struct Refused(pub HashSet<SyncObjectId>);
 
 #[derive(Debug, Clone)]
 struct Stamp {
-    full: Clock,
+    full: VectorClock<ThreadIdx>,
     // An async completion carries observations of earlier async effects without making
     // the issuer's own accesses visible (PTX ISA 9.7.9.25.2).
-    observed: Clock,
+    observed: VectorClock<ThreadIdx>,
 }
 
 impl Stamp {
     fn zero(threads: usize) -> Stamp {
         Stamp {
-            full: vec![0; threads].into_boxed_slice(),
-            observed: vec![0; threads].into_boxed_slice(),
+            full: VectorClock::zero(threads),
+            observed: VectorClock::zero(threads),
         }
     }
 
     fn join(&mut self, other: &Stamp) {
-        join(&mut self.full, &other.full);
-        join(&mut self.observed, &other.observed);
+        self.full.join(&other.full);
+        self.observed.join(&other.observed);
+    }
+
+    fn components(&self, thread: ThreadIdx) -> (Position, Position) {
+        (self.full.position(thread), self.observed.position(thread))
     }
 }
 
@@ -89,23 +89,21 @@ impl<'g> HappensBefore<'g> {
             relation,
         };
 
-        let mut counts = vec![0u32; threads];
-        let mut current: Vec<Stamp> = (0..threads).map(|_| Stamp::zero(threads)).collect();
+        let mut positions = VectorClock::zero(threads);
+        let mut current = IdVec::from_vec((0..threads).map(|_| Stamp::zero(threads)).collect());
 
         for (e, event) in graph.events().iter() {
             match event.ctx {
                 ExecContext::Thread(t) => {
-                    let ti = t.0 as usize;
-                    counts[ti] += 1;
-                    let position = Position(counts[ti]);
+                    let position = positions.tick(t);
                     hb.points[e.0 as usize] = Some((t, position));
 
                     if let EventKind::Resume(g) = event.kind
                         && let Some(stamp) = hb.generations.get(&g)
                     {
-                        current[ti].join(stamp);
-                        current[ti].full[ti] = position.0;
-                        hb.releases[t].push((position, current[ti].clone()));
+                        current[t].join(stamp);
+                        current[t].full.advance_to(t, position);
+                        hb.releases[t].push((position, current[t].clone()));
                     }
                 }
                 ExecContext::Generation(g) if hb.admitted(g) => {
@@ -161,8 +159,8 @@ impl<'g> HappensBefore<'g> {
             match self.relation {
                 Relation::Memory if async_completion => {
                     let issue = self.stamp_of(c.event);
-                    join(&mut stamp.observed, &issue.full);
-                    join(&mut stamp.observed, &issue.observed);
+                    stamp.observed.join(&issue.full);
+                    stamp.observed.join(&issue.observed);
                 }
                 Relation::Memory if !joins(generation.kind, c.kind) => {}
                 Relation::Memory | Relation::Execution => stamp.join(&self.stamp_of(c.event)),
@@ -183,7 +181,7 @@ impl<'g> HappensBefore<'g> {
             None => Stamp::zero(threads),
         };
 
-        stamp.full[t.0 as usize] = position.0;
+        stamp.full.advance_to(t, position);
         stamp
     }
 
@@ -214,20 +212,21 @@ impl<'g> HappensBefore<'g> {
         }
     }
 
-    fn components(&self, b: EventId, thread: ThreadIdx) -> (u32, u32) {
-        let ti = thread.0 as usize;
+    fn components(&self, b: EventId, thread: ThreadIdx) -> (Position, Position) {
         match self.graph.event(b).ctx {
             ExecContext::Generation(g) => self
                 .generations
                 .get(&g)
-                .map_or((0, 0), |s| (s.full[ti], s.observed[ti])),
+                .map(|stamp| stamp.components(thread))
+                .unwrap_or_default(),
             ExecContext::Thread(_) | ExecContext::Async(_) => {
                 let (t, position) = self.points[self.anchor(b).0 as usize].expect("an anchor");
-                let release = self.last_release(t, position);
-                let (full, observed) =
-                    release.map_or((0, 0), |(_, s)| (s.full[ti], s.observed[ti]));
+                let (full, observed) = self
+                    .last_release(t, position)
+                    .map(|(_, stamp)| stamp.components(thread))
+                    .unwrap_or_default();
 
-                (if t == thread { position.0 } else { full }, observed)
+                (if t == thread { position } else { full }, observed)
             }
         }
     }
@@ -241,7 +240,7 @@ impl<'g> HappensBefore<'g> {
         let position = |r: EventId| self.points[r.0 as usize].expect("a thread event");
         let ordered = |r: EventId| {
             let (t, p) = position(r);
-            self.components(b, t).0 >= p.0
+            self.components(b, t).0 >= p
         };
 
         match graph.event(a).ctx {
@@ -255,7 +254,7 @@ impl<'g> HappensBefore<'g> {
                 observers.iter().any(|&r| {
                     let (t, p) = position(r);
                     let (full, observed) = self.components(b, t);
-                    r == b || full >= p.0 || observed >= p.0
+                    r == b || full >= p || observed >= p
                 })
             }
             ExecContext::Generation(g) => {
@@ -308,12 +307,12 @@ impl View<'_, '_> {
         let position = |r: EventId| hb.points[r.0 as usize].expect("a release is a thread event");
         let ordered = |r: EventId| {
             let (t, p) = position(r);
-            self.stamp.full[t.0 as usize] >= p.0
+            self.stamp.full.position(t) >= p
         };
 
         let observed = |r: EventId| {
             let (t, p) = position(r);
-            r == b || ordered(r) || self.stamp.observed[t.0 as usize] >= p.0
+            r == b || ordered(r) || self.stamp.observed.position(t) >= p
         };
 
         match graph.event(a).ctx {
@@ -335,11 +334,5 @@ impl View<'_, '_> {
                         .any(|&r| r == b || ordered(r))
             }
         }
-    }
-}
-
-fn join(into: &mut [u32], from: &[u32]) {
-    for (a, &b) in into.iter_mut().zip(from) {
-        *a = (*a).max(b);
     }
 }
