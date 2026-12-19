@@ -27,17 +27,14 @@ pub struct Deadlock {
     pub blocked: Vec<BlockedThread>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphConclusion {
     /// The trace completed and every stage passed.
     Verified,
     /// A failure or deadlock takes precedence over unresolved checks.
-    Rejected {
-        failed: Vec<PropertySummary>,
-        deadlock: Option<Deadlock>,
-    },
+    Rejected,
     /// An aborted trace is inconclusive even when every stage passed.
-    Unknown { reasons: Vec<String> },
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +180,16 @@ fn render_unresolved(u: &Unresolved) -> String {
 // Graph verdicts and conclusions
 // =================================================================
 
+impl GraphConclusion {
+    pub fn verdict(self) -> Verdict {
+        match self {
+            Self::Verified => Verdict::Pass,
+            Self::Rejected => Verdict::Fail,
+            Self::Unknown => Verdict::Unknown,
+        }
+    }
+}
+
 impl GraphReport {
     pub fn summary(&self, property: Property) -> PropertySummary {
         match property {
@@ -216,48 +223,20 @@ impl GraphReport {
     }
 
     pub fn conclusion(&self) -> GraphConclusion {
-        let summaries = self.summaries();
-        let failed: Vec<PropertySummary> = summaries
-            .iter()
-            .filter(|s| s.verdict == Verdict::Fail)
-            .cloned()
-            .collect();
-        let deadlock = self.deadlock();
-        if !failed.is_empty() || deadlock.is_some() {
-            return GraphConclusion::Rejected { failed, deadlock };
-        }
-        let mut reasons = Vec::new();
-        match &self.terminal {
-            Terminal::Completed => {}
-            Terminal::Stuck { .. } => {
-                reasons.push("the trace is stuck without a blocked thread".to_string())
-            }
-            Terminal::Aborted { reason, .. } => reasons.push(format!(
-                "the trace generator aborted, so the graph is only a prefix: {reason}"
-            )),
-        }
-        reasons.extend(
-            summaries
-                .iter()
-                .filter(|s| s.verdict == Verdict::Unknown)
-                .map(ToString::to_string),
-        );
-        if reasons.is_empty() {
-            GraphConclusion::Verified
-        } else {
-            GraphConclusion::Unknown { reasons }
-        }
-    }
+        let mut conclusion = match &self.terminal {
+            Terminal::Completed => GraphConclusion::Verified,
+            Terminal::Stuck { blocked } if !blocked.is_empty() => return GraphConclusion::Rejected,
+            Terminal::Stuck { .. } | Terminal::Aborted { .. } => GraphConclusion::Unknown,
+        };
 
-    /// Only [`Self::conclusion`] accounts for deadlock and aborted traces.
-    pub fn verdict_overall(&self) -> Verdict {
-        let verdicts: Vec<Verdict> = Property::ALL.iter().map(|&p| self.verdict(p)).collect();
-        if verdicts.contains(&Verdict::Fail) {
-            Verdict::Fail
-        } else if verdicts.contains(&Verdict::Unknown) {
-            Verdict::Unknown
-        } else {
-            Verdict::Pass
+        for property in Property::ALL {
+            match self.verdict(property) {
+                Verdict::Pass => {}
+                Verdict::Fail => return GraphConclusion::Rejected,
+                Verdict::Unknown => conclusion = GraphConclusion::Unknown,
+            }
         }
+
+        conclusion
     }
 }

@@ -398,11 +398,9 @@ fn address_constant_expression_must_not_hide_a_write_write_race() {
         "`[%ptr + (4 | 4)]` and `[%ptr + 4]` must conflict; report: {:#?}",
         verified.graph
     );
-    assert!(
-        matches!(
-            verified.graph.conclusion(),
-            GraphConclusion::Rejected { .. }
-        ),
+    assert_eq!(
+        verified.graph.conclusion(),
+        GraphConclusion::Rejected,
         "a memory conflict must reject the graph"
     );
 }
@@ -506,11 +504,9 @@ fn redux_idiom_must_not_verify_its_predicate_side_effect_race() {
         "both threads store out[0]; report: {:#?}",
         verified.graph
     );
-    assert!(
-        matches!(
-            verified.graph.conclusion(),
-            GraphConclusion::Rejected { .. }
-        ),
+    assert_eq!(
+        verified.graph.conclusion(),
+        GraphConclusion::Rejected,
         "the race must reject the graph"
     );
 }

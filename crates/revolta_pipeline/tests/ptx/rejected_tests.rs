@@ -95,6 +95,7 @@ fn test_extern_only_shared_placement_and_bounds() {
 /// The trace generator's deadlock for `module` on `threads` threads.
 fn deadlock(module: &Ptx, threads: u32) -> Deadlock {
     let checked = check(module, None, PtxAnalysisConfig::new((threads, 1, 1)));
+    assert_eq!(checked.report.conclusion(), GraphConclusion::Rejected);
     checked.report.deadlock().unwrap_or_else(|| {
         panic!(
             "expected a deadlock, got the terminal state {:?}",
@@ -214,10 +215,7 @@ fn expect_inconclusive_barrier_mismatch(module: &Ptx, needle: &str) {
     let conclusion = check(module, None, PtxAnalysisConfig::new((64, 1, 1)))
         .report
         .conclusion();
-    assert!(
-        matches!(conclusion, GraphConclusion::Unknown { .. }),
-        "expected an inconclusive result, got: {conclusion:?}"
-    );
+    assert_eq!(conclusion, GraphConclusion::Unknown);
 }
 
 /// Barrier 0 is reached with count 32 through a register id and with count 64: lowering cannot

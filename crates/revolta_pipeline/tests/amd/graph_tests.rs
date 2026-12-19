@@ -128,8 +128,9 @@ fn lds_accesses_no_wait_and_barrier_order_race() {
                     != common::side(graph, c.later).thread),
             "{kernel}: a wave's DS instructions run in issue order, got {pairs:?}"
         );
-        assert!(
-            matches!(run.report.conclusion(), GraphConclusion::Rejected { .. }),
+        assert_eq!(
+            run.report.conclusion(),
+            GraphConclusion::Rejected,
             "{kernel}"
         );
     }
@@ -144,10 +145,7 @@ fn lds_reads_must_complete_before_the_reuse_barrier() {
 
     let run = run_lds_sync("read_pending_across_reuse_barrier");
     assert!(run.analysis.symbolic_outputs.is_some());
-    assert!(matches!(
-        run.report.conclusion(),
-        GraphConclusion::Rejected { .. }
-    ));
+    assert_eq!(run.report.conclusion(), GraphConclusion::Rejected);
     let graph = &run.analysis.graph;
     assert!(
         run.report.conflicts.violations().iter().any(|conflict| {

@@ -28,14 +28,14 @@ impl AnalyzedKernel {
     }
 
     pub(crate) fn graph_conclusion_summary(&self) -> &'static str {
-        let (headline, _) = describe_conclusion(&self.graph_report.conclusion());
+        let (headline, _) = describe_conclusion(self.graph_report.conclusion());
         headline
     }
 }
 
 fn write_graph(out: &mut impl Write, kernel: &AnalyzedKernel, listed: ListedChecks) -> fmt::Result {
     let report = &kernel.graph_report;
-    let (headline, failing_verdict) = describe_conclusion(&report.conclusion());
+    let (headline, failing_verdict) = describe_conclusion(report.conclusion());
 
     write!(out, "{headline}")?;
     write_trace_termination(out, kernel, &report.terminal)?;
@@ -50,17 +50,13 @@ fn write_graph(out: &mut impl Write, kernel: &AnalyzedKernel, listed: ListedChec
     Ok(())
 }
 
-fn describe_conclusion(conclusion: &GraphConclusion) -> (&'static str, Option<Verdict>) {
-    match conclusion {
-        GraphConclusion::Verified => ("every graph check passed", None),
-        GraphConclusion::Rejected { .. } => {
-            ("the graph checks rejected the kernel", Some(Verdict::Fail))
-        }
-        GraphConclusion::Unknown { .. } => (
-            "the graph checks could not verify the kernel",
-            Some(Verdict::Unknown),
-        ),
-    }
+fn describe_conclusion(conclusion: GraphConclusion) -> (&'static str, Option<Verdict>) {
+    let headline = match conclusion {
+        GraphConclusion::Verified => return ("every graph check passed", None),
+        GraphConclusion::Rejected => "the graph checks rejected the kernel",
+        GraphConclusion::Unknown => "the graph checks could not verify the kernel",
+    };
+    (headline, Some(conclusion.verdict()))
 }
 
 fn write_trace_termination(

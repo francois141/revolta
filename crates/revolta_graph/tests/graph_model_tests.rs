@@ -5,9 +5,10 @@ use revolta_expr::symbolic_full::{ExprArena, ExprId};
 use revolta_graph::{
     AbortCause, AccessMode, ArrivalOrdering, BarrierArrivals, BarrierWait, Column,
     ContributionKind, EventKind, ExecContext, Footprint, GenerationCounter, GenerationEvidence,
-    GenerationKind, GraphBuilder, Grid, GroupWait, InstructionInfo, Key, MemAccess, OrderingKind,
-    ProgramPoint, Provenance, Rectangle, Row, Space, StoredValue, SyncObjectKind, Terminal,
-    ThreadIdx, Value, ValueId,
+    GenerationKind, GraphBuilder, GraphConclusion, Grid, GroupWait, InstructionInfo, Key,
+    MemAccess, OrderingKind, ProgramPoint, Property, PropertyResult, Provenance, Rectangle, Row,
+    Space, StoredValue, SyncObjectKind, Terminal, ThreadIdx, Unresolved, Value, ValueId, Verdict,
+    check_graph,
 };
 use validate::{GraphDefect, validate_graph};
 
@@ -76,6 +77,50 @@ fn barrier_exchange() -> revolta_graph::EventGraph {
         b.exit(ThreadIdx(t), PC);
     }
     b.finish(Terminal::Completed)
+}
+
+#[test]
+fn passing_checks_require_a_completed_trace_for_verification() {
+    let mut report = check_graph(&barrier_exchange());
+    assert_eq!(report.conclusion(), GraphConclusion::Verified);
+    assert_eq!(report.conclusion().verdict(), Verdict::Pass);
+
+    report.terminal = Terminal::Stuck { blocked: vec![] };
+    assert!(report.deadlock().is_none());
+    assert_eq!(report.conclusion(), GraphConclusion::Unknown);
+    assert_eq!(report.conclusion().verdict(), Verdict::Unknown);
+}
+
+#[test]
+fn an_unresolved_check_prevents_verification_of_a_completed_trace() {
+    let mut report = check_graph(&barrier_exchange());
+    let issue = Unresolved::global("prefix check exceeded its limit");
+    report.prefixes = PropertyResult::Unknown(vec![issue.clone()]);
+
+    assert_eq!(report.conclusion(), GraphConclusion::Unknown);
+    assert_eq!(report.prefixes.unresolved(), [issue]);
+}
+
+#[test]
+fn a_failed_check_takes_precedence_over_an_incomplete_trace_and_unresolved_checks() {
+    let mut b = builder(2);
+    for t in 0..2 {
+        let write = shared(t, AccessMode::Write, 0, &mut b);
+        b.thread_access(ThreadIdx(t), PC, write);
+    }
+
+    let graph = b.finish(Terminal::Aborted {
+        thread: None,
+        pc: None,
+        cause: AbortCause::Unsupported,
+        reason: "unsupported instruction".into(),
+    });
+    let mut report = check_graph(&graph);
+    report.prefixes = PropertyResult::Unknown(vec![Unresolved::global("incomplete prefix")]);
+
+    assert_eq!(report.verdict(Property::Conflicts), Verdict::Fail);
+    assert_eq!(report.conclusion(), GraphConclusion::Rejected);
+    assert_eq!(report.conclusion().verdict(), Verdict::Fail);
 }
 
 #[test]

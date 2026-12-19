@@ -43,7 +43,12 @@ impl RaceVerificationPy {
 impl RaceVerificationPy {
     pub(crate) fn from_analyzed(kernel: AnalyzedKernel) -> Self {
         let isa = kernel.isa.to_string();
-        let race_verdict = kernel.graph_report.verdict_overall().name().to_string();
+        let race_verdict = kernel
+            .graph_report
+            .conclusion()
+            .verdict()
+            .name()
+            .to_string();
         let rendered_outputs = kernel.format_outputs(DEFAULT_OUTPUTS_SHOWN);
         let rendered_graph = kernel.format_graph(ListedChecks::Every);
         let report = format!("{isa} kernel\n{rendered_outputs}\n{rendered_graph}");
