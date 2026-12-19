@@ -3,7 +3,7 @@ use std::fmt;
 use crate::{ContributionKind, EventGraph, EventId, EventKind, GenerationId, SyncObjectId};
 
 use crate::happens_before::{HappensBefore, Refused};
-use crate::result::{PropertyResult, Unresolved};
+use crate::result::{PropertyResult, Unresolved, Witness};
 use crate::synchronization_check::counter::{CounterUpdates, sequences};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +47,15 @@ impl fmt::Display for Unseparated {
                 previous.0, object.0, next.0
             ),
         }
+    }
+}
+
+impl Witness for Unseparated {
+    fn events(&self) -> impl Iterator<Item = EventId> {
+        std::iter::once(match *self {
+            Self::StartsEarly { operation, .. } => operation,
+            Self::WaitsLate { wait, .. } => wait,
+        })
     }
 }
 

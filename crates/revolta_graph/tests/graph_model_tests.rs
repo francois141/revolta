@@ -4,11 +4,11 @@ mod validate;
 use revolta_expr::symbolic_full::{ExprArena, ExprId};
 use revolta_graph::{
     AbortCause, AccessMode, ArrivalOrdering, BarrierArrivals, BarrierWait, Column,
-    ContributionKind, EventKind, ExecContext, Footprint, GenerationCounter, GenerationEvidence,
-    GenerationKind, GraphBuilder, GraphConclusion, Grid, GroupWait, InstructionInfo, Key,
-    MemAccess, OrderingKind, ProgramPoint, Property, PropertyResult, Provenance, Rectangle, Row,
-    Space, StoredValue, SyncObjectKind, Terminal, ThreadIdx, Unresolved, Value, ValueId, Verdict,
-    check_graph,
+    ContributionKind, EventId, EventKind, ExecContext, Footprint, GenerationCounter,
+    GenerationEvidence, GenerationKind, GraphBuilder, GraphConclusion, Grid, GroupWait,
+    InstructionInfo, Key, MemAccess, OrderingKind, ProgramPoint, Property, PropertyResult,
+    Provenance, Rectangle, Row, Space, StoredValue, SyncObjectKind, Terminal, ThreadIdx,
+    Unresolved, Value, ValueId, Verdict, Witness, check_graph,
 };
 use validate::{GraphDefect, validate_graph};
 
@@ -99,6 +99,22 @@ fn an_unresolved_check_prevents_verification_of_a_completed_trace() {
 
     assert_eq!(report.conclusion(), GraphConclusion::Unknown);
     assert_eq!(report.prefixes.unresolved(), [issue]);
+}
+
+#[test]
+fn unresolved_witnesses_describe_events_in_the_order_given() {
+    let (first, second) = (EventId(7), EventId(2));
+    let global = Unresolved::global("incomplete trace");
+    let single = Unresolved::at(first, "missing update");
+    let pair = Unresolved::between(first, second, "unknown order");
+
+    assert!(global.events().next().is_none());
+    assert!(single.events().eq([first]));
+    assert!(pair.events().eq([first, second]));
+
+    assert_eq!(global.to_string(), "incomplete trace");
+    assert_eq!(single.to_string(), "event 7: missing update");
+    assert_eq!(pair.to_string(), "events 7, 2: unknown order");
 }
 
 #[test]

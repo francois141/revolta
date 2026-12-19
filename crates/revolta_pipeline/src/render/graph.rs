@@ -1,17 +1,18 @@
 //! Format event-graph check verdicts and witness events with source locations.
 
+use std::collections::HashSet;
 use std::fmt::{self, Write};
 
 use revolta_common::report::position;
 use revolta_graph::{
-    EventId, ExecContext, Finding, GraphConclusion, ProgramPoint, Property, PropertyResult,
-    Terminal, Verdict,
+    EventId, ExecContext, GraphConclusion, ProgramPoint, Property, PropertyResult, Terminal,
+    Verdict, Witness,
 };
 
 use crate::result::AnalyzedKernel;
 
 const MAX_BLOCKED_SHOWN: usize = 3;
-const MAX_FINDINGS_SHOWN: usize = 3;
+const MAX_WITNESSES_SHOWN: usize = 3;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ListedChecks {
@@ -116,42 +117,37 @@ fn write_trace_termination(
     }
 }
 
-fn write_result<'a, E, V>(
+fn write_result<E, V: Witness>(
     out: &mut impl Write,
     kernel: &AnalyzedKernel,
-    result: &'a PropertyResult<E, V>,
-) -> fmt::Result
-where
-    &'a V: Into<Finding>,
-{
-    let source = |event| format_event_source(kernel, event);
-
+    result: &PropertyResult<E, V>,
+) -> fmt::Result {
     match result {
         PropertyResult::Pass(_) => Ok(()),
-        PropertyResult::Fail(violations) => {
-            write_findings(out, violations.iter().map(Into::into), source)
-        }
-        PropertyResult::Unknown(unresolved) => {
-            write_findings(out, unresolved.iter().map(Into::into), source)
-        }
+        PropertyResult::Fail(violations) => write_witnesses(out, kernel, violations),
+        PropertyResult::Unknown(unresolved) => write_witnesses(out, kernel, unresolved),
     }
 }
 
-fn write_findings(
+fn write_witnesses(
     out: &mut impl Write,
-    findings: impl ExactSizeIterator<Item = Finding>,
-    source: impl Fn(EventId) -> String,
+    kernel: &AnalyzedKernel,
+    witnesses: &[impl Witness],
 ) -> fmt::Result {
-    let hidden = findings.len().saturating_sub(MAX_FINDINGS_SHOWN);
+    let mut seen = HashSet::new();
 
-    for finding in findings.take(MAX_FINDINGS_SHOWN) {
-        write!(out, "\n      {finding}")?;
+    for witness in witnesses.iter().take(MAX_WITNESSES_SHOWN) {
+        write!(out, "\n      {witness}")?;
 
-        for event in finding.events {
-            write!(out, "\n        {}", source(event))?;
+        seen.clear();
+        for event in witness.events() {
+            if seen.insert(event) {
+                write!(out, "\n        {}", format_event_source(kernel, event))?;
+            }
         }
     }
 
+    let hidden = witnesses.len().saturating_sub(MAX_WITNESSES_SHOWN);
     if hidden > 0 {
         write!(out, "\n      ... ({hidden} more)")?;
     }

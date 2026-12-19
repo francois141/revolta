@@ -10,7 +10,7 @@ use std::fmt;
 
 use revolta_common::logging::info;
 
-use crate::{CheckId, CustomCheck, EventId, PropertyResult};
+use crate::{CheckId, CustomCheck, EventId, PropertyResult, Witness};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuleViolation {
@@ -24,6 +24,12 @@ pub struct RuleViolation {
 impl fmt::Display for RuleViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "check `{}` broken", self.name)
+    }
+}
+
+impl Witness for RuleViolation {
+    fn events(&self) -> impl Iterator<Item = EventId> {
+        std::iter::once(self.first).chain(self.second)
     }
 }
 

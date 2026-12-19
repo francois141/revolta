@@ -1,3 +1,5 @@
+use std::fmt;
+
 use crate::EventId;
 
 // =================================================================
@@ -22,8 +24,12 @@ impl Verdict {
 }
 
 // =================================================================
-// Unresolved findings
+// Witnesses
 // =================================================================
+
+pub trait Witness: fmt::Display {
+    fn events(&self) -> impl Iterator<Item = EventId>;
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unresolved {
@@ -51,6 +57,29 @@ impl Unresolved {
             events: Vec::new(),
             reason: reason.into(),
         }
+    }
+}
+
+impl fmt::Display for Unresolved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.events.as_slice() {
+            [] => f.write_str(&self.reason),
+            [event] => write!(f, "event {}: {}", event.0, self.reason),
+            [first, rest @ ..] => {
+                write!(f, "events {}", first.0)?;
+                for event in rest {
+                    write!(f, ", {}", event.0)?;
+                }
+
+                write!(f, ": {}", self.reason)
+            }
+        }
+    }
+}
+
+impl Witness for Unresolved {
+    fn events(&self) -> impl Iterator<Item = EventId> {
+        self.events.iter().copied()
     }
 }
 

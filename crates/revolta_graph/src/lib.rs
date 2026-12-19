@@ -37,8 +37,8 @@ pub use properties::{
     Agreement, Annotations, Condition, InOrder, Key, Pairing, Path, Pattern, Step, Value,
 };
 pub use race_check::conflict::{ByteLocation, CellLocation, ConflictKind, Location};
-pub use report::{Deadlock, Finding, GraphConclusion, GraphReport};
-pub use result::{Property, PropertyResult, Unresolved, Verdict};
+pub use report::{Deadlock, GraphConclusion, GraphReport};
+pub use result::{Property, PropertyResult, Unresolved, Verdict, Witness};
 pub use revolta_common::rectangle::{Column, Grid, Rectangle, Row};
 pub use synchronization_check::separation::Unseparated;
 

@@ -4,7 +4,7 @@ use std::fmt;
 use revolta_common::flow::{Network, Node};
 
 use crate::happens_before::HappensBefore;
-use crate::result::{PropertyResult, Unresolved};
+use crate::result::{PropertyResult, Unresolved, Witness};
 use crate::{Builtin, Check, CheckId, EventId, GenerationId, Scope, Terminal};
 
 // =================================================================
@@ -116,6 +116,19 @@ impl fmt::Display for PrefixViolation {
                 }
             }
         }
+    }
+}
+
+impl Witness for PrefixViolation {
+    fn events(&self) -> impl Iterator<Item = EventId> {
+        let (applied, pending) = match self {
+            Self::Unbalanced { .. } => ([].as_slice(), None),
+            Self::Premature {
+                applied, pending, ..
+            } => (applied.as_slice(), *pending),
+        };
+
+        applied.iter().copied().chain(pending)
     }
 }
 

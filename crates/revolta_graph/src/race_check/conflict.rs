@@ -8,7 +8,7 @@ use crate::{
 
 use crate::happens_before::{HappensBefore, View};
 use crate::race_check::declared::InOrderPairs;
-use crate::result::PropertyResult;
+use crate::result::{PropertyResult, Witness};
 
 const RACE_CAP: usize = 4096;
 
@@ -85,6 +85,12 @@ impl fmt::Display for Race {
                 grid.name, grid.row_name, row.0, col.0
             ),
         }
+    }
+}
+
+impl Witness for Race {
+    fn events(&self) -> impl Iterator<Item = EventId> {
+        [self.earlier, self.later].into_iter()
     }
 }
 
