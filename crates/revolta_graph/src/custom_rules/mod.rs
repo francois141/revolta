@@ -1,5 +1,6 @@
 pub(crate) mod before;
 pub(crate) mod between;
+pub(crate) mod labels;
 pub(crate) mod ordered;
 pub(crate) mod prefix;
 mod scope;

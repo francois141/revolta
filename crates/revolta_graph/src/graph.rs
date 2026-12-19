@@ -7,12 +7,12 @@ use crate::ids::{
     AccessId, AsyncOpId, CheckId, CommutingGroupId, EventId, GenerationId, SyncObjectId, ThreadIdx,
     ValueId,
 };
-use crate::labels::{CustomCheck, Update};
 use crate::model::{
     AsyncOp, CommutingGroup, Event, ExecContext, Generation, MemAccess, Provenance, StoredValue,
     SyncObject, Terminal,
 };
 use crate::properties::{Annotations, InOrder};
+use crate::{CustomCheck, Update};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventGraph {

@@ -1,8 +1,55 @@
-use crate::{BetweenKeys, CustomCheck, End, Terminal};
-
 use crate::custom_rules::Outcome;
+use crate::custom_rules::labels::key;
 use crate::custom_rules::scope::by_actor;
 use crate::happens_before::HappensBefore;
+use crate::{Builtin, Check, CheckId, CustomCheck, Label, Terminal};
+
+// =================================================================
+// Labels
+// =================================================================
+
+/// Whether a [`Between`] lifetime must end on a completed trace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Optional,
+    Required,
+}
+
+/// A lifetime has at most one start and one end. The start must precede every
+/// effect and the end, and every effect must precede the end if present.
+#[derive(Debug, Clone, Copy)]
+pub struct Between {
+    pub end: End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BetweenKeys {
+    pub start: Label,
+    pub effect: Label,
+    pub end: Label,
+}
+
+impl BetweenKeys {
+    pub(crate) fn of(check: CheckId) -> BetweenKeys {
+        BetweenKeys {
+            start: key(check, 0),
+            effect: key(check, 1),
+            end: key(check, 2),
+        }
+    }
+}
+
+impl Check for Between {
+    type Keys = BetweenKeys;
+
+    fn register(self, check: CheckId) -> (Builtin, BetweenKeys) {
+        (Builtin::Between { end: self.end }, BetweenKeys::of(check))
+    }
+}
+
+// =================================================================
+// Verification
+// =================================================================
 
 pub(crate) fn check(
     order: &HappensBefore<'_>,

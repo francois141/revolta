@@ -5,7 +5,69 @@ use revolta_common::flow::{Network, Node};
 
 use crate::happens_before::HappensBefore;
 use crate::result::{PropertyResult, Unresolved};
-use crate::{Builtin, EventId, GenerationId, Scope, Terminal, Update};
+use crate::{Builtin, Check, CheckId, EventId, GenerationId, Scope, Terminal};
+
+// =================================================================
+// Labels
+// =================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct UpdateLabel(CheckId);
+
+impl UpdateLabel {
+    pub fn check(self) -> CheckId {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Delta {
+    pub arrivals: i64,
+    pub bytes: i64,
+}
+
+impl Delta {
+    pub fn bytes(bytes: i64) -> Self {
+        Self { arrivals: 0, bytes }
+    }
+
+    pub fn is_zero(self) -> bool {
+        self.arrivals == 0 && self.bytes == 0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Update {
+    pub event: EventId,
+    pub generation: GenerationId,
+    pub delta: Delta,
+}
+
+/// No proper prefix allowed by execution order may bring both the arrival and byte
+/// counters to zero.
+#[derive(Debug, Clone, Copy)]
+pub struct Prefix {
+    pub arrivals: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrefixKeys {
+    pub update: UpdateLabel,
+}
+
+impl Check for Prefix {
+    type Keys = PrefixKeys;
+
+    fn register(self, check: CheckId) -> (Builtin, PrefixKeys) {
+        let arrivals = self.arrivals;
+        let update = UpdateLabel(check);
+        (Builtin::Prefix { arrivals }, PrefixKeys { update })
+    }
+}
+
+// =================================================================
+// Verification
+// =================================================================
 
 const UPDATE_CAP: usize = 4096;
 const INFINITE: u128 = u128::MAX;

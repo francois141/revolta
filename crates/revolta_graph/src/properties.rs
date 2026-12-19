@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
+use crate::Placement;
 use crate::graph::EventGraph;
 use crate::ids::EventId;
-use crate::labels::Placement;
 use crate::model::{AccessMode, EventKind, ExecContext, Footprint, OrderingKind, Space};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -9,9 +9,6 @@ use crate::ids::{
     AccessId, AsyncOpId, CheckId, CommutingGroupId, EventId, GenerationId, ProgramPoint,
     SyncObjectId, ThreadIdx, ValueId,
 };
-use crate::labels::{
-    Check, CustomCheck, Delta, Label, Region, Scope, Update, UpdateLabel, ViaLabel,
-};
 use crate::model::{
     AbortCause, AccessMode, ArrivalOrdering, AsyncOp, BarrierArrivals, CommutingGroup,
     Contribution, ContributionKind, Event, EventKind, ExecContext, Footprint, Generation,
@@ -19,6 +16,7 @@ use crate::model::{
     Space, StoredValue, SyncObject, SyncObjectKind, Terminal,
 };
 use crate::properties::{InOrder, Key, Value, is_builtin_kind};
+use crate::{Check, CustomCheck, Delta, Label, Region, Scope, Update, UpdateLabel, ViaLabel};
 
 #[derive(Debug)]
 pub struct GraphBuilder {

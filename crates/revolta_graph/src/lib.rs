@@ -4,7 +4,6 @@ mod dump;
 mod graph;
 mod happens_before;
 mod ids;
-mod labels;
 mod model;
 mod properties;
 mod race_check;
@@ -22,16 +21,16 @@ use synchronization_check::separation::separate;
 
 pub use builder::{BarrierWait, Effect, GraphBuilder, GroupWait, OrdinaryAccess};
 pub use custom_rules::RuleViolation;
-pub use custom_rules::prefix::PrefixViolation;
+pub use custom_rules::before::{Before, BeforeKeys};
+pub use custom_rules::between::{Between, BetweenKeys, End};
+pub use custom_rules::labels::{Builtin, Check, CustomCheck, Label, Placement, Scope};
+pub use custom_rules::ordered::{Ordered, OrderedKeys};
+pub use custom_rules::prefix::{Delta, Prefix, PrefixKeys, PrefixViolation, Update, UpdateLabel};
+pub use custom_rules::through::{Region, Through, ThroughKeys, ViaLabel};
 pub use graph::EventGraph;
 pub use ids::{
     AccessId, AsyncOpId, CheckId, CommutingGroupId, EventId, GenerationId, ProgramPoint,
     SyncObjectId, ThreadIdx, ValueId,
-};
-pub use labels::{
-    Before, BeforeKeys, Between, BetweenKeys, Builtin, Check, CustomCheck, Delta, End, Label,
-    Ordered, OrderedKeys, Placement, Prefix, PrefixKeys, Region, Scope, Through, ThroughKeys,
-    Update, UpdateLabel, ViaLabel,
 };
 pub use model::*;
 pub use properties::{

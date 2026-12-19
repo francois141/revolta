@@ -1,10 +1,83 @@
 use std::collections::BTreeMap;
 
-use crate::{CustomCheck, EventGraph, EventId, Placement, ThreadIdx, ThroughKeys, ViaLabel};
-
 use crate::custom_rules::Outcome;
+use crate::custom_rules::labels::key;
 use crate::custom_rules::scope::{InScope, by_actor};
 use crate::happens_before::HappensBefore;
+use crate::{
+    Builtin, Check, CheckId, CustomCheck, EventGraph, EventId, Footprint, Label, Placement, Space,
+    ThreadIdx,
+};
+
+// =================================================================
+// Labels
+// =================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ViaLabel(pub(super) Label);
+
+impl From<ViaLabel> for Label {
+    fn from(via: ViaLabel) -> Label {
+        via.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Region {
+    pub space: Space,
+    pub locations: Footprint,
+}
+
+impl Region {
+    pub fn bytes(space: Space, addr: u64, width: u32) -> Region {
+        Region {
+            space,
+            locations: Footprint::Bytes { addr, width },
+        }
+    }
+
+    fn overlaps(self, (space, footprint): (Space, Footprint)) -> bool {
+        self.space == space && self.locations.overlaps(&footprint)
+    }
+}
+
+/// Only ordered endpoint pairs require a path through the `via` labels in sequence.
+#[derive(Debug, Clone)]
+pub struct Through {
+    pub via: Vec<Placement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThroughKeys {
+    pub first: Label,
+    pub via: Vec<ViaLabel>,
+    pub second: Label,
+}
+
+impl ThroughKeys {
+    pub(crate) fn of(check: CheckId, steps: usize) -> ThroughKeys {
+        ThroughKeys {
+            first: key(check, 0),
+            second: key(check, 1),
+            via: (0..steps)
+                .map(|step| ViaLabel(key(check, 2 + step)))
+                .collect(),
+        }
+    }
+}
+
+impl Check for Through {
+    type Keys = ThroughKeys;
+
+    fn register(self, check: CheckId) -> (Builtin, ThroughKeys) {
+        let keys = ThroughKeys::of(check, self.via.len());
+        (Builtin::Through { via: self.via }, keys)
+    }
+}
+
+// =================================================================
+// Verification
+// =================================================================
 
 struct Step {
     label: ViaLabel,

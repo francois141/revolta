@@ -1,8 +1,41 @@
-use crate::{CustomCheck, OrderedKeys};
-
 use crate::custom_rules::Outcome;
+use crate::custom_rules::labels::key;
 use crate::custom_rules::scope::{InScope, by_actor};
 use crate::happens_before::HappensBefore;
+use crate::{Builtin, Check, CheckId, CustomCheck, Label};
+
+// =================================================================
+// Labels
+// =================================================================
+
+/// Every pair of distinct members in scope must be ordered in one direction or the other.
+#[derive(Debug, Clone, Copy)]
+pub struct Ordered;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrderedKeys {
+    pub member: Label,
+}
+
+impl OrderedKeys {
+    pub(crate) fn of(check: CheckId) -> OrderedKeys {
+        OrderedKeys {
+            member: key(check, 0),
+        }
+    }
+}
+
+impl Check for Ordered {
+    type Keys = OrderedKeys;
+
+    fn register(self, check: CheckId) -> (Builtin, OrderedKeys) {
+        (Builtin::Ordered, OrderedKeys::of(check))
+    }
+}
+
+// =================================================================
+// Verification
+// =================================================================
 
 pub(crate) fn check(order: &HappensBefore<'_>, check: &CustomCheck, keys: OrderedKeys) -> Outcome {
     let graph = order.graph();
