@@ -123,7 +123,7 @@ softplus(x, threshold=20) = where(x > threshold, x, log(1 + exp(x)))
 ```
 
 A function applies elementwise to tensors of any shape, and sees only its parameters and
-other functions. Arguments bind as in Python: positional ones first, none given twice.
+the functions defined before it, so no function calls itself. Arguments bind as in Python: positional ones first, none given twice.
 The prelude, [`prelude.rvspec`](src/resolve/prelude.rvspec), defines
 `tanh`, `relu`, `sigmoid`, `silu`, `softplus`, `gelu` and `gelu_tanh`. A spec cannot
 redefine a builtin or a prelude function, and cannot bind `range` or `unwritten`.

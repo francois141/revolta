@@ -62,6 +62,20 @@ pub(super) struct FunctionDef {
     pub origin: Origin,
 }
 
+impl FunctionDef {
+    /// Whether `self` was defined before `other`. The prelude comes before the spec, and
+    /// each is read in order, so where a name is written orders the functions of one source.
+    pub(super) fn defined_before(&self, other: &FunctionDef) -> bool {
+        match (self.origin, other.origin) {
+            (Origin::Prelude, Origin::Spec) => true,
+            (Origin::Spec, Origin::Prelude) => false,
+            (Origin::Prelude, Origin::Prelude) | (Origin::Spec, Origin::Spec) => {
+                self.name.span.start < other.name.span.start
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) enum Local {
     Var(IndexVar),

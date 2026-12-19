@@ -179,6 +179,27 @@ fn a_function_cannot_call_itself() {
 }
 
 #[test]
+fn a_function_calls_only_functions_defined_before_it() {
+    let (source, error) = error_in_body("f(p) = g(p) + 1\ng(p) = p * 2\ny = f(a) + b + c[0]");
+    assert!(
+        matches!(&error.kind, ErrorKind::CalledBeforeDefinition { caller, function }
+            if caller == "f" && function == "g"),
+        "{error}"
+    );
+    assert_eq!(pointed_at(&source, &error), "g(p)");
+
+    let mutual = "f(p) = g(p)\ng(p) = f(p)\ny = g(a) + b + c[0]";
+    let (_, error) = error_in_body(mutual);
+    assert!(
+        matches!(error.kind, ErrorKind::CalledBeforeDefinition { .. }),
+        "{error}"
+    );
+
+    let ordered = format!("{HEADER}g(p) = p * 2\nf(p) = g(p) + relu(p)\ny = f(a) + b + c[0]");
+    assert!(revolta_spec::compile(&ordered).is_ok());
+}
+
+#[test]
 fn a_function_sees_only_its_parameters() {
     let (_, error) = error_in_body("f(x) = x + b\ny = f(a) + c[0]");
     assert!(

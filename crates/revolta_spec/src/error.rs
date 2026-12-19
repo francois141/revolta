@@ -176,6 +176,10 @@ pub enum ErrorKind {
     DependentMeanRange,
     MisplacedUnwritten,
     RecursiveFunction(String),
+    CalledBeforeDefinition {
+        caller: String,
+        function: String,
+    },
 
     // Instantiation.
     MissingDimValue(DimName),
@@ -409,6 +413,10 @@ impl fmt::Display for ErrorKind {
                  'where' on integers that is"
             ),
             Self::RecursiveFunction(name) => write!(f, "function '{name}' calls itself"),
+            Self::CalledBeforeDefinition { caller, function } => write!(
+                f,
+                "'{caller}' calls '{function}', which is defined after it; define '{function}' first"
+            ),
             Self::MissingDimValue(dim) => write!(f, "no value given for dim '{dim}'"),
             Self::MissingIndices(tensor) => {
                 write!(f, "no integers given for index tensor '{tensor}'")
