@@ -1,5 +1,9 @@
 use crate::EventId;
 
+// =================================================================
+// Verdicts
+// =================================================================
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Verdict {
     Pass,
@@ -16,6 +20,10 @@ impl Verdict {
         }
     }
 }
+
+// =================================================================
+// Unresolved findings
+// =================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unresolved {
@@ -45,6 +53,10 @@ impl Unresolved {
         }
     }
 }
+
+// =================================================================
+// Property results
+// =================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PropertyResult<E, V> {
@@ -86,6 +98,10 @@ impl<E, V> PropertyResult<E, V> {
         }
     }
 }
+
+// =================================================================
+// Properties and algorithms
+// =================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Property {
