@@ -9,6 +9,10 @@ use crate::{
     Unresolved, Unseparated, Verdict,
 };
 
+// =================================================================
+// Report types
+// =================================================================
+
 #[derive(Debug, Clone)]
 pub struct GraphReport {
     pub terminal: Terminal,
@@ -50,6 +54,10 @@ pub struct Finding {
     pub events: Vec<EventId>,
 }
 
+// =================================================================
+// Display formatting
+// =================================================================
+
 impl fmt::Display for Finding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.text)
@@ -82,6 +90,10 @@ impl fmt::Display for PropertySummary {
         }
     }
 }
+
+// =================================================================
+// Violation witnesses
+// =================================================================
 
 trait Witness: fmt::Display {
     fn events(&self) -> Vec<EventId>;
@@ -118,6 +130,10 @@ impl Witness for RuleViolation {
         std::iter::once(self.first).chain(self.second).collect()
     }
 }
+
+// =================================================================
+// Findings and property summaries
+// =================================================================
 
 fn finding(text: String, mut events: Vec<EventId>) -> Finding {
     let mut seen = std::collections::HashSet::new();
@@ -162,6 +178,10 @@ fn render_unresolved(u: &Unresolved) -> String {
         }
     }
 }
+
+// =================================================================
+// Graph verdicts and conclusions
+// =================================================================
 
 impl GraphReport {
     pub fn summary(&self, property: Property) -> PropertySummary {
