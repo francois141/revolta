@@ -19,8 +19,9 @@ const WORD: Type = Type::Bits(Width(32));
 /// The value of each index variable in scope.
 pub(super) type Bindings = HashMap<IndexVar, i64>;
 
-/// A reduction's site, by address, with the values of the variables it reads: a softmax
-/// row's max is built once per row rather than once per element.
+/// A reduction's site, with the values of the variables it reads, so that a reduction
+/// over a row is built once per row rather than once per element. The evaluator borrows
+/// the instance throughout, so a reduction's address identifies its site.
 type ReductionKey = (usize, Vec<(IndexVar, i64)>);
 
 pub(super) struct Evaluator<'a> {
@@ -219,10 +220,13 @@ impl<'a> Evaluator<'a> {
     }
 
     fn select(&mut self, select: &Select, bindings: &Bindings) -> Result<ExprId, SpecError> {
+        if let Some(taken) = self.integers.taken(select, bindings)? {
+            return self.value(taken, bindings);
+        }
+
         let condition = &select.condition;
         let lhs = self.value(&condition.lhs, bindings)?;
         let rhs = self.value(&condition.rhs, bindings)?;
-
         let arena = &mut self.arena;
         let holds = match condition.op {
             Comparison::Greater => arena.gt(Type::Real, lhs, rhs),
@@ -232,17 +236,6 @@ impl<'a> Evaluator<'a> {
             Comparison::Equal => arena.eq(Type::Real, lhs, rhs),
             Comparison::NotEqual => arena.ne(Type::Real, lhs, rhs),
         };
-
-        // A condition on index values is decided here, so only the branch it takes is
-        // built, and the other may read past a tensor (a partial rotation's partner).
-        if let Some(decided) = self.arena.as_bool(holds) {
-            let taken = if decided {
-                &select.then
-            } else {
-                &select.otherwise
-            };
-            return self.value(taken, bindings);
-        }
 
         let then = self.value(&select.then, bindings)?;
         let otherwise = self.value(&select.otherwise, bindings)?;

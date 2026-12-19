@@ -10,7 +10,7 @@ use super::lexer::tokenize;
 use super::token::{Token, TokenKind};
 use crate::core::{Comparison, Padding};
 use crate::error::{ErrorKind, SpecError};
-use crate::limits::{MAX_EXPRESSION_DEPTH, MAX_FOR_CLAUSES, MAX_NESTING};
+use crate::limits::{MAX_EXPRESSION_DEPTH, MAX_FOR_CLAUSES, MAX_NESTING, MAX_OPERATOR_CHAIN};
 
 pub fn parse(source: &str) -> Result<SpecAst, SpecError> {
     let tokens = tokenize(source)?;
@@ -66,8 +66,8 @@ fn joined(first: Span, last: Span) -> Span {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
-    /// How many operands enclose the one being parsed: each operator, parenthesis and
-    /// call nests one more.
+    /// How many operands enclose the one being parsed: each bracket, call argument and
+    /// unary operator nests one more.
     nesting: usize,
 }
 
@@ -148,6 +148,8 @@ impl Parser {
         Ok(idents)
     }
 
+    /// A declaration's word starts one only when a name follows, so `dims`, `input` and
+    /// the others stay usable as names, as in `input = x + 1`.
     fn statement(&mut self) -> Result<Statement, SpecError> {
         let keyword = self.ident()?;
         let followed_by_name = matches!(self.peek().kind, TokenKind::Ident(_));
@@ -246,7 +248,7 @@ impl Parser {
     fn expr(&mut self) -> Result<Expr, SpecError> {
         let expr = self.comparison()?;
         if expr.deeper_than(MAX_EXPRESSION_DEPTH) {
-            return Err(SpecError::at(expr.span, ErrorKind::TooDeep));
+            return Err(SpecError::at(expr.span, ErrorKind::WrittenTooDeep));
         }
         Ok(expr)
     }
@@ -281,18 +283,18 @@ impl Parser {
         Ok(left)
     }
 
-    /// Counts one more operator in a chain, each of which nests the expression one level
-    /// deeper, so that a long chain is rejected before it is built.
+    /// Counts one more operator in a chain, so that a long chain is rejected before it is
+    /// built.
     fn chained(&self, links: usize) -> Result<usize, SpecError> {
         match links {
-            MAX_EXPRESSION_DEPTH => Err(SpecError::at(self.peek().span, ErrorKind::TooDeep)),
+            MAX_OPERATOR_CHAIN => Err(SpecError::at(self.peek().span, ErrorKind::WrittenTooDeep)),
             _ => Ok(links + 1),
         }
     }
 
     fn unary(&mut self) -> Result<Expr, SpecError> {
         if self.nesting == MAX_NESTING {
-            return Err(SpecError::at(self.peek().span, ErrorKind::TooDeep));
+            return Err(SpecError::at(self.peek().span, ErrorKind::WrittenTooDeep));
         }
         self.nesting += 1;
         let operand = self.unary_operand();

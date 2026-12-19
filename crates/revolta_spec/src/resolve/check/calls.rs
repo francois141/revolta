@@ -459,9 +459,9 @@ impl Checker<'_> {
             self.findings.reads.insert(name.clone());
         }
         self.calls.push(Rc::clone(&function));
-        self.locals.push(Boundary::Function);
-        let result = self.function_body(&function, bound, span);
-        self.locals.pop();
+        let result = self.in_frame(Boundary::Function, |checker| {
+            checker.function_body(&function, bound, span)
+        });
         self.calls.pop();
         result
     }
@@ -489,18 +489,24 @@ impl Checker<'_> {
     }
 
     /// Binds each parameter to its argument, or else to its default, then checks the body.
+    /// Defaults are checked before any parameter is bound, so none reads another.
     fn function_body(
         &mut self,
         function: &FunctionDef,
         bound: Vec<(&Parameter, Option<Term>)>,
         span: Span,
     ) -> Result<Term, SpecError> {
+        let mut values = Vec::with_capacity(bound.len());
         for (param, value) in bound {
             let value = match (value, &param.default) {
                 (Some(value), _) => value,
                 (None, Some(default)) => self.term(default)?,
                 (None, None) => return Err(missing(&function.name.name, &param.name.name, span)),
             };
+            values.push((param, value));
+        }
+
+        for (param, value) in values {
             self.locals.bind(&param.name.name, Local::Argument(value));
         }
         self.term(&function.body)

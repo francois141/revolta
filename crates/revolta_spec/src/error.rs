@@ -9,6 +9,7 @@ use revolta_expr::symbolic_full::NanError;
 use crate::core::{DimName, IndexVar, TensorName};
 use crate::limits::{
     MAX_CHECKED_EXPRESSIONS, MAX_ELEMENT_DEPTH, MAX_EXPONENT, MAX_FOR_CLAUSES, MAX_FORMULA_NODES,
+    MAX_INLINED_DEPTH,
 };
 
 #[derive(Debug)]
@@ -95,7 +96,8 @@ pub enum ErrorKind {
     },
 
     // Limits on a spec's size.
-    TooDeep,
+    WrittenTooDeep,
+    InlinedTooDeep,
     TooManyForClauses,
     DefinitionsTooDeep,
     TooLarge,
@@ -246,9 +248,10 @@ impl fmt::Display for ErrorKind {
         match self {
             Self::UnexpectedChar(c) => write!(f, "unexpected character '{c}'"),
             Self::InvalidNumber(text) => write!(f, "invalid number '{text}'"),
-            Self::TooDeep => write!(
+            Self::WrittenTooDeep => write!(f, "the expression nests too deeply"),
+            Self::InlinedTooDeep => write!(
                 f,
-                "the expression, with the functions it calls, nests too deeply"
+                "the expression nests more than {MAX_INLINED_DEPTH} levels once the functions it calls are inlined"
             ),
             Self::TooManyForClauses => write!(
                 f,

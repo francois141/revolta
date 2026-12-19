@@ -454,7 +454,7 @@ fn definitions_and_functions_build_on_each_other_a_bounded_number_of_times() {
         "{error}"
     );
     let error = extract(&functions, &[("N", 1)]).unwrap_err();
-    assert!(matches!(error.kind, ErrorKind::TooDeep), "{error}");
+    assert!(matches!(error.kind, ErrorKind::InlinedTooDeep), "{error}");
     for shallow in chains(30) {
         assert!(extract(&shallow, &[("N", 1)]).is_ok(), "{shallow}");
     }
@@ -479,7 +479,7 @@ fn a_spec_too_long_to_check_is_an_error_not_a_crash() {
     ];
     for source in deep {
         let error = compile_error(&source);
-        assert!(matches!(error.kind, ErrorKind::TooDeep), "{error}");
+        assert!(matches!(error.kind, ErrorKind::WrittenTooDeep), "{error}");
     }
 
     let parts = vec!["x"; 65].join(", ");
@@ -559,6 +559,11 @@ fn an_argument_count_error_names_the_count() {
     let (_, error) = error_in_body("f(p) = p\ny = f(a, a, dim=0) + b + c[0]");
     assert!(
         matches!(&error.kind, ErrorKind::UnknownKeyword { keyword, .. } if keyword == "dim"),
+        "{error}"
+    );
+    let (_, error) = error_in_body("f(p, q=p) = p + q\ny = f(a) + b + c[0]");
+    assert!(
+        matches!(&error.kind, ErrorKind::UnknownName(n) if n == "p"),
         "{error}"
     );
     let (_, error) = error_in_body("f(p) = p\ny = f(a, a) + b + c[0]");

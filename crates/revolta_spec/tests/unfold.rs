@@ -133,6 +133,16 @@ fn an_index_condition_builds_only_its_taken_branch() {
 }
 
 #[test]
+fn a_condition_on_values_builds_both_branches() {
+    let source = "dims N\ninput x[N]\noutput out[N]\nout[i] = where(1.0 > 2.0, x[i + 2], x[i])";
+    let error = extract(source, &[("N", 4)]).unwrap_err();
+    assert!(
+        matches!(&error.kind, ErrorKind::IndexOutOfBounds { tensor, .. } if tensor.0 == "x"),
+        "{error}"
+    );
+}
+
+#[test]
 fn unwritten_elements_leave_the_footprint() {
     let source = "dims N\ninput x[N]\noutput out[N]\nout[i] = where(i < 2, x[i], unwritten)";
     let spec = revolta_spec::compile(source).unwrap();

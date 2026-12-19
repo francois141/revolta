@@ -306,7 +306,7 @@ impl Resolver {
             None => bound
                 .vars
                 .iter()
-                .zip(&bound.subscripted)
+                .zip(&bound.whole_subscripts)
                 .zip(vars)
                 .map(|((var, extents), ident)| agreed_extent(var, extents, ident.span))
                 .collect::<Result<Vec<_>, _>>()?,
