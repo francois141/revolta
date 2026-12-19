@@ -5,8 +5,8 @@ use crate::custom_rules::prefix::PrefixResult;
 use crate::race_check::conflict::{Race, RaceResult};
 use crate::synchronization_check::separation::SeparationResult;
 use crate::{
-    BlockedThread, EventId, PrefixViolation, Property, PropertyResult, RuleViolation, Terminal,
-    Unresolved, Unseparated, Verdict,
+    BlockedThread, EventId, PrefixViolation, Property, RuleViolation, Terminal, Unresolved,
+    Unseparated, Verdict,
 };
 
 // =================================================================
@@ -38,14 +38,6 @@ pub enum GraphConclusion {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PropertySummary {
-    pub property: Property,
-    pub verdict: Verdict,
-    pub findings: Vec<Finding>,
-    pub evidence: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub text: String,
     pub events: Vec<EventId>,
@@ -71,108 +63,71 @@ impl fmt::Display for Deadlock {
     }
 }
 
-impl fmt::Display for PropertySummary {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = self.property.name();
+// =================================================================
+// Findings
+// =================================================================
 
-        match (self.verdict, self.findings.as_slice()) {
-            (Verdict::Pass, _) => write!(f, "{name} passed"),
-            (Verdict::Fail, []) => write!(f, "{name} failed"),
-            (Verdict::Fail, [first, ..]) => write!(f, "{name} failed: {first}"),
-            (Verdict::Unknown, []) => write!(f, "{name}: unknown"),
-            (Verdict::Unknown, [only]) => write!(f, "{name}: {only}"),
-            (Verdict::Unknown, [first, rest @ ..]) => {
-                write!(f, "{name}: {first} (and {} more)", rest.len())
-            }
-        }
+impl Finding {
+    fn new(text: String, mut events: Vec<EventId>) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        events.retain(|e| seen.insert(*e));
+
+        Self { text, events }
     }
 }
 
-// =================================================================
-// Violation witnesses
-// =================================================================
+impl From<&Unseparated> for Finding {
+    fn from(violation: &Unseparated) -> Self {
+        let event = match *violation {
+            Unseparated::StartsEarly { operation, .. } => operation,
+            Unseparated::WaitsLate { wait, .. } => wait,
+        };
 
-trait Witness: fmt::Display {
-    fn events(&self) -> Vec<EventId>;
-}
-
-impl Witness for Unseparated {
-    fn events(&self) -> Vec<EventId> {
-        match *self {
-            Unseparated::StartsEarly { operation, .. } => vec![operation],
-            Unseparated::WaitsLate { wait, .. } => vec![wait],
-        }
+        Self::new(violation.to_string(), vec![event])
     }
 }
 
-impl Witness for PrefixViolation {
-    fn events(&self) -> Vec<EventId> {
-        match self {
+impl From<&PrefixViolation> for Finding {
+    fn from(violation: &PrefixViolation) -> Self {
+        let events = match violation {
             PrefixViolation::Unbalanced { .. } => Vec::new(),
             PrefixViolation::Premature {
                 applied, pending, ..
             } => applied.iter().copied().chain(*pending).collect(),
-        }
+        };
+
+        Self::new(violation.to_string(), events)
     }
 }
 
-impl Witness for Race {
-    fn events(&self) -> Vec<EventId> {
-        vec![self.earlier, self.later]
+impl From<&Race> for Finding {
+    fn from(race: &Race) -> Self {
+        Self::new(race.to_string(), vec![race.earlier, race.later])
     }
 }
 
-impl Witness for RuleViolation {
-    fn events(&self) -> Vec<EventId> {
-        std::iter::once(self.first).chain(self.second).collect()
+impl From<&RuleViolation> for Finding {
+    fn from(violation: &RuleViolation) -> Self {
+        let events = std::iter::once(violation.first)
+            .chain(violation.second)
+            .collect();
+
+        Self::new(violation.to_string(), events)
     }
 }
 
-// =================================================================
-// Findings and property summaries
-// =================================================================
+impl From<&Unresolved> for Finding {
+    fn from(unresolved: &Unresolved) -> Self {
+        let text = match unresolved.events.as_slice() {
+            [] => unresolved.reason.clone(),
+            [e] => format!("event {}: {}", e.0, unresolved.reason),
+            events => {
+                let events: Vec<String> = events.iter().map(|e| e.0.to_string()).collect();
+                format!("events {}: {}", events.join(", "), unresolved.reason)
+            }
+        };
 
-fn finding(text: String, mut events: Vec<EventId>) -> Finding {
-    let mut seen = std::collections::HashSet::new();
-    events.retain(|e| seen.insert(*e));
-    Finding { text, events }
-}
-
-fn summarize<E: fmt::Debug, V: Witness>(
-    property: Property,
-    result: &PropertyResult<E, V>,
-) -> PropertySummary {
-    let (evidence, findings) = match result {
-        PropertyResult::Pass(e) => (Some(format!("{e:?}")), Vec::new()),
-        PropertyResult::Fail(v) => (
-            None,
-            v.iter()
-                .map(|v| finding(v.to_string(), v.events()))
-                .collect(),
-        ),
-        PropertyResult::Unknown(u) => (
-            None,
-            u.iter()
-                .map(|u| finding(render_unresolved(u), u.events.clone()))
-                .collect(),
-        ),
-    };
-    PropertySummary {
-        property,
-        verdict: result.verdict(),
-        findings,
-        evidence,
-    }
-}
-
-fn render_unresolved(u: &Unresolved) -> String {
-    match u.events.as_slice() {
-        [] => u.reason.clone(),
-        [e] => format!("event {}: {}", e.0, u.reason),
-        events => {
-            let events: Vec<String> = events.iter().map(|e| e.0.to_string()).collect();
-            format!("events {}: {}", events.join(", "), u.reason)
-        }
+        Self::new(text, unresolved.events.clone())
     }
 }
 
@@ -191,19 +146,6 @@ impl GraphConclusion {
 }
 
 impl GraphReport {
-    pub fn summary(&self, property: Property) -> PropertySummary {
-        match property {
-            Property::Separation => summarize(property, &self.separation),
-            Property::Prefixes => summarize(property, &self.prefixes),
-            Property::Conflicts => summarize(property, &self.conflicts),
-            Property::Rules => summarize(property, &self.rules),
-        }
-    }
-
-    pub fn summaries(&self) -> Vec<PropertySummary> {
-        Property::ALL.iter().map(|&p| self.summary(p)).collect()
-    }
-
     pub fn verdict(&self, property: Property) -> Verdict {
         match property {
             Property::Separation => self.separation.verdict(),
