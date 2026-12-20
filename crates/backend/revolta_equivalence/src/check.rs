@@ -75,7 +75,7 @@ pub struct EquivCheckOptions {
     /// (cold-start timings, bounded memory). The verdict is iteration 1's; later ones must agree,
     /// else [`EquivCheckError::IterationDisagreement`]. `verify_numeric` runs on iteration 1 only.
     pub iterations: NonZeroUsize,
-    /// Whether the caller rewrites both sides' activations first (`revolta_pipeline` does).
+    /// Request activation rewrites on both sides in `revolta_pipeline`.
     pub rewrite: bool,
 }
 
@@ -86,7 +86,7 @@ impl Default for EquivCheckOptions {
             verify_numeric: false,
             recycle_terms: DEFAULT_RECYCLE_TERMS,
             iterations: NonZeroUsize::MIN,
-            rewrite: true,
+            rewrite: false,
         }
     }
 }

@@ -4,7 +4,7 @@
 
 use crate::common;
 
-use revolta_equivalence::{EquivOutcome, check_output_equivalence};
+use revolta_equivalence::{EquivCheckOptions, EquivOutcome, check_output_equivalence};
 use revolta_expr::SymbolicOutputs;
 use revolta_expr::text::{read_text, to_text};
 use revolta_graph::GraphConclusion;
@@ -562,40 +562,48 @@ fn meta_no_negative_pair_is_proved_equivalent() {
 // CUDA's accurate expf against `exp`, through the activation rewrites
 // =========================================================================
 
-/// `kernel`'s single output against the spec `out[i] = exp(in[i])`, rewrites applied.
-fn against_exp_spec(name: &str, kernel: &Kernel) -> revolta_pipeline::EquivalenceVerdict {
-    against_spec(
-        name,
-        kernel,
-        "dim N; array in[N]; array out[N]; out[i] = exp(in[i]);",
-    )
+const EXP_SPEC: &str = "dim N; array in[N]; array out[N]; out[i] = exp(in[i]);";
+
+fn with_rewrites() -> EquivCheckOptions {
+    EquivCheckOptions {
+        rewrite: true,
+        ..EquivCheckOptions::default()
+    }
 }
 
-/// `kernel`'s single output against `spec` over one element, rewrites applied.
-fn against_spec(name: &str, kernel: &Kernel, spec: &str) -> revolta_pipeline::EquivalenceVerdict {
+fn against_spec(
+    name: &str,
+    kernel: &Kernel,
+    spec: &str,
+    options: EquivCheckOptions,
+) -> revolta_pipeline::EquivalenceVerdict {
     let actual = run(name, kernel);
     let dims = std::collections::HashMap::from([("N".to_string(), 1)]);
     let reference = revolta_spec::extract_expressions_from_spec(spec, &dims)
         .unwrap()
         .lower()
         .unwrap();
-    revolta_pipeline::check_equivalence(
-        &reference,
-        &actual,
-        &["out".to_string()],
-        &revolta_equivalence::check::EquivCheckOptions::default(),
-    )
+
+    revolta_pipeline::check_equivalence(&reference, &actual, &["out".to_string()], &options)
 }
 
 /// libdevice's `expf` without fast math, `ex2(x * (H + L) - n) * 2^n`, is `exp(x)`.
 #[test]
-fn test_cuda_accurate_expf_is_exp() {
+fn test_cuda_accurate_expf_requires_activation_rewrites() {
     let kernel = Kernel {
         ptx: ptx!(parse "negative_equivalence/cuda_accurate_expf_is_exp"),
         config: f32_config(1, 1, 1),
     };
+    let check = |options| against_spec("cuda_accurate_expf_is_exp", &kernel, EXP_SPEC, options);
+
     assert_eq!(
-        against_exp_spec("cuda_accurate_expf_is_exp", &kernel),
+        check(EquivCheckOptions::default()),
+        Err(revolta_pipeline::NotProved::Unproven {
+            elements: vec![("out".into(), 0)]
+        })
+    );
+    assert_eq!(
+        check(with_rewrites()),
         Ok(revolta_pipeline::Equivalent {
             checked: 1,
             total: 1
@@ -611,10 +619,17 @@ fn test_cuda_expf_without_split_low_half_is_not_exp() {
         ptx: ptx!(parse "negative_equivalence/cuda_expf_without_split_low_half"),
         config: f32_config(1, 1, 1),
     };
-    let verdict = against_exp_spec("cuda_expf_without_split_low_half", &kernel);
-    assert!(
-        verdict.is_err(),
-        "SOUNDNESS BUG: a 1e-8-off exponential was proved exp: {verdict:?}"
+    let verdict = against_spec(
+        "cuda_expf_without_split_low_half",
+        &kernel,
+        EXP_SPEC,
+        with_rewrites(),
+    );
+    assert_eq!(
+        verdict,
+        Err(revolta_pipeline::NotProved::Refuted {
+            elements: vec![("out".into(), 0)]
+        })
     );
 }
 
@@ -627,7 +642,12 @@ fn test_cuda_accurate_expf_of_a_scaled_argument() {
     };
     let spec = "dim N; array in[N]; array out[N]; out[i] = exp(2 * in[i]);";
     assert_eq!(
-        against_spec("cuda_accurate_expf_of_a_scaled_argument", &kernel, spec),
+        against_spec(
+            "cuda_accurate_expf_of_a_scaled_argument",
+            &kernel,
+            spec,
+            with_rewrites()
+        ),
         Ok(revolta_pipeline::Equivalent {
             checked: 1,
             total: 1
@@ -645,7 +665,12 @@ fn test_ex2_product_is_not_accurate_expf() {
     let spec = "dim N; array in[N]; array out[N]; \
                 out[i] = exp(in[i] * 8388608 / 12102203) * exp(in[i] * 8388608 / 12102203);";
     assert_eq!(
-        against_spec("ex2_product_is_not_accurate_expf", &kernel, spec),
+        against_spec(
+            "ex2_product_is_not_accurate_expf",
+            &kernel,
+            spec,
+            with_rewrites()
+        ),
         Ok(revolta_pipeline::Equivalent {
             checked: 1,
             total: 1
@@ -667,7 +692,12 @@ fn test_masked_logit_bits_are_minus_infinity() {
     };
     let spec = "dim N; array in[N]; array out[N]; out[i] = max(z in 0..0, in[z]);";
     assert_eq!(
-        against_spec("masked_logit_bits_are_minus_infinity", &kernel, spec),
+        against_spec(
+            "masked_logit_bits_are_minus_infinity",
+            &kernel,
+            spec,
+            EquivCheckOptions::default()
+        ),
         Ok(revolta_pipeline::Equivalent {
             checked: 1,
             total: 1

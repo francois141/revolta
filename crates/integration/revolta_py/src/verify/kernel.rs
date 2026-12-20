@@ -18,7 +18,7 @@ use crate::result::KernelVerificationPy;
 #[pyfunction]
 #[pyo3(signature = (
     path, spec, config=None, *, kernel=None, dims=None, backend="canonical", sample=0,
-    verify_numeric=false, rewrites=true, tolerance=None, input_bound=None, output_dir=None,
+    verify_numeric=false, rewrites=false, tolerance=None, input_bound=None, output_dir=None,
     lean_project=None, model=revolta_lean::DEFAULT_MODEL, effort="high", max_turns=60,
     claude=None, log_level="warn"
 ))]

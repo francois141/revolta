@@ -209,9 +209,7 @@ def test_fp32_sign_bit_mask_lifts_to_abs():
     assert solved.isa == "NVIDIA PTX"
 
 
-# Test that activation rewrites equate FP32-rounded `tanh.approx` FastGELU with its
-# reference spec, whereas `rewrites=False` lets the numeric oracle reject the mismatch.
-def test_fast_gelu_tanh_substitution_lifting():
+def test_fast_gelu_requires_explicit_activation_rewrites():
     fixture = load_fixture("gelu_approx")
 
     n = 32
@@ -228,24 +226,23 @@ def test_fast_gelu_tanh_substitution_lifting():
         ],
     )
 
-    # With activation rewrites enabled, both rounded kernel and spec lift to `Gelu`.
-    accepted = revolta.verify_kernel(
-        fixture.ptx_path,
-        config=config,
-        kernel="fast_gelu_tanh",
-        spec=fixture.spec,
-        dims={"N": n},
-        rewrites=True,
-    )
-    assert accepted.isa == "NVIDIA PTX"
-
-    # With `rewrites=False`, exact `gelu` and the FP32-rounded `tanh` form differ numerically.
-    with pytest.raises(revolta.EquivalenceError):
-        revolta.verify_kernel(
+    def verify(**options):
+        return revolta.verify_kernel(
             fixture.ptx_path,
             config=config,
             kernel="fast_gelu_tanh",
             spec=fixture.spec,
             dims={"N": n},
-            rewrites=False,
+            **options,
         )
+
+    for options in ({}, {"rewrites": False}):
+        with pytest.raises(
+            revolta.EquivalenceError, match="refuted by a numeric counterexample"
+        ):
+            verify(**options)
+
+    assert verify(rewrites=True).spec_verdict == "EQUIVALENT"
+
+    with pytest.raises(revolta.RevoltaError, match='rewrites need backend="canonical"'):
+        verify(backend="lean", rewrites=True)

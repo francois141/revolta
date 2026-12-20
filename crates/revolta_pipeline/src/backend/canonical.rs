@@ -134,17 +134,13 @@ fn check_symbolic_outputs(
     info!("[equivalence] checking arrays {}", arrays.join(", "));
     let start = Instant::now();
 
-    let maybe_rewrite = |outputs| {
-        if options.rewrite {
-            rewrite::rewrite_activations(outputs)
-        } else {
-            None
-        }
+    let (left_rewritten, right_rewritten, rewrite_time) = if options.rewrite {
+        let left = rewrite::rewrite_activations(left_outputs);
+        let right = rewrite::rewrite_activations(right_outputs);
+        (left, right, start.elapsed())
+    } else {
+        (None, None, Duration::ZERO)
     };
-
-    let left_rewritten = maybe_rewrite(left_outputs);
-    let right_rewritten = maybe_rewrite(right_outputs);
-    let rewrite_time = start.elapsed();
 
     let left_outputs = left_rewritten.as_ref().unwrap_or(left_outputs);
     let right_outputs = right_rewritten.as_ref().unwrap_or(right_outputs);

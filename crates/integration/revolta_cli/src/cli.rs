@@ -92,9 +92,9 @@ pub(crate) struct CanonicalBackendArgs {
     #[arg(long, conflicts_with = "lean")]
     pub(crate) verify_numeric: bool,
 
-    /// Disable activation rewrites before checking equivalence
+    /// Apply activation rewrites before checking equivalence
     #[arg(long, conflicts_with = "lean")]
-    pub(crate) no_rewrites: bool,
+    pub(crate) rewrites: bool,
 }
 
 #[derive(Args)]

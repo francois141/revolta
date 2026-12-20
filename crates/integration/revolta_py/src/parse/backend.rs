@@ -41,7 +41,7 @@ pub(crate) fn parse_solver_backend(
     let has_lean_options =
         lean.tolerance.is_some() || lean.input_bound.is_some() || lean.output_dir.is_some();
     let has_canonical_options =
-        canonical.sample != 0 || canonical.verify_numeric || !canonical.rewrites;
+        canonical.sample != 0 || canonical.verify_numeric || canonical.rewrites;
 
     match backend_name {
         "canonical" if has_lean_options => Err(to_revolta_error(
