@@ -149,10 +149,7 @@ fn nki_kernel_with_a_race_is_rejected() {
         panic!("expected a graph check failure, got {error}");
     };
     assert!(kernel.outputs.is_ok());
-    assert!(matches!(
-        kernel.graph_report.conclusion(),
-        GraphConclusion::Rejected { .. }
-    ));
+    assert_eq!(kernel.graph_report.conclusion(), GraphConclusion::Rejected);
 }
 
 /// The NKI fixture at `path` under `tests/trainium/`, its shapes from its own `assert`s.

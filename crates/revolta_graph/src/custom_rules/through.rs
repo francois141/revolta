@@ -1,31 +1,85 @@
-//! `THROUGH(k1, k_via, k2)`: whenever an event labeled `k1` precedes one labeled `k2` in scope,
-//! a path runs between them through one event of each via key, in order (PTX: a
-//! `fence.proxy.async` between a generic write and an async-proxy read; a tensor-map release,
-//! then an acquire, between a generic write and a TMA's read of its map).
-//!
-//! ```text
-//! for all b labeled k2, actors with events labeled k1 in scope with b:
-//!     a <- the actor's latest such event with a <_H b, if any
-//!     F <- {a}
-//!     for all via keys v, in order:
-//!         F <- on each thread v's placement allows, the earliest event e labeled v,
-//!              in scope with b, with some x in F, x <_H e
-//!     if no x in F has x <_H b then VIOLATION(a, b)
-//! ```
-//!
-//! The latest ordered `a` covers its actor's earlier ones: a path from it is a path from them.
-//! On one thread "follows `F`" is upward closed and "precedes `b`" downward closed, so the
-//! earliest candidate is the best. An unordered pair is the race check's, not this one's.
-
 use std::collections::BTreeMap;
 
-use crate::{CustomCheck, EventGraph, EventId, Placement, ThreadIdx, ThroughKeys, ViaLabel};
+use super::scope::{InScope, by_actor};
+use super::{Builtin, Check, CustomCheck, Label, Placement, check::Outcome, labels::key};
+use crate::{
+    CheckId, EventGraph, EventId, Footprint, Space, ThreadIdx, happens_before::HappensBefore,
+};
 
-use crate::custom_rules::Outcome;
-use crate::custom_rules::scope::{InScope, by_actor};
-use crate::happens_before::HappensBefore;
+// =================================================================
+// Labels
+// =================================================================
 
-/// One via key: where its event must run, and its thread events per thread in program order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ViaLabel {
+    pub(super) inner: Label,
+}
+
+impl From<ViaLabel> for Label {
+    fn from(via: ViaLabel) -> Label {
+        via.inner
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Region {
+    pub space: Space,
+    pub locations: Footprint,
+}
+
+impl Region {
+    pub fn bytes(space: Space, addr: u64, width: u32) -> Region {
+        Region {
+            space,
+            locations: Footprint::Bytes { addr, width },
+        }
+    }
+
+    fn overlaps(self, (space, footprint): (Space, Footprint)) -> bool {
+        self.space == space && self.locations.overlaps(&footprint)
+    }
+}
+
+/// Only ordered endpoint pairs require a path through the `via` labels in sequence.
+#[derive(Debug, Clone)]
+pub struct Through {
+    pub via: Vec<Placement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThroughKeys {
+    pub first: Label,
+    pub via: Vec<ViaLabel>,
+    pub second: Label,
+}
+
+impl ThroughKeys {
+    pub(crate) fn of(check: CheckId, steps: usize) -> ThroughKeys {
+        ThroughKeys {
+            first: key(check, 0),
+            second: key(check, 1),
+            via: (0..steps)
+                .map(|step| ViaLabel {
+                    inner: key(check, 2 + step),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl Check for Through {
+    type Keys = ThroughKeys;
+
+    fn register(self, check: CheckId) -> (Builtin, ThroughKeys) {
+        let keys = ThroughKeys::of(check, self.via.len());
+        (Builtin::Through { via: self.via }, keys)
+    }
+}
+
+// =================================================================
+// Verification
+// =================================================================
+
 struct Step {
     label: ViaLabel,
     placement: Placement,
@@ -35,11 +89,13 @@ struct Step {
 impl Step {
     fn of(graph: &EventGraph, check: &CustomCheck, label: ViaLabel, placement: Placement) -> Step {
         let mut by_thread: BTreeMap<ThreadIdx, Vec<EventId>> = BTreeMap::new();
+
         for &e in check.events(label) {
             if let Some(t) = graph.thread_of(e) {
                 by_thread.entry(t).or_default().push(e);
             }
         }
+
         Step {
             label,
             placement,
@@ -48,17 +104,19 @@ impl Step {
     }
 
     fn allows(&self, graph: &EventGraph, thread: ThreadIdx, a: EventId, b: EventId) -> bool {
-        let (first, second) = (graph.acting_thread(a), graph.acting_thread(b));
+        let first_thread = graph.acting_thread(a);
+        let second_thread = graph.acting_thread(b);
+
         match self.placement {
             Placement::Anywhere => true,
-            Placement::OnFirst => first == Some(thread),
-            Placement::OnSecond => second == Some(thread),
-            Placement::OnEither => first == Some(thread) || second == Some(thread),
+            Placement::OnFirst => first_thread == Some(thread),
+            Placement::OnSecond => second_thread == Some(thread),
+            Placement::OnEither => first_thread == Some(thread) || second_thread == Some(thread),
         }
     }
 }
 
-pub(crate) fn check(
+pub(super) fn check(
     order: &HappensBefore<'_>,
     check: &CustomCheck,
     keys: &ThroughKeys,
@@ -66,6 +124,7 @@ pub(crate) fn check(
 ) -> Outcome {
     let graph = order.graph();
     let firsts = InScope::new(graph, check.scope, check.events(keys.first));
+
     let labels = keys.via.iter().zip(via);
     let steps: Vec<Step> = labels
         .map(|(&label, &placement)| Step::of(graph, check, label, placement))
@@ -80,13 +139,14 @@ pub(crate) fn check(
             let Some(&a) = events.iter().rev().find(|&&a| view.precedes(a)) else {
                 continue;
             };
+
             outcome.record(runs(order, check, &steps, a, b), a, Some(b));
         }
     }
+
     outcome
 }
 
-/// A chain `a < v1 < ... < vn < b` through one event of each step.
 fn runs(
     order: &HappensBefore<'_>,
     check: &CustomCheck,
@@ -101,11 +161,13 @@ fn runs(
     for step in steps {
         let threads = step.by_thread.iter();
         let allowed = threads.filter(|(t, _)| step.allows(graph, **t, a, b));
+
         let in_scope = |e| match check.region(step.label, e) {
             None => true,
             Some(region) => target.is_some_and(|t| region.overlaps(t)),
         };
 
+        // The earliest matching event on a thread can reach every successor of a later match.
         let next: Vec<EventId> = allowed
             .filter_map(|(_, events)| {
                 let follows = |e: EventId| frontier.iter().any(|&x| order.precedes(x, e));
@@ -117,7 +179,9 @@ fn runs(
         if next.is_empty() {
             return false;
         }
+
         frontier = next;
     }
+
     frontier.iter().any(|&x| order.precedes(x, b))
 }

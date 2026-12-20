@@ -30,11 +30,11 @@ impl Rectangle {
             && self.cols <= grid.cols.saturating_sub(self.col.0)
     }
 
-    pub(crate) fn row_range(self) -> Range<u32> {
+    pub fn row_range(self) -> Range<u32> {
         self.row.0..self.row.0 + self.rows
     }
 
-    pub(crate) fn column_range(self) -> Range<u32> {
+    pub fn column_range(self) -> Range<u32> {
         self.col.0..self.col.0 + self.cols
     }
 }

@@ -1,34 +1,65 @@
-//! `ORDERED(k)`: every two distinct events labeled `k` in scope are ordered, in either
-//! direction (PTX: the CTA's `tcgen05.alloc`s, whose column counts must not grow along it).
-//!
-//! ```text
-//! for all b labeled k, actors with events labeled k in scope with b, earlier in the trace:
-//!     a <- the actor's latest such event
-//!     if not a <_H b then VIOLATION(a, b)
-//! ```
-//!
-//! Every edge runs forward in the trace, so only the earlier event of a pair can precede the
-//! other. One event per actor suffices: a thread's events are ordered by program order and an
-//! async op's effects share their successors, so the latest covers the earlier ones.
+use super::scope::{InScope, by_actor};
+use super::{Builtin, Check, CustomCheck, Label, check::Outcome, labels::key};
+use crate::{CheckId, happens_before::HappensBefore};
 
-use crate::{CustomCheck, OrderedKeys};
+// =================================================================
+// Labels
+// =================================================================
 
-use crate::custom_rules::Outcome;
-use crate::custom_rules::scope::{InScope, by_actor};
-use crate::happens_before::HappensBefore;
+/// Every pair of distinct members in scope must be ordered in one direction or the other.
+#[derive(Debug, Clone, Copy)]
+pub struct Ordered;
 
-pub(crate) fn check(order: &HappensBefore<'_>, check: &CustomCheck, keys: OrderedKeys) -> Outcome {
-    let graph = order.graph();
-    let members = check.events(keys.member);
-    let related = InScope::new(graph, check.scope, members);
-    let mut outcome = Outcome::default();
-    for &b in members {
-        let view = order.view(b);
-        let earlier = related.with(graph, b).into_iter().filter(|&a| a < b);
-        for events in by_actor(graph, earlier).into_values() {
-            let latest = *events.last().expect("an actor has events");
-            outcome.record(view.precedes(latest), latest, Some(b));
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrderedKeys {
+    pub member: Label,
+}
+
+impl OrderedKeys {
+    pub(crate) fn of(check: CheckId) -> OrderedKeys {
+        OrderedKeys {
+            member: key(check, 0),
         }
     }
+}
+
+impl Check for Ordered {
+    type Keys = OrderedKeys;
+
+    fn register(self, check: CheckId) -> (Builtin, OrderedKeys) {
+        (Builtin::Ordered, OrderedKeys::of(check))
+    }
+}
+
+// =================================================================
+// Verification
+// =================================================================
+
+pub(super) fn check(order: &HappensBefore<'_>, check: &CustomCheck, keys: OrderedKeys) -> Outcome {
+    let graph = order.graph();
+
+    let member_events = check.events(keys.member);
+    let scoped_members = InScope::new(graph, check.scope, member_events);
+
+    let mut outcome = Outcome::default();
+
+    for &second_event in member_events {
+        let second_event_view = order.view(second_event);
+        let earlier_in_trace = scoped_members
+            .with(graph, second_event)
+            .into_iter()
+            .filter(|&candidate_event| candidate_event < second_event);
+
+        for actor_events in by_actor(graph, earlier_in_trace).into_values() {
+            let latest_event_for_actor = *actor_events.last().expect("an actor has events");
+
+            outcome.record(
+                second_event_view.precedes(latest_event_for_actor),
+                latest_event_for_actor,
+                Some(second_event),
+            );
+        }
+    }
+
     outcome
 }

@@ -203,15 +203,21 @@ pub fn run_kernel(
 ) -> Result<Completed, AnalysisError> {
     let verified = verify(ptx, kernel, config)?;
     let conclusion = verified.graph.conclusion();
-    if let GraphConclusion::Rejected { failed, deadlock } = &conclusion {
-        panic!("the graph branch rejected the kernel: {failed:#?}, deadlock: {deadlock:#?}");
+    if conclusion == GraphConclusion::Rejected {
+        panic!(
+            "the graph branch rejected the kernel: {:#?}",
+            verified.graph
+        );
     }
     let parts = verified.analysis.into_parts();
     match parts.outputs {
         Ok(exprs) => {
-            if let GraphConclusion::Unknown { reasons } = conclusion {
-                panic!("the graph check did not verify the kernel: {reasons:#?}");
-            }
+            assert_eq!(
+                conclusion,
+                GraphConclusion::Verified,
+                "the graph check did not verify the kernel: {:#?}",
+                verified.graph
+            );
             Ok(Completed {
                 exprs: exprs.lower().unwrap(),
                 stats: parts.stats,

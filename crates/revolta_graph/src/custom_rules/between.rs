@@ -1,63 +1,138 @@
-//! `BETWEEN(k_start, k_eff, k_end)`: a resource lifetime (PTX: Tensor Memory columns between
-//! `tcgen05.alloc` and `tcgen05.dealloc`, an mbarrier between `mbarrier.init` and
-//! `mbarrier.inval`).
-//!
-//! ```text
-//! if two events are labeled k_start, or two k_end then VIOLATION(the first, the other)
-//! s <- the event labeled k_start;  d <- the event labeled k_end, if any
-//! for all actors with events e labeled k_eff:
-//!     if not s <_H (the actor's earliest e) then VIOLATION(s, e)
-//!     if d and not (the actor's latest e) <_H d then VIOLATION(e, d)
-//! if d and not s <_H d then VIOLATION(s, d)
-//! if no d, the end is required and the trace completed then VIOLATION(s, none)
-//! ```
-//!
-//! An actor's earliest effect covers its later ones after `s`, and its latest its earlier ones
-//! before `d` (see [`super::ordered`]). An effect of a lifetime with no start is a violation.
+use std::collections::BTreeMap;
 
-use crate::{BetweenKeys, CustomCheck, End, Terminal};
+use super::scope::{Actor, by_actor};
+use super::{Builtin, Check, CustomCheck, Label, check::Outcome, labels::key};
+use crate::{CheckId, EventId, Terminal, happens_before::HappensBefore};
 
-use crate::custom_rules::Outcome;
-use crate::custom_rules::scope::by_actor;
-use crate::happens_before::HappensBefore;
+// =================================================================
+// Labels
+// =================================================================
 
-pub(crate) fn check(
+/// Whether a [`Between`] lifetime must end on a completed trace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Optional,
+    Required,
+}
+
+/// A lifetime has at most one start and one end. The start must precede every
+/// effect and the end, and every effect must precede the end if present.
+#[derive(Debug, Clone, Copy)]
+pub struct Between {
+    pub end: End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BetweenKeys {
+    pub start: Label,
+    pub effect: Label,
+    pub end: Label,
+}
+
+impl BetweenKeys {
+    pub(crate) fn of(check: CheckId) -> BetweenKeys {
+        BetweenKeys {
+            start: key(check, 0),
+            effect: key(check, 1),
+            end: key(check, 2),
+        }
+    }
+}
+
+impl Check for Between {
+    type Keys = BetweenKeys;
+
+    fn register(self, check: CheckId) -> (Builtin, BetweenKeys) {
+        (Builtin::Between { end: self.end }, BetweenKeys::of(check))
+    }
+}
+
+// =================================================================
+// Verification
+// =================================================================
+
+type EffectsByActor = BTreeMap<Actor, Vec<EventId>>;
+
+pub(super) fn check(
     order: &HappensBefore<'_>,
     check: &CustomCheck,
     keys: BetweenKeys,
-    end: End,
+    end_policy: End,
 ) -> Outcome {
     let graph = order.graph();
-    let (starts, ends) = (check.events(keys.start), check.events(keys.end));
     let effects = by_actor(graph, check.events(keys.effect).iter().copied());
     let mut outcome = Outcome::default();
-    for repeated in [starts, ends] {
-        for &again in repeated.iter().skip(1) {
-            outcome.record(false, repeated[0], Some(again));
-        }
-    }
-    let Some(&s) = starts.first() else {
-        for events in effects.values() {
-            outcome.record(false, events[0], None);
-        }
+
+    let start = check_unique_boundary(check.events(keys.start), &mut outcome);
+    let end = check_unique_boundary(check.events(keys.end), &mut outcome);
+
+    let Some(start_event) = start else {
+        report_effects_without_start(&effects, &mut outcome);
         return outcome;
     };
-    for events in effects.values() {
-        outcome.record(order.precedes(s, events[0]), s, Some(events[0]));
+
+    check_start_precedes_effects(order, start_event, &effects, &mut outcome);
+
+    match end {
+        Some(end_event) => check_end_order(order, start_event, &effects, end_event, &mut outcome),
+        None => check_required_end(end_policy, graph.terminal(), start_event, &mut outcome),
     }
-    match ends.first() {
-        Some(&d) => {
-            let view = order.view(d);
-            outcome.record(view.precedes(s), s, Some(d));
-            for events in effects.values() {
-                let latest = *events.last().expect("an actor has events");
-                outcome.record(view.precedes(latest), latest, Some(d));
-            }
-        }
-        None if end == End::Required && *graph.terminal() == Terminal::Completed => {
-            outcome.record(false, s, None);
-        }
-        None => {}
-    }
+
     outcome
+}
+
+fn check_unique_boundary(events: &[EventId], outcome: &mut Outcome) -> Option<EventId> {
+    let (&first, duplicates) = events.split_first()?;
+    for &duplicate in duplicates {
+        outcome.record(false, first, Some(duplicate));
+    }
+
+    Some(first)
+}
+
+fn report_effects_without_start(effects: &EffectsByActor, outcome: &mut Outcome) {
+    for actor_effects in effects.values() {
+        outcome.record(false, actor_effects[0], None);
+    }
+}
+
+fn check_start_precedes_effects(
+    order: &HappensBefore<'_>,
+    start_event: EventId,
+    effects: &EffectsByActor,
+    outcome: &mut Outcome,
+) {
+    for actor_effects in effects.values() {
+        let first_effect = actor_effects[0];
+        let ordered = order.precedes(start_event, first_effect);
+        outcome.record(ordered, start_event, Some(first_effect));
+    }
+}
+
+fn check_end_order(
+    order: &HappensBefore<'_>,
+    start_event: EventId,
+    effects: &EffectsByActor,
+    end_event: EventId,
+    outcome: &mut Outcome,
+) {
+    let end_event_view = order.view(end_event);
+    let last_effects = effects
+        .values()
+        .map(|actor_effects| *actor_effects.last().expect("an actor has events"));
+
+    for event in std::iter::once(start_event).chain(last_effects) {
+        outcome.record(end_event_view.precedes(event), event, Some(end_event));
+    }
+}
+
+fn check_required_end(
+    end_policy: End,
+    terminal: &Terminal,
+    start_event: EventId,
+    outcome: &mut Outcome,
+) {
+    if end_policy == End::Required && *terminal == Terminal::Completed {
+        outcome.record(false, start_event, None);
+    }
 }

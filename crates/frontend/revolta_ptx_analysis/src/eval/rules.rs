@@ -56,8 +56,6 @@ pub(in crate::eval) fn implies_proxy_fence(kind: AsyncOpKind) -> bool {
     }
 }
 
-/// One byte space's proxy-fence checks (PTX ISA 9.7.14.4): a write read through the other
-/// proxy needs a `fence.proxy.async` between them, on either side's thread.
 #[derive(Debug)]
 struct ProxyFences {
     generic_to_async: ThroughKeys,
@@ -65,16 +63,14 @@ struct ProxyFences {
 }
 
 impl ProxyFences {
-    fn declare(graph: &mut GraphBuilder) -> ProxyFences {
-        let mut through = || {
-            let fence = Through {
-                via: vec![Placement::OnEither],
-            };
-            graph.add_check(PROXY_FENCE, fence, Scope::Address)
+    fn declare(graph: &mut GraphBuilder) -> Self {
+        let fence = Through {
+            via: vec![Placement::Anywhere],
         };
-        ProxyFences {
-            generic_to_async: through(),
-            async_to_generic: through(),
+
+        Self {
+            generic_to_async: graph.add_check(PROXY_FENCE, fence.clone(), Scope::Address),
+            async_to_generic: graph.add_check(PROXY_FENCE, fence, Scope::Address),
         }
     }
 }

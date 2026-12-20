@@ -2016,6 +2016,11 @@ fn test_cp_async_cross_thread_pattern_without_fence_is_clean() {
     );
 }
 
+#[test]
+fn test_proxy_fence_on_third_thread() {
+    analyze!("success/proxy_fence_on_third_thread", in_out_config(3, 4));
+}
+
 /// TMA's async-proxy write needs no `fence.proxy.async` either: the
 /// completion carries an implicit proxy fence (PTX ISA 9.7.9.25.2). Same body
 /// as the bulk-tensor test.

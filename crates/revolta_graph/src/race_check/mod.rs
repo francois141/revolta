@@ -1,6 +1,5 @@
-//! [`conflict`] checks overlapping effects against the memory order from [`crate::happens_before`]
-//! and the producer's [`declared`] order. If either effect writes, the pair must be ordered
-//! unless the effects commute.
+mod conflict;
+mod declared;
 
-pub(crate) mod conflict;
-pub(crate) mod declared;
+pub use conflict::{ByteLocation, CellLocation, ConflictKind, Location};
+pub(crate) use conflict::{RaceResult, check_conflicts};

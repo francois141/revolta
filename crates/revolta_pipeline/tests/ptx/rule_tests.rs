@@ -41,6 +41,29 @@ fn thread(checked: &Checked, e: EventId) -> u32 {
         .0
 }
 
+#[test]
+fn test_proxy_fence_on_third_thread_requires_both_synchronizations() {
+    let source = ptx!("success/proxy_fence_on_third_thread");
+    for barrier in ["bar.sync 0;", "bar.sync 1;"] {
+        let kernel = parse(&source.replace(barrier, ""));
+        let (checked, vs) = violations(&kernel, in_out_config(3, 4), "proxy fence");
+        let [violation] = &vs[..] else {
+            panic!("expected one violation without {barrier}, got {vs:?}");
+        };
+
+        let graph = &checked.analysis.graph;
+        let read = violation.second.expect("the bulk copy's source read");
+        assert_eq!(
+            side(graph, violation.first),
+            Side::plain(0, AccessMode::Write)
+        );
+        assert_eq!(
+            side(graph, read),
+            Side::effect(2, AccessMode::Read, "cp.async.bulk")
+        );
+    }
+}
+
 /// Thread 0 copies the tensor map to global memory with `tensormap.cp_fenceproxy`, whose
 /// release is there, but its TMA reads the map with no acquire; or it writes the map's fields
 /// and acquires it with no release; or it acquires another map than the one the copy reads.
