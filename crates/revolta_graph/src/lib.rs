@@ -4,50 +4,33 @@ mod dump;
 mod graph;
 mod happens_before;
 mod ids;
-mod labels;
 mod model;
 mod properties;
 mod race_check;
-mod rectangle;
 mod report;
 mod result;
 mod stage_log;
 mod synchronization_check;
 
-use custom_rules::prefix::check_prefixes;
-use custom_rules::{RuleEvidence, RuleResult, before, between, log_check, ordered, through};
 use happens_before::{HappensBefore, Refused, Relation};
-use race_check::conflict::check_conflicts;
 use stage_log::log_stage;
-use synchronization_check::separation::separate;
 
-pub use builder::{BarrierWait, Effect, GraphBuilder, GroupWait, OrdinaryAccess};
-pub use custom_rules::RuleViolation;
-pub use custom_rules::prefix::PrefixViolation;
+pub use builder::*;
+pub use custom_rules::*;
 pub use graph::EventGraph;
-pub use ids::{
-    AccessId, AsyncOpId, CheckId, CommutingGroupId, EventId, GenerationId, ProgramPoint,
-    SyncObjectId, ThreadIdx, ValueId,
-};
-pub use labels::{
-    Before, BeforeKeys, Between, BetweenKeys, Builtin, Check, CustomCheck, Delta, End, Label,
-    Ordered, OrderedKeys, Placement, Prefix, PrefixKeys, Region, Scope, Through, ThroughKeys,
-    Update, UpdateLabel, ViaLabel,
-};
+pub use ids::*;
 pub use model::*;
-pub use properties::{
-    Agreement, Annotations, Condition, InOrder, Key, Pairing, Path, Pattern, Step, Value,
-};
-pub use race_check::conflict::{ByteLocation, CellLocation, ConflictKind, Location};
-pub use rectangle::{Column, Grid, Rectangle, Row};
-pub use report::{Deadlock, Finding, GraphConclusion, GraphReport, PropertySummary};
-pub use result::{Property, PropertyResult, Unresolved, Verdict};
-pub use synchronization_check::separation::Unseparated;
+pub use properties::*;
+pub use race_check::*;
+pub use report::*;
+pub use result::*;
+pub use revolta_common::rectangle::{Column, Grid, Rectangle, Row};
+pub use synchronization_check::*;
 
 pub fn check_graph(graph: &EventGraph) -> GraphReport {
     log_stage(Property::Separation);
     let candidate = HappensBefore::extract(graph, Refused::default(), Relation::Execution);
-    let (separation, refused) = separate(&candidate);
+    let (separation, refused) = synchronization_check::separate(&candidate);
 
     log_stage(Property::Prefixes);
     let execution = if refused.0.is_empty() {
@@ -56,15 +39,15 @@ pub fn check_graph(graph: &EventGraph) -> GraphReport {
         HappensBefore::extract(graph, refused.clone(), Relation::Execution)
     };
 
-    let prefixes = check_prefixes(&execution);
+    let prefixes = custom_rules::check_prefixes(&execution);
     drop(execution);
 
     log_stage(Property::Conflicts);
     let memory = HappensBefore::extract(graph, refused, Relation::Memory);
-    let conflicts = check_conflicts(&memory);
+    let conflicts = race_check::check_conflicts(&memory);
 
     log_stage(Property::Rules);
-    let rules = check_custom(&memory);
+    let rules = custom_rules::check_custom(&memory);
 
     GraphReport {
         terminal: graph.terminal().clone(),
@@ -73,38 +56,4 @@ pub fn check_graph(graph: &EventGraph) -> GraphReport {
         conflicts,
         rules,
     }
-}
-
-fn check_custom(order: &HappensBefore<'_>) -> RuleResult {
-    let graph = order.graph();
-    let mut evidence = RuleEvidence {
-        checks: 0,
-        pairs: 0,
-    };
-    let mut violations = Vec::new();
-
-    for (id, check) in graph.checks().iter() {
-        log_check(id, check);
-
-        let outcome = match &check.builtin {
-            Builtin::Ordered => ordered::check(order, check, OrderedKeys::of(id)),
-            Builtin::Before => before::check(order, check, BeforeKeys::of(id)),
-            Builtin::Between { end } => between::check(order, check, BetweenKeys::of(id), *end),
-            Builtin::Through { via } => {
-                through::check(order, check, &ThroughKeys::of(id, via.len()), via)
-            }
-            Builtin::Prefix { .. } => continue,
-        };
-
-        evidence.checks += 1;
-        evidence.pairs += outcome.shown;
-        let broken = outcome.broken.into_iter();
-        violations.extend(broken.map(|(first, second)| RuleViolation {
-            check: id,
-            name: check.name.clone(),
-            first,
-            second,
-        }));
-    }
-    PropertyResult::from_findings(evidence, violations, Vec::new())
 }

@@ -1,44 +1,20 @@
-//! Phase 1, generation separation (Weft's criterion, Sharma, Bauer and Aiken, PLDI'15, with
-//! one rule for every counted object): every operation of generation `k + 1` starts after
-//! generation `k` completed, and every wait of `k` starts before `k + 1` completes.
-//!
-//! ```text
-//! H <- HAPPENSBEFORE(G, every generation admitted)
-//! for all counted objects b, consecutive generations (k, k + 1) of b:
-//!     for all operations v of k + 1 with program predecessor p:
-//!         if some release r of k has r <=_H p then continue      -- k observed complete
-//!         if ENTRIES(k) != {} and every e in ENTRIES(k) has e <=_H p then continue
-//!         return STARTSEARLY(k, v)
-//!     for all waits w of k, if UPDATES(k + 1) != {}:
-//!         if no u in UPDATES(k + 1) has w <_H u then return WAITSLATE(k, w)
-//! ```
-//!
-//! An operation is a thread contribution, the issue of an async op whose completion moves
-//! the counter of `k + 1`, or the `WaitStart` before a release of `k + 1`; a wait is such a
-//! `WaitStart`. `ENTRIES(k)` are `k`'s non-fence contributions and, for the pre-init phase, its
-//! `init`. Phase 3 shows that a generation completes only once all its updates are applied, so
-//! the first rule keeps `v` out of `k` (and a parity wait from returning through `k - 1`), the
-//! second keeps a parity wait of `k` from finding `k + 1` complete and binding `k + 2`.
-
 use std::fmt;
 
-use crate::{ContributionKind, EventGraph, EventId, EventKind, GenerationId, SyncObjectId};
-
+use super::counter::{CounterUpdates, sequences};
 use crate::happens_before::{HappensBefore, Refused};
-use crate::result::{PropertyResult, Unresolved};
-use crate::synchronization_check::counter::{CounterUpdates, sequences};
+use crate::{
+    ContributionKind, EventGraph, EventId, EventKind, GenerationId, PropertyResult, SyncObjectId,
+    Unresolved, Witness,
+};
 
-/// A generation pair of `object`, `previous` = k and `next` = k + 1, not shown separated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unseparated {
-    /// STARTSEARLY(k, v): `operation`, of `next`, may start before `previous` completes.
     StartsEarly {
         object: SyncObjectId,
         previous: GenerationId,
         next: GenerationId,
         operation: EventId,
     },
-    /// WAITSLATE(k, w): `wait`, of `previous`, may start after `next` completes.
     WaitsLate {
         object: SyncObjectId,
         previous: GenerationId,
@@ -75,21 +51,27 @@ impl fmt::Display for Unseparated {
     }
 }
 
+impl Witness for Unseparated {
+    fn events(&self) -> impl Iterator<Item = EventId> {
+        std::iter::once(match *self {
+            Self::StartsEarly { operation, .. } => operation,
+            Self::WaitsLate { wait, .. } => wait,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeparationEvidence {
-    /// Consecutive generation pairs shown separated.
     pub pairs: usize,
-    /// Operations and waits bound to their generation.
     pub operations: usize,
 }
 
 pub type SeparationResult = PropertyResult<SeparationEvidence, Unseparated>;
 
-/// Phase 1 over `candidate`, the closure admitting every generation. The refused objects are
-/// those with an unseparated pair.
 pub fn separate(candidate: &HappensBefore<'_>) -> (SeparationResult, Refused) {
     let graph = candidate.graph();
     let counters = CounterUpdates::of(graph);
+
     let mut evidence = SeparationEvidence {
         pairs: 0,
         operations: 0,
@@ -109,6 +91,7 @@ pub fn separate(candidate: &HappensBefore<'_>) -> (SeparationResult, Refused) {
                     releases.iter().any(|&r| candidate.reaches(r, p))
                         || (!entries.is_empty() && entries.iter().all(|&e| candidate.reaches(e, p)))
                 });
+
                 if completed {
                     evidence.operations += 1;
                 } else {
@@ -123,6 +106,7 @@ pub fn separate(candidate: &HappensBefore<'_>) -> (SeparationResult, Refused) {
 
             let updates = counters.events(graph, next);
             if !updates.is_empty() {
+                // A parity wait for k that starts after k + 1 completes can bind to k + 2.
                 for w in waits(graph, previous) {
                     if updates.iter().any(|&u| candidate.precedes(w, u)) {
                         evidence.operations += 1;
@@ -136,6 +120,7 @@ pub fn separate(candidate: &HappensBefore<'_>) -> (SeparationResult, Refused) {
                     }
                 }
             }
+
             if violations.len() == before {
                 evidence.pairs += 1;
             } else {
@@ -143,27 +128,28 @@ pub fn separate(candidate: &HappensBefore<'_>) -> (SeparationResult, Refused) {
             }
         }
     }
+
     let result = PropertyResult::from_findings(evidence, violations, Vec::<Unresolved>::new());
     (result, refused)
 }
 
-/// `ENTRIES(k)`.
 fn entries(graph: &EventGraph, g: GenerationId) -> Vec<EventId> {
     let generation = graph.generation(g);
     let init = graph.object(generation.object).init;
     let pre_init = generation.kind == crate::GenerationKind::PreInit;
+
     let contributions = generation
         .contributions
         .iter()
         .filter(|c| c.kind != ContributionKind::FenceRelease)
         .map(|c| c.event);
+
     init.filter(|_| pre_init)
         .into_iter()
         .chain(contributions)
         .collect()
 }
 
-/// The event each operation of generation `g` starts with, in trace order.
 fn operations(graph: &EventGraph, g: GenerationId, counters: &CounterUpdates) -> Vec<EventId> {
     let generation = graph.generation(g);
     let mut ops: Vec<EventId> = generation
@@ -179,24 +165,27 @@ fn operations(graph: &EventGraph, g: GenerationId, counters: &CounterUpdates) ->
             | ContributionKind::CounterUpdate => Some(c.event),
         })
         .collect();
+
     ops.extend(waits(graph, g));
     ops.sort_unstable();
     ops.dedup();
+
     ops
 }
 
-/// The `WaitStart` before each release of generation `g` that has one.
 fn waits(graph: &EventGraph, g: GenerationId) -> Vec<EventId> {
     let generation = graph.generation(g);
     let start = |r: EventId| {
         let order = graph.program_order(graph.thread_of(r)?);
         let at = order.binary_search(&r).ok()?;
         let p = order[at.checked_sub(1)?];
+
         match graph.event(p).kind {
             EventKind::WaitStart { object } if object == generation.object => Some(p),
             _ => None,
         }
     };
+
     generation
         .releases
         .iter()

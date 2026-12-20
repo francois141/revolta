@@ -68,11 +68,13 @@ pub fn check_call(name: &str, kernel: &str, modules: &[&str], call: &KernelCall)
 
     let run = evaluate(&lowered);
     let graph = record_graph(&lowered, OrderingPolicy::BASELINE, &Execution::of(&run));
-    let conclusion = check_graph(&graph).conclusion();
-    match (Folder::of(name), &conclusion) {
+    let report = check_graph(&graph);
+    match (Folder::of(name), report.conclusion()) {
         (Folder::Success, GraphConclusion::Verified)
-        | (Folder::CheckFailure, GraphConclusion::Rejected { .. }) => {}
-        (folder, conclusion) => panic!("{name}: a {folder:?} fixture concluded {conclusion:?}"),
+        | (Folder::CheckFailure, GraphConclusion::Rejected) => {}
+        (folder, conclusion) => {
+            panic!("{name}: a {folder:?} fixture concluded {conclusion:?}: {report:#?}")
+        }
     }
 
     let outputs = run

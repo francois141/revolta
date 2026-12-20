@@ -1,0 +1,36 @@
+.version 8.6
+.target sm_100a
+.address_size 64
+
+.visible .entry k(.param .u64 src, .param .u64 dst)
+{
+    .reg .pred %writer, %fencer, %reader, %ready;
+    .reg .b32 %tid, %value;
+    .reg .b64 %src, %dst;
+    .shared .align 16 .b8 buf[16];
+    .shared .align 8 .b64 full;
+
+    mov.u32 %tid, %tid.x;
+    setp.eq.u32 %writer, %tid, 0;
+    setp.eq.u32 %fencer, %tid, 1;
+    setp.eq.u32 %reader, %tid, 2;
+    ld.param.u64 %src, [src];
+    ld.param.u64 %dst, [dst];
+
+    @%writer st.global.u32 [%src], 42;
+    bar.sync 0;
+    @%fencer fence.proxy.async.global;
+    bar.sync 1;
+    @!%reader bra DONE;
+
+    mbarrier.init.shared::cta.b64 [full], 1;
+    mbarrier.arrive.expect_tx.shared::cta.b64 _, [full], 16;
+    cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [buf], [%src], 16, [full];
+WAIT:
+    mbarrier.try_wait.parity.shared::cta.b64 %ready, [full], 0;
+    @!%ready bra WAIT;
+    ld.shared.u32 %value, [buf];
+    st.global.u32 [%dst], %value;
+DONE:
+    ret;
+}

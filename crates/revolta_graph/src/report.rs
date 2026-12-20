@@ -1,15 +1,14 @@
 use std::fmt;
 
-use crate::custom_rules::RuleResult;
-use crate::custom_rules::prefix::PrefixResult;
-use crate::race_check::conflict::{Race, RaceResult};
-use crate::synchronization_check::separation::SeparationResult;
-use crate::{
-    BlockedThread, EventId, PrefixViolation, Property, PropertyResult, RuleViolation, Terminal,
-    Unresolved, Unseparated, Verdict,
-};
+use crate::custom_rules::{PrefixResult, RuleResult};
+use crate::race_check::RaceResult;
+use crate::synchronization_check::SeparationResult;
+use crate::{BlockedThread, Property, Terminal, Verdict};
 
-/// Every stage's result for one graph, and how the trace ended.
+// =================================================================
+// Report types
+// =================================================================
+
 #[derive(Debug, Clone)]
 pub struct GraphReport {
     pub terminal: Terminal,
@@ -19,50 +18,24 @@ pub struct GraphReport {
     pub rules: RuleResult,
 }
 
-/// The trace generator's deadlock: no thread can proceed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deadlock {
     pub blocked: Vec<BlockedThread>,
 }
 
-/// The graph branch's conclusion for one kernel.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphConclusion {
     /// The trace completed and every stage passed.
     Verified,
-    /// Some stage failed (those stages, with their witnesses), or the trace deadlocked.
-    Rejected {
-        failed: Vec<PropertySummary>,
-        deadlock: Option<Deadlock>,
-    },
-    /// Nothing failed, but these obligations are unresolved or the trace was aborted.
-    Unknown { reasons: Vec<String> },
+    /// A failure or deadlock takes precedence over unresolved checks.
+    Rejected,
+    /// An aborted trace is inconclusive even when every stage passed.
+    Unknown,
 }
 
-/// One stage's outcome, without its typed payload.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PropertySummary {
-    pub property: Property,
-    pub verdict: Verdict,
-    /// The violations (`Fail`) or unresolved obligations (`Unknown`); empty on `Pass`.
-    pub findings: Vec<Finding>,
-    /// The `Pass` evidence, rendered.
-    pub evidence: Option<String>,
-}
-
-/// One violation or unresolved obligation, rendered, with the events it names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Finding {
-    pub text: String,
-    /// In the order the witness names them, without duplicates.
-    pub events: Vec<EventId>,
-}
-
-impl fmt::Display for Finding {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.text)
-    }
-}
+// =================================================================
+// Display formatting
+// =================================================================
 
 impl fmt::Display for Deadlock {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -74,121 +47,21 @@ impl fmt::Display for Deadlock {
     }
 }
 
-/// A failure names its first witness; an unknown stage names its first finding and how many
-/// more there are.
-impl fmt::Display for PropertySummary {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = self.property.name();
+// =================================================================
+// Graph verdicts and conclusions
+// =================================================================
 
-        match (self.verdict, self.findings.as_slice()) {
-            (Verdict::Pass, _) => write!(f, "{name} passed"),
-            (Verdict::Fail, []) => write!(f, "{name} failed"),
-            (Verdict::Fail, [first, ..]) => write!(f, "{name} failed: {first}"),
-            (Verdict::Unknown, []) => write!(f, "{name}: unknown"),
-            (Verdict::Unknown, [only]) => write!(f, "{name}: {only}"),
-            (Verdict::Unknown, [first, rest @ ..]) => {
-                write!(f, "{name}: {first} (and {} more)", rest.len())
-            }
-        }
-    }
-}
-
-/// A stage's violation type: the events its witness names, and its text.
-trait Witness: fmt::Display {
-    fn events(&self) -> Vec<EventId>;
-}
-
-impl Witness for Unseparated {
-    fn events(&self) -> Vec<EventId> {
-        match *self {
-            Unseparated::StartsEarly { operation, .. } => vec![operation],
-            Unseparated::WaitsLate { wait, .. } => vec![wait],
-        }
-    }
-}
-
-impl Witness for PrefixViolation {
-    fn events(&self) -> Vec<EventId> {
+impl GraphConclusion {
+    pub fn verdict(self) -> Verdict {
         match self {
-            PrefixViolation::Unbalanced { .. } => Vec::new(),
-            PrefixViolation::Premature {
-                applied, pending, ..
-            } => applied.iter().copied().chain(*pending).collect(),
-        }
-    }
-}
-
-impl Witness for Race {
-    fn events(&self) -> Vec<EventId> {
-        vec![self.earlier, self.later]
-    }
-}
-
-impl Witness for RuleViolation {
-    fn events(&self) -> Vec<EventId> {
-        std::iter::once(self.first).chain(self.second).collect()
-    }
-}
-
-fn finding(text: String, mut events: Vec<EventId>) -> Finding {
-    let mut seen = std::collections::HashSet::new();
-    events.retain(|e| seen.insert(*e));
-    Finding { text, events }
-}
-
-fn summarize<E: fmt::Debug, V: Witness>(
-    property: Property,
-    result: &PropertyResult<E, V>,
-) -> PropertySummary {
-    let (evidence, findings) = match result {
-        PropertyResult::Pass(e) => (Some(format!("{e:?}")), Vec::new()),
-        PropertyResult::Fail(v) => (
-            None,
-            v.iter()
-                .map(|v| finding(v.to_string(), v.events()))
-                .collect(),
-        ),
-        PropertyResult::Unknown(u) => (
-            None,
-            u.iter()
-                .map(|u| finding(render_unresolved(u), u.events.clone()))
-                .collect(),
-        ),
-    };
-    PropertySummary {
-        property,
-        verdict: result.verdict(),
-        findings,
-        evidence,
-    }
-}
-
-fn render_unresolved(u: &Unresolved) -> String {
-    match u.events.as_slice() {
-        [] => u.reason.clone(),
-        [e] => format!("event {}: {}", e.0, u.reason),
-        events => {
-            let events: Vec<String> = events.iter().map(|e| e.0.to_string()).collect();
-            format!("events {}: {}", events.join(", "), u.reason)
+            Self::Verified => Verdict::Pass,
+            Self::Rejected => Verdict::Fail,
+            Self::Unknown => Verdict::Unknown,
         }
     }
 }
 
 impl GraphReport {
-    pub fn summary(&self, property: Property) -> PropertySummary {
-        match property {
-            Property::Separation => summarize(property, &self.separation),
-            Property::Prefixes => summarize(property, &self.prefixes),
-            Property::Conflicts => summarize(property, &self.conflicts),
-            Property::Rules => summarize(property, &self.rules),
-        }
-    }
-
-    /// Every stage's summary, in [`Property::ALL`]'s order.
-    pub fn summaries(&self) -> Vec<PropertySummary> {
-        Property::ALL.iter().map(|&p| self.summary(p)).collect()
-    }
-
     pub fn verdict(&self, property: Property) -> Verdict {
         match property {
             Property::Separation => self.separation.verdict(),
@@ -198,7 +71,6 @@ impl GraphReport {
         }
     }
 
-    /// The trace generator's deadlock, if the trace is stuck with blocked threads.
     pub fn deadlock(&self) -> Option<Deadlock> {
         match &self.terminal {
             Terminal::Stuck { blocked } if !blocked.is_empty() => Some(Deadlock {
@@ -209,49 +81,20 @@ impl GraphReport {
     }
 
     pub fn conclusion(&self) -> GraphConclusion {
-        let summaries = self.summaries();
-        let failed: Vec<PropertySummary> = summaries
-            .iter()
-            .filter(|s| s.verdict == Verdict::Fail)
-            .cloned()
-            .collect();
-        let deadlock = self.deadlock();
-        if !failed.is_empty() || deadlock.is_some() {
-            return GraphConclusion::Rejected { failed, deadlock };
-        }
-        let mut reasons = Vec::new();
-        match &self.terminal {
-            Terminal::Completed => {}
-            Terminal::Stuck { .. } => {
-                reasons.push("the trace is stuck without a blocked thread".to_string())
-            }
-            Terminal::Aborted { reason, .. } => reasons.push(format!(
-                "the trace generator aborted, so the graph is only a prefix: {reason}"
-            )),
-        }
-        reasons.extend(
-            summaries
-                .iter()
-                .filter(|s| s.verdict == Verdict::Unknown)
-                .map(ToString::to_string),
-        );
-        if reasons.is_empty() {
-            GraphConclusion::Verified
-        } else {
-            GraphConclusion::Unknown { reasons }
-        }
-    }
+        let mut conclusion = match &self.terminal {
+            Terminal::Completed => GraphConclusion::Verified,
+            Terminal::Stuck { blocked } if !blocked.is_empty() => return GraphConclusion::Rejected,
+            Terminal::Stuck { .. } | Terminal::Aborted { .. } => GraphConclusion::Unknown,
+        };
 
-    /// `Fail` if any stage fails, else `Unknown` if any is unknown, else `Pass`. Says nothing
-    /// about the trace's end: see `conclusion`.
-    pub fn verdict_overall(&self) -> Verdict {
-        let verdicts: Vec<Verdict> = Property::ALL.iter().map(|&p| self.verdict(p)).collect();
-        if verdicts.contains(&Verdict::Fail) {
-            Verdict::Fail
-        } else if verdicts.contains(&Verdict::Unknown) {
-            Verdict::Unknown
-        } else {
-            Verdict::Pass
+        for property in Property::ALL {
+            match self.verdict(property) {
+                Verdict::Pass => {}
+                Verdict::Fail => return GraphConclusion::Rejected,
+                Verdict::Unknown => conclusion = GraphConclusion::Unknown,
+            }
         }
+
+        conclusion
     }
 }

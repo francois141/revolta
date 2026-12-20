@@ -8,7 +8,7 @@ use revolta_graph::PrefixViolation;
 use revolta_graph::{
     ArrivalOrdering, ContributionKind, Delta, EventGraph, EventId, EventKind, ThreadIdx,
 };
-use revolta_graph::{GraphConclusion, Property};
+use revolta_graph::{GraphConclusion, Property, Verdict};
 use revolta_ptx_analysis::{ArrayDef, ArrayKind, ParamValue, PtxAnalysisConfig};
 
 use common::*;
@@ -106,10 +106,11 @@ fn test_announcements_unordered_before_another_threads_arrival_are_rejected() {
             ordering: ArrivalOrdering::Release,
         }
     );
-    let GraphConclusion::Rejected { failed, .. } = report.conclusion() else {
-        panic!("{:?}", report.conclusion());
-    };
-    assert_eq!(failed[0].property, Property::Prefixes);
+    assert_eq!(report.conclusion(), GraphConclusion::Rejected);
+    let first_failure = Property::ALL
+        .into_iter()
+        .find(|&property| report.verdict(property) == Verdict::Fail);
+    assert_eq!(first_failure, Some(Property::Prefixes));
 }
 
 /// The same copies announced by the thread that arrives, after both announcements.

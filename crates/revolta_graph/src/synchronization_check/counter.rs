@@ -1,7 +1,3 @@
-//! The counted synchronization objects, which reuse one counter across generations, and the
-//! contributions that move it. How far each moves it is the producer's declaration (a `PREFIX`
-//! check's deltas), not the graph's.
-
 use std::collections::{BTreeMap, HashSet};
 
 use crate::{
@@ -20,6 +16,7 @@ impl CounterUpdates {
             .filter(|update| !update.delta.is_zero())
             .map(|update| (update.generation, update.event))
             .collect();
+
         Self { labeled }
     }
 
@@ -35,6 +32,7 @@ impl CounterUpdates {
 
     pub fn moves(&self, g: GenerationId, contribution: &Contribution) -> bool {
         let labeled = || self.labeled.contains(&(g, contribution.event));
+
         match contribution.kind {
             ContributionKind::Blocking | ContributionKind::Exited => true,
             ContributionKind::Arrival { count, .. } => count != 0 || labeled(),
@@ -46,6 +44,7 @@ impl CounterUpdates {
 
 pub fn sequences(graph: &EventGraph) -> BTreeMap<SyncObjectId, Vec<GenerationId>> {
     let mut by_object = BTreeMap::<SyncObjectId, Vec<GenerationId>>::new();
+
     for (g, generation) in graph.generations().iter() {
         match graph.object(generation.object).counter {
             GenerationCounter::None => continue,
@@ -60,5 +59,6 @@ pub fn sequences(graph: &EventGraph) -> BTreeMap<SyncObjectId, Vec<GenerationId>
             (!pre_init, generation.index)
         });
     }
+
     by_object
 }

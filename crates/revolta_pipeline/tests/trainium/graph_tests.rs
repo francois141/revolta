@@ -555,11 +555,7 @@ fn nki_graphs_of_aborted_runs_end_at_the_failing_instruction() {
             _ => None,
         });
     assert_eq!(last.max(), Some(2));
-    let conclusion = check_graph(&graph).conclusion();
-    assert!(
-        matches!(conclusion, GraphConclusion::Unknown { .. }),
-        "{conclusion:?}"
-    );
+    assert_eq!(check_graph(&graph).conclusion(), GraphConclusion::Unknown);
 }
 
 /// One kernel of the policy table: its fixture or sample and its lowered form.

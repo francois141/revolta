@@ -1,32 +1,61 @@
-//! `BEFORE(k1, k2)`: every event labeled `k1` precedes every event labeled `k2` in scope (PTX:
-//! each `tcgen05.alloc` before every `relinquish_alloc_permit`, a `tcgen05.dealloc` before the
-//! reallocation of its columns).
-//!
-//! ```text
-//! for all b labeled k2, actors with events labeled k1 in scope with b:
-//!     a <- the actor's latest such event
-//!     if not a <_H b then VIOLATION(a, b)
-//! ```
-//!
-//! An actor's latest event covers its earlier ones (see [`super::ordered`]); one later than
-//! `b` in the trace cannot precede it, so it is the violation.
+use super::scope::{InScope, by_actor};
+use super::{Builtin, Check, CustomCheck, Label, check::Outcome, labels::key};
+use crate::{CheckId, happens_before::HappensBefore};
 
-use crate::{BeforeKeys, CustomCheck};
+// =================================================================
+// Labels
+// =================================================================
 
-use crate::custom_rules::Outcome;
-use crate::custom_rules::scope::{InScope, by_actor};
-use crate::happens_before::HappensBefore;
+/// Each `first` must precede every other event labeled `second` in scope.
+#[derive(Debug, Clone, Copy)]
+pub struct Before;
 
-pub(crate) fn check(order: &HappensBefore<'_>, check: &CustomCheck, keys: BeforeKeys) -> Outcome {
-    let graph = order.graph();
-    let firsts = InScope::new(graph, check.scope, check.events(keys.first));
-    let mut outcome = Outcome::default();
-    for &b in check.events(keys.second) {
-        let view = order.view(b);
-        for events in by_actor(graph, firsts.with(graph, b)).into_values() {
-            let latest = *events.last().expect("an actor has events");
-            outcome.record(view.precedes(latest), latest, Some(b));
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BeforeKeys {
+    pub first: Label,
+    pub second: Label,
+}
+
+impl BeforeKeys {
+    pub(crate) fn of(check: CheckId) -> BeforeKeys {
+        BeforeKeys {
+            first: key(check, 0),
+            second: key(check, 1),
         }
     }
+}
+
+impl Check for Before {
+    type Keys = BeforeKeys;
+
+    fn register(self, check: CheckId) -> (Builtin, BeforeKeys) {
+        (Builtin::Before, BeforeKeys::of(check))
+    }
+}
+
+// =================================================================
+// Verification
+// =================================================================
+
+pub(super) fn check(order: &HappensBefore<'_>, check: &CustomCheck, keys: BeforeKeys) -> Outcome {
+    let graph = order.graph();
+
+    let first_events = InScope::new(graph, check.scope, check.events(keys.first));
+    let mut outcome = Outcome::default();
+
+    for &second_event in check.events(keys.second) {
+        let second_event_view = order.view(second_event);
+
+        for events in by_actor(graph, first_events.with(graph, second_event)).into_values() {
+            let first_event = *events.last().expect("an actor has events");
+
+            outcome.record(
+                second_event_view.precedes(first_event),
+                first_event,
+                Some(second_event),
+            );
+        }
+    }
+
     outcome
 }

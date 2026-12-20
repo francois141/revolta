@@ -5,7 +5,7 @@ edition.workspace = true
 
 [features]
 default = []
-logging = ["revolta_common/logging"]  # Full logging when enabled
+logging = ["revolta_common/logging"]
 
 [dependencies]
 revolta_common.workspace = true

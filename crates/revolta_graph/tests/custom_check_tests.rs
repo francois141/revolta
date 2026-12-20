@@ -1,6 +1,3 @@
-//! A custom check as a producer states it: register a builtin, label events with its keys, and
-//! `check_graph` enforces it. No ISA is involved.
-
 use revolta_graph::{
     ArrivalOrdering, BarrierArrivals, Before, CellLocation, Column, ConflictKind, ContributionKind,
     Delta, Effect, EventGraph, EventKind, Footprint, GenerationCounter, GenerationEvidence,
@@ -36,6 +33,7 @@ fn two_threads() -> GraphBuilder {
             span: None,
         }],
     };
+
     GraphBuilder::new(provenance, 2)
 }
 
@@ -44,6 +42,7 @@ fn writes_in_one_group_commute_without_ordering_the_threads() {
     let mut b = two_threads();
     let group = b.commuting_group("merge", "merge(bits)");
     let write = word(Effect::CommutingWrite(group));
+
     let first = b.ordinary_thread_access(ThreadIdx(0), PC, write);
     b.ordinary_thread_access(ThreadIdx(1), PC, write);
     b.exit(ThreadIdx(0), PC);
@@ -76,6 +75,7 @@ fn separate_groups_with_identical_names_still_conflict() {
     let [race] = report.conflicts.violations() else {
         panic!("expected one cross-group race, got {:?}", report.conflicts);
     };
+
     assert_eq!(race.kind, ConflictKind::WriteWrite);
     assert_eq!((race.earlier, race.later), (a, c));
 }
@@ -92,6 +92,7 @@ fn commuting_writes_conflict_with_reads_and_ordinary_writes() {
     let second = b.ordinary_thread_access(ThreadIdx(1), PC, update);
     let later_read = b.ordinary_thread_access(ThreadIdx(0), PC, word(Effect::Read));
     let store = b.ordinary_thread_access(ThreadIdx(0), PC, write);
+
     b.exit(ThreadIdx(0), PC);
     b.exit(ThreadIdx(1), PC);
 
@@ -102,6 +103,7 @@ fn commuting_writes_conflict_with_reads_and_ordinary_writes() {
         .iter()
         .map(|r| (r.kind, r.earlier, r.later))
         .collect();
+
     assert_eq!(
         races,
         [
@@ -120,6 +122,7 @@ fn separation_depends_on_counter_reuse_for_the_same_kind_of_object() {
         let kind = GenerationKind::Barrier {
             arrivals: BarrierArrivals::Count(1),
         };
+
         let arrival = ContributionKind::Arrival {
             count: 1,
             ordering: ArrivalOrdering::Release,
@@ -136,6 +139,7 @@ fn separation_depends_on_counter_reuse_for_the_same_kind_of_object() {
         b.exit(ThreadIdx(1), PC);
 
         let report = check_graph(&b.finish(Terminal::Completed));
+
         match counter {
             GenerationCounter::None => assert_eq!(report.conclusion(), GraphConclusion::Verified),
             GenerationCounter::Reusable => assert_eq!(
@@ -163,11 +167,13 @@ fn tracking_a_completion_again_does_not_repeat_its_counter_delta() {
         count: 1,
         ordering: ArrivalOrdering::Release,
     };
+
     let start = b.contribute(ThreadIdx(0), PC, first, arrival);
     let announced = Delta {
         arrivals: -1,
         bytes: 16,
     };
+
     b.label_update(start, prefix.update, first, announced);
 
     let op = b.async_issue(ThreadIdx(0), PC, "copy", "copy");
@@ -208,6 +214,7 @@ fn races_and_address_checks_require_a_shared_cell_in_the_same_grid() {
         rows: 512,
         cols: 100_000,
     };
+
     static OUTPUT: Grid = Grid {
         name: "output",
         ..INPUT
@@ -215,6 +222,7 @@ fn races_and_address_checks_require_a_shared_cell_in_the_same_grid() {
 
     let mut b = two_threads();
     let keys = b.add_check("cell order", Before, Scope::Address);
+
     let write = OrdinaryAccess {
         space: Space::Grid(&INPUT),
         footprint: Footprint::Rectangle(Rectangle {
@@ -225,6 +233,7 @@ fn races_and_address_checks_require_a_shared_cell_in_the_same_grid() {
         }),
         effect: Effect::Write(StoredValue::Opaque),
     };
+
     let first = b.ordinary_thread_access(ThreadIdx(0), PC, write);
     b.label(first, keys.first);
 
@@ -235,15 +244,18 @@ fn races_and_address_checks_require_a_shared_cell_in_the_same_grid() {
             col,
             cols: 1,
         };
+
         let access = OrdinaryAccess {
             space: Space::Grid(grid),
             footprint: Footprint::Rectangle(rect),
             effect: Effect::Read,
         };
+
         let event = b.ordinary_thread_access(ThreadIdx(1), PC, access);
         b.label(event, keys.second);
         event
     };
+
     read(&OUTPUT, Row(256), Column(65_536));
     read(&INPUT, Row(257), Column(65_536));
     read(&INPUT, Row(256), Column(65_537));
@@ -252,11 +264,13 @@ fn races_and_address_checks_require_a_shared_cell_in_the_same_grid() {
     b.exit(ThreadIdx(0), PC);
     b.exit(ThreadIdx(1), PC);
     let graph = b.finish(Terminal::Completed);
+
     assert_eq!(
         graph.property(first, &Key::SPACE),
         Some(Value::text("input"))
     );
     assert_eq!(graph.property(first, &Key::ADDRESS), None);
+
     assert!(
         graph
             .dump()
@@ -267,11 +281,13 @@ fn races_and_address_checks_require_a_shared_cell_in_the_same_grid() {
     let [race] = report.conflicts.violations() else {
         panic!("expected one race, got {:?}", report.conflicts);
     };
+
     let cell = CellLocation {
         grid: &INPUT,
         row: Row(256),
         col: Column(65_536),
     };
+
     assert_eq!(race.location, Location::Cell(cell));
     assert_eq!(race.location.space(), Space::Grid(&INPUT));
     assert_eq!(race.kind, ConflictKind::WriteRead);
@@ -283,6 +299,7 @@ fn races_and_address_checks_require_a_shared_cell_in_the_same_grid() {
         first,
         second: Some(second),
     };
+
     assert_eq!(report.rules.violations(), [expected]);
 }
 
@@ -324,6 +341,7 @@ fn custom_events_match_by_label_without_memory_effects() {
         first,
         second: Some(second),
     };
+
     assert_eq!(check_graph(&graph).rules.violations(), [expected]);
 }
 
@@ -359,6 +377,7 @@ fn write_then_async_read(fences: impl IntoIterator<Item = Fence>) -> (EventGraph
     );
     let arrivals = BarrierArrivals::AllThreads;
     let g = b.open_generation(bar, 0, GenerationKind::Barrier { arrivals });
+
     for t in 0..2 {
         b.contribute(ThreadIdx(t), PC, g, ContributionKind::Blocking);
     }
@@ -381,15 +400,18 @@ fn write_then_async_read(fences: impl IntoIterator<Item = Fence>) -> (EventGraph
         first: write,
         second: Some(read),
     };
+
     (b.finish(Terminal::Completed), unfenced)
 }
 
 #[test]
 fn a_through_check_needs_a_labeled_fence_covering_the_read() {
     let at = |space, addr| Fence::Limited(Region::bytes(space, addr, 4));
+
     for missing in [Fence::Unlabeled, at(Space::Shared, 4), at(Space::Global, 0)] {
         let (graph, unfenced) = write_then_async_read([missing]);
         let report = check_graph(&graph);
+
         assert_eq!(report.conflicts.violations(), [], "the barrier orders them");
         assert_eq!(report.rules.violations(), [unfenced]);
     }
@@ -441,6 +463,7 @@ fn the_same_event_can_cover_different_regions_in_two_through_checks() {
         first,
         second: Some(second),
     };
+
     assert_eq!(check_graph(&graph).rules.violations(), [violation]);
 }
 
@@ -451,6 +474,7 @@ fn regions_are_specific_to_each_via_step() {
         via: vec![Placement::OnFirst, Placement::OnSecond],
     };
     let keys = b.add_check("marker order", through, Scope::Address);
+
     let marker = b.custom_event(ThreadIdx(0), PC, "marker", "marker");
 
     let left = Region::bytes(Space::Global, 0, 4);
@@ -473,6 +497,7 @@ fn relabeling_cannot_silently_broaden_a_region() {
         via: vec![Placement::Anywhere],
     };
     let keys = b.add_check("marker order", through, Scope::Address);
+
     let marker = b.custom_event(ThreadIdx(0), PC, "marker", "marker");
     b.label_region(marker, keys.via[0], Region::bytes(Space::Global, 0, 4));
     b.label(marker, keys.via[0]);
