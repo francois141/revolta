@@ -1,12 +1,11 @@
-//! Parse, instantiate, unfold, and check array footprints for specs.
+//! Parse, instantiate, unfold, and check output footprints for specifications.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
-use revolta_common::span::Span;
 use revolta_expr::SymbolicOutputs;
 use revolta_expr::lower::Lowering;
-use revolta_spec::{InstantiateErrorKind, OutputSpec, SpecEnv, SpecError};
+use revolta_spec::{InstantiateErrorKind, OutputSpec, ParseError, SpecEnv, SpecError};
 
 #[derive(Debug)]
 pub enum InvalidSpec {
@@ -19,18 +18,16 @@ pub enum InvalidSpec {
 pub(crate) struct Spec {
     env: SpecEnv,
     outputs: Vec<OutputSpec>,
-
-    // Output array names in declaration order.
     pub(crate) arrays: Vec<String>,
 }
 
 pub(crate) enum SpecBuildError {
-    Parse { message: String, span: Option<Span> },
+    Parse(ParseError),
     Invalid(InvalidSpec),
 }
 
 pub(crate) enum IndexCheckError {
-    Footprint(String),
+    Spec(SpecError),
     Mismatch {
         array: String,
         unwritten: Vec<u64>,
@@ -39,17 +36,12 @@ pub(crate) enum IndexCheckError {
 }
 
 impl Spec {
-    pub(crate) fn parse_and_instantiate_spec(
+    pub(crate) fn parse(
         spec_text: &str,
         dims: &HashMap<String, u64>,
     ) -> Result<Self, SpecBuildError> {
-        let parsed_spec =
-            revolta_spec::parse_spec(spec_text).map_err(|err| SpecBuildError::Parse {
-                message: err.error.to_string(),
-                span: err.span,
-            })?;
-
-        let (env, outputs) = revolta_spec::instantiate(&parsed_spec, dims)
+        let parsed = revolta_spec::parse_spec(spec_text).map_err(SpecBuildError::Parse)?;
+        let (env, outputs) = revolta_spec::instantiate(&parsed, dims)
             .map_err(|err| SpecBuildError::Invalid(InvalidSpec::Instantiate(err)))?;
 
         let arrays: Vec<String> = outputs.iter().map(|output| output.array.clone()).collect();
@@ -68,19 +60,18 @@ impl Spec {
         &self,
         kernel_outputs: &SymbolicOutputs,
     ) -> Result<(), IndexCheckError> {
-        let footprint = revolta_spec::footprint(&self.outputs, &self.env)
-            .map_err(|err| IndexCheckError::Footprint(format!("building spec: {err}")))?;
+        let footprint =
+            revolta_spec::footprint(&self.outputs, &self.env).map_err(IndexCheckError::Spec)?;
 
-        // Compare expected spec indices against kernel-written indices for each output array.
         for array_name in &self.arrays {
-            let expected_indices: BTreeSet<u64> = footprint
+            let expected: BTreeSet<u64> = footprint
                 .iter()
                 .find(|(array, _)| array == array_name)
                 .into_iter()
                 .flat_map(|(_, indices)| indices.iter().copied())
                 .collect();
 
-            let written_indices: BTreeSet<u64> = kernel_outputs
+            let written: BTreeSet<u64> = kernel_outputs
                 .outputs
                 .iter()
                 .find(|(array, _)| array == array_name)
@@ -88,14 +79,8 @@ impl Spec {
                 .flat_map(|(_, elements)| elements.iter().map(|&(index, _)| index))
                 .collect();
 
-            let unwritten: Vec<u64> = expected_indices
-                .difference(&written_indices)
-                .copied()
-                .collect();
-            let unexpected: Vec<u64> = written_indices
-                .difference(&expected_indices)
-                .copied()
-                .collect();
+            let unwritten: Vec<u64> = expected.difference(&written).copied().collect();
+            let unexpected: Vec<u64> = written.difference(&expected).copied().collect();
             if !unwritten.is_empty() || !unexpected.is_empty() {
                 return Err(IndexCheckError::Mismatch {
                     array: array_name.clone(),
@@ -108,13 +93,12 @@ impl Spec {
         Ok(())
     }
 
-    pub(crate) fn unfold_spec_to_symbolic_outputs(
+    pub(crate) fn unfold(
         &self,
-        sample_limit: Option<u64>,
+        sample: u64,
         lowering: Lowering,
     ) -> Result<SymbolicOutputs, SpecError> {
-        let unfolded = revolta_spec::unfold(&self.outputs, &self.env, sample_limit.unwrap_or(0))?;
-        Ok(unfolded.lower_as(lowering)?)
+        Ok(revolta_spec::unfold(&self.outputs, &self.env, sample)?.lower_as(lowering)?)
     }
 }
 

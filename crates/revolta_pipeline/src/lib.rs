@@ -25,14 +25,15 @@ pub use verify::{verify_kernel_canonical, verify_kernel_lean, verify_race};
 pub use input::{KernelInput, LaunchSource, SpecInput, SpecSource};
 
 pub use backend::{
-    CanonicalBackend, CanonicalSolution, Element, EquivalenceVerdict, Equivalent, LeanBackend,
-    LeanChallenge, LeanProver, LeanSolution, NotProved, check_equivalence,
+    CanonicalBackend, CanonicalCheckError, CanonicalCoverage, CanonicalSolution, Element,
+    LeanBackend, LeanProver, LeanSolution, check_equivalence,
 };
+pub use revolta_lean::LeanModule;
 
 pub use frontend::Isa;
 pub use render::{DEFAULT_OUTPUTS_SHOWN, ListedChecks};
 pub use result::{AnalyzedKernel, KernelVerification, StageTimes};
 
-pub use error::{LocatedParseError, PipelineError, SourcePosition};
+pub use error::{EquivalenceFailure, LocatedParseError, PipelineError, SourcePosition};
 pub use frontend::FrontendError;
 pub use spec::InvalidSpec;

@@ -576,7 +576,7 @@ fn against_spec(
     kernel: &Kernel,
     spec: &str,
     options: EquivCheckOptions,
-) -> revolta_pipeline::EquivalenceVerdict {
+) -> Result<revolta_pipeline::CanonicalCoverage, revolta_pipeline::CanonicalCheckError> {
     let actual = run(name, kernel);
     let dims = std::collections::HashMap::from([("N".to_string(), 1)]);
     let reference = revolta_spec::extract_expressions_from_spec(spec, &dims)
@@ -596,18 +596,14 @@ fn test_cuda_accurate_expf_requires_activation_rewrites() {
     };
     let check = |options| against_spec("cuda_accurate_expf_is_exp", &kernel, EXP_SPEC, options);
 
-    assert_eq!(
+    assert!(matches!(
         check(EquivCheckOptions::default()),
-        Err(revolta_pipeline::NotProved::Unproven {
-            elements: vec![("out".into(), 0)]
-        })
-    );
+        Err(revolta_pipeline::CanonicalCheckError::Inconclusive { elements })
+            if elements == vec![("out".into(), 0)]
+    ));
     assert_eq!(
-        check(with_rewrites()),
-        Ok(revolta_pipeline::Equivalent {
-            checked: 1,
-            total: 1
-        })
+        check(with_rewrites()).unwrap(),
+        revolta_pipeline::CanonicalCoverage::Full { total: 1 }
     );
 }
 
@@ -625,12 +621,11 @@ fn test_cuda_expf_without_split_low_half_is_not_exp() {
         EXP_SPEC,
         with_rewrites(),
     );
-    assert_eq!(
+    assert!(matches!(
         verdict,
-        Err(revolta_pipeline::NotProved::Refuted {
-            elements: vec![("out".into(), 0)]
-        })
-    );
+        Err(revolta_pipeline::CanonicalCheckError::Refuted { refuted, unproven })
+            if refuted == vec![("out".into(), 0)] && unproven.is_empty()
+    ));
 }
 
 /// `expf(2 x)`: the rewrite recovers the argument's constant exactly, `exp(2 x)`.
@@ -647,11 +642,9 @@ fn test_cuda_accurate_expf_of_a_scaled_argument() {
             &kernel,
             spec,
             with_rewrites()
-        ),
-        Ok(revolta_pipeline::Equivalent {
-            checked: 1,
-            total: 1
-        })
+        )
+        .unwrap(),
+        revolta_pipeline::CanonicalCoverage::Full { total: 1 }
     );
 }
 
@@ -670,11 +663,9 @@ fn test_ex2_product_is_not_accurate_expf() {
             &kernel,
             spec,
             with_rewrites()
-        ),
-        Ok(revolta_pipeline::Equivalent {
-            checked: 1,
-            total: 1
-        })
+        )
+        .unwrap(),
+        revolta_pipeline::CanonicalCoverage::Full { total: 1 }
     );
 }
 
@@ -697,10 +688,8 @@ fn test_masked_logit_bits_are_minus_infinity() {
             &kernel,
             spec,
             EquivCheckOptions::default()
-        ),
-        Ok(revolta_pipeline::Equivalent {
-            checked: 1,
-            total: 1
-        })
+        )
+        .unwrap(),
+        revolta_pipeline::CanonicalCoverage::Full { total: 1 }
     );
 }

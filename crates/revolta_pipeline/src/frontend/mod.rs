@@ -22,16 +22,18 @@ pub enum Isa {
 
 #[derive(Debug)]
 pub enum FrontendError {
+    NoDefaultKernel { found: Vec<String> },
+    Launch(String),
+    Analysis(String),
+}
+
+pub(crate) enum FrontendFailure {
     Parse {
         title: String,
         message: Option<String>,
         span: Option<Span>,
     },
-    NoDefaultKernel {
-        found: Vec<String>,
-    },
-    Launch(String),
-    Analysis(String),
+    Frontend(FrontendError),
 }
 
 pub(crate) struct KernelExecution {
@@ -59,12 +61,18 @@ impl Isa {
         source: &str,
         kernel: Option<&str>,
         launch: &Map<String, Value>,
-    ) -> Result<KernelExecution, FrontendError> {
+    ) -> Result<KernelExecution, FrontendFailure> {
         match self {
             Isa::Ptx => ptx::execute(source, kernel, launch),
             Isa::Amd => amd::execute(source, kernel, launch),
             Isa::Trainium => nki::execute(source, kernel, launch),
         }
+    }
+}
+
+impl From<FrontendError> for FrontendFailure {
+    fn from(error: FrontendError) -> Self {
+        Self::Frontend(error)
     }
 }
 
@@ -81,12 +89,6 @@ impl fmt::Display for Isa {
 impl fmt::Display for FrontendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Parse {
-                title,
-                message: Some(message),
-                ..
-            } => write!(f, "{title}: {message}"),
-            Self::Parse { title, .. } => write!(f, "{title}"),
             Self::NoDefaultKernel { found } if found.is_empty() => {
                 write!(f, "the source defines no kernel to default to; name one")
             }
@@ -104,7 +106,7 @@ impl fmt::Display for FrontendError {
 
 impl std::error::Error for FrontendError {}
 
-fn select_kernel_name(
+pub(super) fn select_kernel_name(
     kernel: Option<&str>,
     defined: impl FnOnce() -> Vec<String>,
 ) -> Result<String, FrontendError> {

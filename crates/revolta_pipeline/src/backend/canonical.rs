@@ -1,29 +1,54 @@
 //! Canonical equivalence backend using `revolta_equivalence` and activation rewrites.
 
+use std::fmt;
 use std::time::{Duration, Instant};
 
 use revolta_common::logging::info;
 use revolta_common::timing::timed;
 use revolta_equivalence::check::{
-    EquivCheckOptions, EquivCheckReport, EquivOutcome, check_output_equivalence_with,
+    EquivCheckError, EquivCheckOptions, EquivCheckReport, EquivOutcome,
+    check_output_equivalence_with,
 };
 use revolta_equivalence::numeric::verify_verdict;
 use revolta_expr::SymbolicOutputs;
 use revolta_expr::lower::Lowering;
 use revolta_expr::symbolic_simplified::rewrite;
+use revolta_spec::SpecError;
 
-use super::{Backend, Element, EquivalenceVerdict, Equivalent, NotProved};
+use super::Backend;
 use crate::spec::Spec;
+
+/// An output element, identified by array name and flat index.
+pub type Element = (String, u64);
 
 #[derive(Debug, Clone, Default)]
 pub struct CanonicalBackend {
     pub options: EquivCheckOptions,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CanonicalCoverage {
+    Full { total: u64 },
+    Sampled { checked: u64, total: u64 },
+}
+
 #[derive(Debug)]
 pub struct CanonicalSolution {
+    pub coverage: CanonicalCoverage,
     pub equiv_report: EquivCheckReport,
     pub(crate) prep_times: PrepTimes,
+}
+
+#[derive(Debug)]
+pub enum CanonicalCheckError {
+    Refuted {
+        refuted: Vec<Element>,
+        unproven: Vec<Element>,
+    },
+    Inconclusive {
+        elements: Vec<Element>,
+    },
+    Equiv(EquivCheckError),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -32,9 +57,14 @@ pub(crate) struct PrepTimes {
     pub(crate) rewrite: Duration,
 }
 
+pub(crate) enum CanonicalSolveError {
+    Spec(SpecError),
+    Check(CanonicalCheckError),
+}
+
 impl CanonicalBackend {
-    pub fn with_sample_limit(mut self, limit: Option<u64>) -> Self {
-        self.options.sample = limit.unwrap_or(0);
+    pub fn with_sample(mut self, sample: u64) -> Self {
+        self.options.sample = sample;
         self
     }
 
@@ -49,8 +79,58 @@ impl CanonicalBackend {
     }
 }
 
+impl fmt::Display for CanonicalCoverage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Full { total } => {
+                write!(f, "all {total} compared elements proved equivalent")
+            }
+            Self::Sampled { checked, total } => write!(
+                f,
+                "{checked} of {total} elements compared (sampled), each proved equivalent"
+            ),
+        }
+    }
+}
+
+impl fmt::Display for CanonicalCheckError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refuted { refuted, unproven } => {
+                write!(
+                    f,
+                    "{} element(s) refuted by a numeric counterexample{}",
+                    refuted.len(),
+                    format_first_element(refuted.first().map(|(a, i)| (a.as_str(), *i)))
+                )?;
+
+                if !unproven.is_empty() {
+                    write!(
+                        f,
+                        "; {} additional element(s) not proved and not refuted{}",
+                        unproven.len(),
+                        format_first_element(unproven.first().map(|(a, i)| (a.as_str(), *i)))
+                    )?;
+                }
+
+                Ok(())
+            }
+            Self::Inconclusive { elements } => write!(
+                f,
+                "{} element(s) not proved equivalent and not refuted{}",
+                elements.len(),
+                format_first_element(elements.first().map(|(a, i)| (a.as_str(), *i)))
+            ),
+            Self::Equiv(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for CanonicalCheckError {}
+
 impl Backend for CanonicalBackend {
     type Solution = CanonicalSolution;
+    type Error = CanonicalSolveError;
 
     const LOWERING: Lowering = Lowering::Folded;
 
@@ -58,10 +138,9 @@ impl Backend for CanonicalBackend {
         &self,
         kernel: &mut SymbolicOutputs,
         spec: &Spec,
-    ) -> Result<CanonicalSolution, NotProved> {
+    ) -> Result<CanonicalSolution, CanonicalSolveError> {
         let options = &self.options;
         let arrays = &spec.arrays;
-        let sample = (options.sample > 0).then_some(options.sample);
 
         let total_elements: u64 = kernel
             .outputs
@@ -70,46 +149,38 @@ impl Backend for CanonicalBackend {
             .map(|(_, elements)| elements.len() as u64)
             .sum();
 
-        let (baseline, unfold) =
-            timed(|| spec.unfold_spec_to_symbolic_outputs(sample, Self::LOWERING));
-        let baseline = baseline.map_err(|err| NotProved::Failed {
-            reason: format!("building spec: {err}"),
-        })?;
+        let (baseline, unfold) = timed(|| spec.unfold(options.sample, Self::LOWERING));
+        let baseline = baseline.map_err(CanonicalSolveError::Spec)?;
 
         // Temporarily truncate `kernel.outputs` to match the sampled spec prefix without cloning
         // the expression arena, then restore the full output list afterward.
-        let saved_outputs = sample.map(|limit| {
+        let saved_outputs = (options.sample > 0).then(|| {
             let original = kernel.outputs.clone();
 
             for (name, elements) in &mut kernel.outputs {
                 if arrays.contains(name) {
-                    elements.truncate(limit as usize);
+                    elements.truncate(options.sample as usize);
                 }
             }
 
             original
         });
 
-        let (decided, rewrite) =
+        let checked =
             check_symbolic_outputs(kernel, &baseline, arrays, options, Some(total_elements));
 
         if let Some(original) = saved_outputs {
             kernel.outputs = original;
         }
 
-        let equiv_report = decided?;
+        let (coverage, equiv_report, rewrite) = checked.map_err(CanonicalSolveError::Check)?;
         let prep_times = PrepTimes { unfold, rewrite };
 
         Ok(CanonicalSolution {
+            coverage,
             equiv_report,
             prep_times,
         })
-    }
-}
-
-impl CanonicalSolution {
-    pub fn is_fully_checked(&self) -> bool {
-        self.equiv_report.elements_checked == self.equiv_report.elements_total
     }
 }
 
@@ -119,9 +190,15 @@ pub fn check_equivalence(
     optimized: &SymbolicOutputs,
     arrays: &[String],
     options: &EquivCheckOptions,
-) -> EquivalenceVerdict {
-    let (decided, _) = check_symbolic_outputs(reference, optimized, arrays, options, None);
-    decided.map(|report| Equivalent::from_verified_report(&report))
+) -> Result<CanonicalCoverage, CanonicalCheckError> {
+    let (coverage, _, _) = check_symbolic_outputs(reference, optimized, arrays, options, None)?;
+    Ok(coverage)
+}
+
+pub(crate) fn format_first_element(element: Option<(&str, u64)>) -> String {
+    element.map_or(String::new(), |(array, index)| {
+        format!(", first {array}[{index}]")
+    })
 }
 
 fn check_symbolic_outputs(
@@ -130,7 +207,7 @@ fn check_symbolic_outputs(
     arrays: &[String],
     options: &EquivCheckOptions,
     total_elements: Option<u64>,
-) -> (Result<EquivCheckReport, NotProved>, Duration) {
+) -> Result<(CanonicalCoverage, EquivCheckReport, Duration), CanonicalCheckError> {
     info!("[equivalence] checking arrays {}", arrays.join(", "));
     let start = Instant::now();
 
@@ -145,16 +222,25 @@ fn check_symbolic_outputs(
     let left_outputs = left_rewritten.as_ref().unwrap_or(left_outputs);
     let right_outputs = right_rewritten.as_ref().unwrap_or(right_outputs);
 
-    let outcome = check_output_equivalence_with(left_outputs, right_outputs, arrays, options)
-        .map_err(|err| NotProved::Failed {
-            reason: err.to_string(),
-        })
+    let result = check_output_equivalence_with(left_outputs, right_outputs, arrays, options)
+        .map_err(CanonicalCheckError::Equiv)
         .and_then(|mut report| {
+            if let Some(total) = total_elements {
+                report.elements_total = total;
+            }
+
             let EquivOutcome::NotEquivalent { mismatches } = &report.outcome else {
-                if let Some(total) = total_elements {
-                    report.elements_total = total;
-                }
-                return Ok(report);
+                let coverage = if report.elements_checked == report.elements_total {
+                    CanonicalCoverage::Full {
+                        total: report.elements_total,
+                    }
+                } else {
+                    CanonicalCoverage::Sampled {
+                        checked: report.elements_checked,
+                        total: report.elements_total,
+                    }
+                };
+                return Ok((coverage, report, rewrite_time));
             };
 
             let mismatched_elements: Vec<Element> = mismatches
@@ -162,26 +248,22 @@ fn check_symbolic_outputs(
                 .map(|mismatch| (mismatch.array.clone(), mismatch.index))
                 .collect();
 
-            // Separate numeric counterexamples from unproven mismatches.
             let (refuted, unproven) =
                 refute_mismatches_numerically(left_outputs, right_outputs, &mismatched_elements);
             if refuted.is_empty() {
-                Err(NotProved::Unproven { elements: unproven })
+                Err(CanonicalCheckError::Inconclusive { elements: unproven })
             } else {
-                Err(NotProved::Refuted { elements: refuted })
+                Err(CanonicalCheckError::Refuted { refuted, unproven })
             }
         });
 
     let elapsed = start.elapsed().as_secs_f64();
-    match &outcome {
-        Ok(report) => info!(
-            "[equivalence] {} in {elapsed:.3}s",
-            Equivalent::from_verified_report(report)
-        ),
-        Err(reason) => info!("[equivalence] {reason} in {elapsed:.3}s"),
+    match &result {
+        Ok((coverage, _, _)) => info!("[equivalence] {coverage} in {elapsed:.3}s"),
+        Err(err) => info!("[equivalence] {err} in {elapsed:.3}s"),
     }
 
-    (outcome, rewrite_time)
+    result
 }
 
 fn refute_mismatches_numerically(

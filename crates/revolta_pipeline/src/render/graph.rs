@@ -29,14 +29,13 @@ impl AnalyzedKernel {
 
         out
     }
-
-    pub(crate) fn graph_conclusion_summary(&self) -> &'static str {
-        let (headline, _) = describe_conclusion(self.graph_report.conclusion());
-        headline
-    }
 }
 
-fn write_graph(out: &mut impl Write, kernel: &AnalyzedKernel, listed: ListedChecks) -> fmt::Result {
+pub(super) fn write_graph(
+    out: &mut impl Write,
+    kernel: &AnalyzedKernel,
+    listed: ListedChecks,
+) -> fmt::Result {
     let report = &kernel.graph_report;
     let (headline, failing_verdict) = describe_conclusion(report.conclusion());
 

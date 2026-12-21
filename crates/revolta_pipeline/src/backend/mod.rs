@@ -7,17 +7,24 @@ use crate::spec::Spec;
 
 mod canonical;
 mod lean;
-mod verdict;
 
-pub use canonical::{CanonicalBackend, CanonicalSolution, check_equivalence};
-pub use lean::{LeanBackend, LeanChallenge, LeanProver, LeanSolution};
-pub use verdict::{Element, EquivalenceVerdict, Equivalent, NotProved};
+pub use canonical::{
+    CanonicalBackend, CanonicalCheckError, CanonicalCoverage, CanonicalSolution, Element,
+    check_equivalence,
+};
+pub(crate) use canonical::{CanonicalSolveError, format_first_element};
+pub(crate) use lean::LeanSolveError;
+pub use lean::{LeanBackend, LeanProver, LeanSolution};
 
 pub(crate) trait Backend {
     type Solution;
+    type Error;
     const LOWERING: Lowering;
 
     // Implementations must leave `kernel` unchanged on return.
-    fn solve(&self, kernel: &mut SymbolicOutputs, spec: &Spec)
-    -> Result<Self::Solution, NotProved>;
+    fn solve(
+        &self,
+        kernel: &mut SymbolicOutputs,
+        spec: &Spec,
+    ) -> Result<Self::Solution, Self::Error>;
 }

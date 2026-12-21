@@ -5,11 +5,16 @@ use std::path::{Path, PathBuf};
 
 use revolta_common::report::position;
 use revolta_common::span::Span;
+use revolta_graph::GraphConclusion;
+use revolta_lean::{LeanError, LeanModule, LeanProof};
+use revolta_spec::SpecError;
 
-use crate::backend::NotProved;
-use crate::frontend::FrontendError;
+use crate::backend::{
+    CanonicalCheckError, CanonicalSolveError, LeanSolveError, format_first_element,
+};
+use crate::frontend::{FrontendError, FrontendFailure};
 use crate::result::AnalyzedKernel;
-use crate::spec::InvalidSpec;
+use crate::spec::{IndexCheckError, InvalidSpec};
 
 #[derive(Debug)]
 pub enum PipelineError {
@@ -29,18 +34,31 @@ pub enum PipelineError {
     Parse(Box<LocatedParseError>),
     InvalidSpec(InvalidSpec),
     Frontend(FrontendError),
-
-    /// Event-graph checks failed (race, deadlock, or undecided rule).
     GraphCheckFailed(Box<AnalyzedKernel>),
-
-    /// Graph checks passed, but outputs were not proved equal to the spec.
     EquivalenceFailed {
         kernel: Box<AnalyzedKernel>,
-        verdict: NotProved,
+        cause: EquivalenceFailure,
     },
 }
 
-/// Parse error with its optional file path and line/column position.
+#[derive(Debug)]
+pub enum EquivalenceFailure {
+    OutputsUnavailable(String),
+    Spec(SpecError),
+    IndexSetMismatch {
+        array: String,
+        unwritten: Vec<u64>,
+        unexpected: Vec<u64>,
+    },
+    Canonical(CanonicalCheckError),
+    LeanExtract(LeanError),
+    LeanProve(revolta_lean::Error),
+    LeanUnproved {
+        module: LeanModule,
+        proof: Box<LeanProof>,
+    },
+}
+
 #[derive(Debug)]
 pub struct LocatedParseError {
     pub title: String,
@@ -61,7 +79,6 @@ pub struct SourcePosition {
 }
 
 impl PipelineError {
-    /// Returns the analyzed kernel if execution reached graph checking.
     pub fn kernel(&self) -> Option<&AnalyzedKernel> {
         match self {
             Self::GraphCheckFailed(kernel) | Self::EquivalenceFailed { kernel, .. } => Some(kernel),
@@ -96,14 +113,51 @@ impl PipelineError {
         }))
     }
 
-    pub(crate) fn from_frontend_error(path: &Path, source: &str, error: FrontendError) -> Self {
-        match error {
-            FrontendError::Parse {
+    pub(crate) fn from_frontend(path: &Path, source: &str, failure: FrontendFailure) -> Self {
+        match failure {
+            FrontendFailure::Parse {
                 title,
                 message,
                 span,
             } => Self::from_parse_error(title, message, Some(path.into()), source, span, None),
-            other => Self::Frontend(other),
+            FrontendFailure::Frontend(error) => Self::Frontend(error),
+        }
+    }
+}
+
+impl From<IndexCheckError> for EquivalenceFailure {
+    fn from(error: IndexCheckError) -> Self {
+        match error {
+            IndexCheckError::Spec(err) => Self::Spec(err),
+            IndexCheckError::Mismatch {
+                array,
+                unwritten,
+                unexpected,
+            } => Self::IndexSetMismatch {
+                array,
+                unwritten,
+                unexpected,
+            },
+        }
+    }
+}
+
+impl From<CanonicalSolveError> for EquivalenceFailure {
+    fn from(error: CanonicalSolveError) -> Self {
+        match error {
+            CanonicalSolveError::Spec(err) => Self::Spec(err),
+            CanonicalSolveError::Check(err) => Self::Canonical(err),
+        }
+    }
+}
+
+impl From<LeanSolveError> for EquivalenceFailure {
+    fn from(error: LeanSolveError) -> Self {
+        match error {
+            LeanSolveError::Spec(err) => Self::Spec(err),
+            LeanSolveError::Extract(err) => Self::LeanExtract(err),
+            LeanSolveError::Prove(err) => Self::LeanProve(err),
+            LeanSolveError::Unproved { module, proof } => Self::LeanUnproved { module, proof },
         }
     }
 }
@@ -135,17 +189,48 @@ impl fmt::Display for PipelineError {
                 launch_spec_path.display()
             ),
             Self::Parse(located) => write!(f, "{located}"),
-            Self::InvalidSpec(e) => write!(f, "{e}"),
-            Self::Frontend(e) => write!(f, "{e}"),
-            Self::GraphCheckFailed(kernel) => f.write_str(kernel.graph_conclusion_summary()),
-            Self::EquivalenceFailed { verdict, .. } => {
-                write!(f, "the outputs are not proved equal to the spec: {verdict}")
-            }
+            Self::InvalidSpec(err) => write!(f, "{err}"),
+            Self::Frontend(err) => write!(f, "{err}"),
+            Self::GraphCheckFailed(kernel) => f.write_str(match kernel.graph_report.conclusion() {
+                GraphConclusion::Rejected => "the graph checks rejected the kernel",
+                _ => "the graph checks could not verify the kernel",
+            }),
+            Self::EquivalenceFailed { cause, .. } => write!(f, "{cause}"),
         }
     }
 }
 
 impl std::error::Error for PipelineError {}
+
+impl fmt::Display for EquivalenceFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OutputsUnavailable(reason) => write!(f, "kernel: {reason}"),
+            Self::Spec(err) => write!(f, "building spec: {err}"),
+            Self::IndexSetMismatch {
+                array,
+                unwritten,
+                unexpected,
+            } => write!(
+                f,
+                "{array} does not have the same set of indices ({} never written{}, \
+                 {} written outside it{})",
+                unwritten.len(),
+                format_first_element(unwritten.first().map(|&i| (array.as_str(), i))),
+                unexpected.len(),
+                format_first_element(unexpected.first().map(|&i| (array.as_str(), i)))
+            ),
+            Self::Canonical(err) => write!(f, "{err}"),
+            Self::LeanExtract(err) => write!(f, "no Lean statements: {err}"),
+            Self::LeanProve(err) => write!(f, "Lean prover: {err}"),
+            Self::LeanUnproved { module, proof } => {
+                write!(f, "{} Lean statement(s); {proof}", module.statements)
+            }
+        }
+    }
+}
+
+impl std::error::Error for EquivalenceFailure {}
 
 impl fmt::Display for LocatedParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -163,6 +248,8 @@ impl fmt::Display for LocatedParseError {
                 None => write!(f, "\n  --> line {line}, column {column}")?,
             }
             write!(f, "\n  | {}\n  | {caret_padding}^", pos.line_text)?;
+        } else if let Some(path) = &self.path {
+            write!(f, "\n  --> {}", path.display())?;
         }
 
         match &self.note {

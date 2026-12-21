@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use revolta_amd_analysis::OutputType::F32;
 use revolta_amd_analysis::{ArrayDef, ArrayKind, Element};
 use revolta_equivalence::check::EquivCheckOptions;
-use revolta_pipeline::{EquivalenceVerdict, Equivalent, NotProved, check_equivalence};
+use revolta_pipeline::{CanonicalCheckError, CanonicalCoverage, check_equivalence};
 
 use crate::common;
 
@@ -26,7 +26,7 @@ fn check_gemm(
     dims: [u64; 3],
     kernarg: &[u8],
     spec: &str,
-) -> EquivalenceVerdict {
+) -> Result<CanonicalCoverage, CanonicalCheckError> {
     let arrays = gemm_arrays(dims);
     check_gemm_arrays(
         file,
@@ -51,7 +51,7 @@ fn check_gemm_arrays(
     arrays: &[ArrayDef],
     kernarg: &[u8],
     spec: &str,
-) -> EquivalenceVerdict {
+) -> Result<CanonicalCoverage, CanonicalCheckError> {
     let [m, n, k] = dims;
     let actual =
         check_amd(file, source, kernel_name, workitems, kernarg, arrays).verified_outputs();
@@ -71,7 +71,7 @@ fn check_gemm_arrays(
     )
 }
 
-fn check_matmul(input_bases: [u64; 2]) -> EquivalenceVerdict {
+fn check_matmul(input_bases: [u64; 2]) -> Result<CanonicalCoverage, CanonicalCheckError> {
     let kernarg = [input_bases[0], input_bases[1], C_BASE]
         .map(u64::to_le_bytes)
         .concat();
@@ -90,11 +90,8 @@ fn check_matmul(input_bases: [u64; 2]) -> EquivalenceVerdict {
 #[test]
 fn amd_matmul_matches_its_specification() {
     assert_eq!(
-        check_matmul([A_BASE, B_BASE]),
-        Ok(Equivalent {
-            checked: 64,
-            total: 64,
-        })
+        check_matmul([A_BASE, B_BASE]).unwrap(),
+        CanonicalCoverage::Full { total: 64 }
     );
 }
 
@@ -104,7 +101,10 @@ fn amd_matmul_with_swapped_input_arguments_is_refuted() {
     // Keep the array names fixed: this invocation computes B @ A instead of A @ B.
     let verdict = check_matmul([B_BASE, A_BASE]);
     assert!(
-        matches!(&verdict, Err(NotProved::Refuted { elements }) if !elements.is_empty()),
+        matches!(
+            &verdict,
+            Err(CanonicalCheckError::Refuted { refuted, .. }) if !refuted.is_empty()
+        ),
         "expected a confirmed difference, got {verdict:?}"
     );
 }
@@ -122,13 +122,7 @@ fn amd_mfma_matmul_matches_its_specification() {
         &kernarg,
         MATMUL_SPEC,
     );
-    assert_eq!(
-        verdict,
-        Ok(Equivalent {
-            checked: 1024,
-            total: 1024,
-        })
-    );
+    assert_eq!(verdict.unwrap(), CanonicalCoverage::Full { total: 1024 });
 }
 
 // Test one v_mfma_f32_16x16x32_bf16 over bf16 inputs, B stored transposed: all 256 outputs are
@@ -159,15 +153,9 @@ fn amd_bf16_mfma_matmul_matches_its_specification() {
         &kernarg,
         include_str!("../../../backend/revolta_equivalence/tests/specs/matmul_transposed.spec"),
     );
-    assert_eq!(
-        verdict,
-        Ok(Equivalent {
-            checked: 256,
-            total: 256,
-        })
-    );
+    assert_eq!(verdict.unwrap(), CanonicalCoverage::Full { total: 256 });
 }
-fn check_softmax(workitems: u32, dims: [u64; 2]) -> EquivalenceVerdict {
+fn check_softmax(workitems: u32, dims: [u64; 2]) -> Result<CanonicalCoverage, CanonicalCheckError> {
     // Run the compiled kernel, which normalizes groups of sixteen, at this workgroup size.
     let arrays = [
         ("input", A_BASE, ArrayKind::Input),
@@ -214,11 +202,8 @@ fn amd_softmax_matches_its_specification() {
         let workitems = rows * 16;
         let outputs = u64::from(workitems);
         assert_eq!(
-            check_softmax(workitems, [u64::from(rows), 16]),
-            Ok(Equivalent {
-                checked: outputs,
-                total: outputs,
-            }),
+            check_softmax(workitems, [u64::from(rows), 16]).unwrap(),
+            CanonicalCoverage::Full { total: outputs },
             "{rows} softmax rows"
         );
     }
@@ -229,7 +214,10 @@ fn amd_softmax_matches_its_specification() {
 fn amd_softmax_with_wrong_row_width_is_refuted() {
     let verdict = check_softmax(128, [16, 8]);
     assert!(
-        matches!(&verdict, Err(NotProved::Refuted { elements }) if !elements.is_empty()),
+        matches!(
+            &verdict,
+            Err(CanonicalCheckError::Refuted { refuted, .. }) if !refuted.is_empty()
+        ),
         "expected a confirmed difference, got {verdict:?}"
     );
 }

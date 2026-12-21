@@ -52,7 +52,7 @@ pub(crate) fn parse_solver_backend(
         )),
         "canonical" => {
             let solver = CanonicalBackend::default()
-                .with_sample_limit((canonical.sample > 0).then_some(canonical.sample))
+                .with_sample(canonical.sample)
                 .with_numeric_verification(canonical.verify_numeric)
                 .with_activation_rewrites(canonical.rewrites);
             Ok(SolverBackend::Canonical(solver))
@@ -84,13 +84,8 @@ fn build_lean_backend(py: Python<'_>, args: LeanArgs) -> PyResult<LeanBackend> {
         args.max_turns,
     )
     .map_err(to_revolta_error)?;
-    let prover = LeanProver::resolve_project_and_create_lean_prover(
-        output_dir,
-        args.lean_project.as_deref(),
-        agent,
-        tool_server,
-    )
-    .map_err(to_revolta_error)?;
+    let prover = LeanProver::new(output_dir, args.lean_project.as_deref(), agent, tool_server)
+        .map_err(to_revolta_error)?;
 
     LeanBackend::new(tolerance, input_bound, Some(prover)).map_err(to_revolta_error)
 }

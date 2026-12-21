@@ -6,17 +6,22 @@ use std::process::ExitCode;
 use revolta_pipeline::{verify_kernel_canonical, verify_kernel_lean, verify_race};
 
 use crate::cli::{KernelArgs, VerifyKernelArgs};
-use crate::error::{emit_error, report_pipeline_failure};
-use crate::output::{report_canonical_verified, report_lean_extracted, report_race_verified};
+use crate::error::{emit_error, report_output_error, report_pipeline_failure};
+use crate::output::{report_canonical_verified, report_lean_verified, report_race_verified};
 use crate::parse_kernel::{parse_canonical_backend, parse_kernel_input, parse_lean_backend};
 use crate::parse_spec::parse_spec_input;
 
 pub(crate) fn cmd_verify_race(args: KernelArgs, out: &mut dyn Write) -> io::Result<ExitCode> {
     let input = parse_kernel_input(&args);
 
-    match verify_race(&input) {
+    let output_result = match verify_race(&input) {
         Ok(kernel) => report_race_verified(out, &args, &kernel),
-        Err(err) => report_pipeline_failure(out, &args, err),
+        Err(err) => return report_pipeline_failure(out, &args, err),
+    };
+
+    match output_result {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(err) => report_output_error(out, err),
     }
 }
 
@@ -30,25 +35,30 @@ pub(crate) fn cmd_verify_kernel(
     };
     let input = parse_kernel_input(&args.kernel_args);
 
-    if args.use_lean {
+    let output_result = if args.use_lean {
         let backend = match parse_lean_backend(&args.lean_backend_args) {
             Ok(backend) => backend,
             Err(err) => return emit_error(out, &err),
         };
         match verify_kernel_lean(&input, &spec, &backend) {
-            Ok(verified) => report_lean_extracted(
+            Ok(verified) => report_lean_verified(
                 out,
                 &args.kernel_args,
                 args.lean_backend_args.output_path.as_deref(),
-                verified,
+                &verified,
             ),
-            Err(err) => report_pipeline_failure(out, &args.kernel_args, err),
+            Err(err) => return report_pipeline_failure(out, &args.kernel_args, err),
         }
     } else {
         let backend = parse_canonical_backend(&args.canonical_backend_args);
         match verify_kernel_canonical(&input, &spec, &backend) {
             Ok(verified) => report_canonical_verified(out, &args.kernel_args, &verified),
-            Err(err) => report_pipeline_failure(out, &args.kernel_args, err),
+            Err(err) => return report_pipeline_failure(out, &args.kernel_args, err),
         }
+    };
+
+    match output_result {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(err) => report_output_error(out, err),
     }
 }

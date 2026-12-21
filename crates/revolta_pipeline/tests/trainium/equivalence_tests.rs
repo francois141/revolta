@@ -8,7 +8,7 @@ use revolta_equivalence::check::EquivCheckOptions;
 use revolta_expr::SymbolicOutputs;
 use revolta_graph::GraphConclusion;
 use revolta_pipeline::{
-    CanonicalBackend, EquivalenceVerdict, Equivalent, KernelInput, LaunchSource, NotProved,
+    CanonicalBackend, CanonicalCheckError, CanonicalCoverage, KernelInput, LaunchSource,
     PipelineError, SpecInput, SpecSource, check_equivalence, verify_kernel_canonical, verify_race,
 };
 use revolta_trainium_analysis::frontend::ast::Kernel;
@@ -44,9 +44,11 @@ fn parse_tiled(source: &str, kernel: &str, tile_sizes: TileSizes, shape: &[u64])
 }
 use revolta_trainium_analysis::{evaluate, lower_kernel};
 
+type EquivalenceResult = Result<CanonicalCoverage, CanonicalCheckError>;
+
 /// Run `kernel` against `spec` at dims `[M, N, K]`, comparing the `out` array: the
 /// kernel is called with `a_t` of `[K, M]`, `b` of `[K, N]` and `out` of `[M, N]`.
-fn check(kernel: &str, spec: &str, [m, n, k]: [u64; 3]) -> EquivalenceVerdict {
+fn check(kernel: &str, spec: &str, [m, n, k]: [u64; 3]) -> EquivalenceResult {
     let shapes: [(&str, &[u64]); 3] = [("a_t", &[k, m]), ("b", &[k, n]), ("out", &[m, n])];
     let dims = [("M", m), ("N", n), ("K", k)];
     verdict(kernel, &shapes, spec, &dims, "out")
@@ -59,7 +61,7 @@ fn verdict(
     spec: &str,
     dims: &[(&str, u64)],
     array: &str,
-) -> EquivalenceVerdict {
+) -> EquivalenceResult {
     let parsed = parse_kernel(kernel, "kernel", shapes).unwrap();
     against_spec(&parsed, spec, dims, array, &EquivCheckOptions::default())
 }
@@ -71,7 +73,7 @@ fn against_spec(
     dims: &[(&str, u64)],
     array: &str,
     options: &EquivCheckOptions,
-) -> EquivalenceVerdict {
+) -> EquivalenceResult {
     let lowered = lower_kernel(parsed).unwrap();
     let actual = evaluate(&lowered).unwrap().lower().unwrap();
 
@@ -96,7 +98,7 @@ const SOFTMAX_SPEC: &str = include_str!("success/softmax.spec");
 
 /// `softmax_isa`'s instructions inline, on a 2 x 3 tile, against `softmax.spec` (`spec` at
 /// dims `P = 2`, `F = 3`).
-fn check_softmax(spec: &str) -> EquivalenceVerdict {
+fn check_softmax(spec: &str) -> EquivalenceResult {
     verdict(
         SOFTMAX,
         &[("x", &[2, 3])],
@@ -109,11 +111,8 @@ fn check_softmax(spec: &str) -> EquivalenceVerdict {
 #[test]
 fn nki_matmul_matches_its_specification() {
     assert_eq!(
-        check(MATMUL, MATMUL_SPEC, [2, 3, 4]),
-        Ok(Equivalent {
-            checked: 6,
-            total: 6,
-        })
+        check(MATMUL, MATMUL_SPEC, [2, 3, 4]).unwrap(),
+        CanonicalCoverage::Full { total: 6 }
     );
 }
 
@@ -135,8 +134,10 @@ fn nki_kernel_equal_to_its_spec_and_race_free_is_accepted() {
         &CanonicalBackend::default(),
     )
     .unwrap();
-    assert_eq!(verified.solution.equiv_report.elements_checked, 6);
-    assert_eq!(verified.solution.equiv_report.elements_total, 6);
+    assert_eq!(
+        verified.solution.coverage,
+        CanonicalCoverage::Full { total: 6 }
+    );
 }
 
 // Test that an NKI kernel whose two DMAs write one tile with no read between them is rejected
@@ -166,11 +167,8 @@ fn fixture(path: &str) -> KernelInput {
 #[test]
 fn nki_gemm_relu_matches_its_specification() {
     assert_eq!(
-        check(GEMM_RELU, GEMM_RELU_SPEC, [4, 4, 8]),
-        Ok(Equivalent {
-            checked: 16,
-            total: 16,
-        })
+        check(GEMM_RELU, GEMM_RELU_SPEC, [4, 4, 8]).unwrap(),
+        CanonicalCoverage::Full { total: 16 }
     );
 }
 
@@ -180,7 +178,10 @@ fn nki_gemm_relu_matches_its_specification() {
 fn nki_gemm_relu_against_the_unclamped_product_is_refuted() {
     let verdict = check(GEMM_RELU, MATMUL_SPEC, [4, 4, 8]);
     assert!(
-        matches!(&verdict, Err(NotProved::Refuted { elements }) if !elements.is_empty()),
+        matches!(
+            &verdict,
+            Err(CanonicalCheckError::Refuted { refuted, .. }) if !refuted.is_empty()
+        ),
         "expected a confirmed difference, got {verdict:?}"
     );
 }
@@ -188,11 +189,8 @@ fn nki_gemm_relu_against_the_unclamped_product_is_refuted() {
 #[test]
 fn nki_softmax_matches_its_specification() {
     assert_eq!(
-        check_softmax(SOFTMAX_SPEC),
-        Ok(Equivalent {
-            checked: 6,
-            total: 6,
-        })
+        check_softmax(SOFTMAX_SPEC).unwrap(),
+        CanonicalCoverage::Full { total: 6 }
     );
 }
 
@@ -204,7 +202,10 @@ fn nki_softmax_against_the_softmax_of_its_negated_input_is_refuted() {
         kernel_out[p, f] = exp(0.0 - x[p, f]) / sum(g in 0..F, exp(0.0 - x[p, g]));";
     let verdict = check_softmax(NEGATED);
     assert!(
-        matches!(&verdict, Err(NotProved::Refuted { elements }) if !elements.is_empty()),
+        matches!(
+            &verdict,
+            Err(CanonicalCheckError::Refuted { refuted, .. }) if !refuted.is_empty()
+        ),
         "expected a confirmed difference, got {verdict:?}"
     );
 }
@@ -222,11 +223,9 @@ fn nki_fused_softmax_matches_its_specification() {
             SOFTMAX_SPEC,
             &[("P", 2), ("F", 4)],
             "kernel_out",
-        ),
-        Ok(Equivalent {
-            checked: 8,
-            total: 8,
-        })
+        )
+        .unwrap(),
+        CanonicalCoverage::Full { total: 8 }
     );
 }
 
@@ -255,7 +254,7 @@ fn sampled(sample: u64) -> EquivCheckOptions {
 }
 
 /// Attention sample `kernel` against `spec`'s `kernel_out`, on its first `sample` outputs.
-fn check_attention(kernel: &str, spec: &str, sample: u64) -> EquivalenceVerdict {
+fn check_attention(kernel: &str, spec: &str, sample: u64) -> EquivalenceResult {
     let dims = [("D", 128), ("N", 128)];
     against_spec(
         &attention_kernel(kernel),
@@ -267,7 +266,7 @@ fn check_attention(kernel: &str, spec: &str, sample: u64) -> EquivalenceVerdict 
 }
 
 /// Attention samples `reference` and `other` against each other, kernel to kernel.
-fn check_attention_pair(reference: &str, other: &str, sample: u64) -> EquivalenceVerdict {
+fn check_attention_pair(reference: &str, other: &str, sample: u64) -> EquivalenceResult {
     let [reference, other] = [reference, other].map(|kernel| {
         let lowered = lower_kernel(&attention_kernel(kernel)).unwrap();
         evaluate(&lowered).unwrap().lower().unwrap()
@@ -280,11 +279,11 @@ fn check_attention_pair(reference: &str, other: &str, sample: u64) -> Equivalenc
 #[test]
 fn nki_attention_v2_matches_attention_on_its_first_row() {
     assert_eq!(
-        check_attention("attn_fwd_v2", ATTENTION_SPEC, 128),
-        Ok(Equivalent {
+        check_attention("attn_fwd_v2", ATTENTION_SPEC, 128).unwrap(),
+        CanonicalCoverage::Sampled {
             checked: 128,
             total: 16384,
-        })
+        }
     );
 }
 
@@ -292,11 +291,8 @@ fn nki_attention_v2_matches_attention_on_its_first_row() {
 #[ignore = "checks all 16,384 outputs; run with --ignored in release"]
 fn nki_attention_v2_matches_attention_everywhere() {
     assert_eq!(
-        check_attention("attn_fwd_v2", ATTENTION_SPEC, 0),
-        Ok(Equivalent {
-            checked: 16384,
-            total: 16384,
-        })
+        check_attention("attn_fwd_v2", ATTENTION_SPEC, 0).unwrap(),
+        CanonicalCoverage::Full { total: 16384 }
     );
 }
 
@@ -309,7 +305,10 @@ fn nki_attention_v2_against_attention_with_q_and_k_swapped_is_refuted() {
     assert_ne!(swapped, ATTENTION_SPEC);
     let verdict = check_attention("attn_fwd_v2", &swapped, 1);
     assert!(
-        matches!(&verdict, Err(NotProved::Refuted { elements }) if !elements.is_empty()),
+        matches!(
+            &verdict,
+            Err(CanonicalCheckError::Refuted { refuted, .. }) if !refuted.is_empty()
+        ),
         "expected a confirmed difference, got {verdict:?}"
     );
 }
@@ -319,11 +318,11 @@ fn nki_attention_v2_against_attention_with_q_and_k_swapped_is_refuted() {
 #[test]
 fn nki_attention_v1_matches_attention_on_its_first_row() {
     assert_eq!(
-        check_attention("attn_fwd_v1", ATTENTION_SPEC, 128),
-        Ok(Equivalent {
+        check_attention("attn_fwd_v1", ATTENTION_SPEC, 128).unwrap(),
+        CanonicalCoverage::Sampled {
             checked: 128,
             total: 16384,
-        })
+        }
     );
 }
 
@@ -331,11 +330,8 @@ fn nki_attention_v1_matches_attention_on_its_first_row() {
 #[ignore = "checks all 16,384 outputs; run with --ignored in release"]
 fn nki_attention_v1_matches_attention_everywhere() {
     assert_eq!(
-        check_attention("attn_fwd_v1", ATTENTION_SPEC, 0),
-        Ok(Equivalent {
-            checked: 16384,
-            total: 16384,
-        })
+        check_attention("attn_fwd_v1", ATTENTION_SPEC, 0).unwrap(),
+        CanonicalCoverage::Full { total: 16384 }
     );
 }
 
@@ -343,11 +339,11 @@ fn nki_attention_v1_matches_attention_everywhere() {
 #[test]
 fn nki_attention_v1_matches_v2_on_their_first_row() {
     assert_eq!(
-        check_attention_pair("attn_fwd_v1", "attn_fwd_v2", 128),
-        Ok(Equivalent {
+        check_attention_pair("attn_fwd_v1", "attn_fwd_v2", 128).unwrap(),
+        CanonicalCoverage::Sampled {
             checked: 128,
             total: 16384,
-        })
+        }
     );
 }
 
@@ -392,7 +388,7 @@ fn check_tiled_attention(
     tile_sizes: TileSizes,
     [d, n]: [u64; 2],
     sample: u64,
-) -> EquivalenceVerdict {
+) -> EquivalenceResult {
     against_spec(
         &tiled_attention_kernel(kernel, tile_sizes, [d, n]),
         spec,
@@ -408,7 +404,7 @@ fn check_tiled_attention_pair(
     tile_sizes: TileSizes,
     shape: [u64; 2],
     sample: u64,
-) -> EquivalenceVerdict {
+) -> EquivalenceResult {
     let [reference, other] = [reference, other].map(|kernel| {
         let lowered = lower_kernel(&tiled_attention_kernel(kernel, tile_sizes, shape)).unwrap();
         evaluate(&lowered).unwrap().lower().unwrap()
@@ -417,11 +413,8 @@ fn check_tiled_attention_pair(
 }
 
 /// Equivalent on every one of an `[n, d]` output's elements.
-fn everywhere([d, n]: [u64; 2]) -> EquivalenceVerdict {
-    Ok(Equivalent {
-        checked: d * n,
-        total: d * n,
-    })
+fn everywhere([d, n]: [u64; 2]) -> CanonicalCoverage {
+    CanonicalCoverage::Full { total: d * n }
 }
 
 // At the hardware's tile sizes the stated limit is the literal one, so the tileable file
@@ -456,7 +449,7 @@ const TILED: [&str; 8] = [
 fn assert_matches_attention_at_reduced_tile_sizes(kernel: &str) {
     for (tile_sizes, shape) in REDUCED {
         assert_eq!(
-            check_tiled_attention(kernel, ATTENTION_SPEC, tile_sizes, shape, 0),
+            check_tiled_attention(kernel, ATTENTION_SPEC, tile_sizes, shape, 0).unwrap(),
             everywhere(shape),
             "{kernel}: {tile_sizes:?} at {shape:?}"
         );
@@ -518,7 +511,7 @@ fn nki_attention_each_tiled_version_matches_the_previous_at_reduced_tile_sizes()
         let pair = [pair[0], pair[1]];
         for (tile_sizes, shape) in REDUCED {
             assert_eq!(
-                check_tiled_attention_pair(pair, tile_sizes, shape, 0),
+                check_tiled_attention_pair(pair, tile_sizes, shape, 0).unwrap(),
                 everywhere(shape),
                 "{pair:?}: {tile_sizes:?} at {shape:?}"
             );
@@ -534,7 +527,10 @@ fn nki_attention_tiled_versions_against_attention_with_q_and_k_swapped_are_refut
     for kernel in TILED {
         let verdict = check_tiled_attention(kernel, &swapped, tile_sizes, shape, 1);
         assert!(
-            matches!(&verdict, Err(NotProved::Refuted { elements }) if !elements.is_empty()),
+            matches!(
+                &verdict,
+                Err(CanonicalCheckError::Refuted { refuted, .. }) if !refuted.is_empty()
+            ),
             "{kernel}: expected a confirmed difference, got {verdict:?}"
         );
     }
@@ -571,10 +567,7 @@ fn nki_attention_tiled_versions_match_attention_and_each_other_on_a_row_of_each_
             .unwrap(),
         &QUERY_TILE_ROWS,
     );
-    let every_tile = Ok(Equivalent {
-        checked: 512,
-        total: 512,
-    });
+    let every_tile = CanonicalCoverage::Full { total: 512 };
     let arrays = ["kernel_out".into()];
 
     let mut previous: Option<(&str, SymbolicOutputs)> = None;
@@ -588,13 +581,13 @@ fn nki_attention_tiled_versions_match_attention_and_each_other_on_a_row_of_each_
             &QUERY_TILE_ROWS,
         );
         assert_eq!(
-            check_equivalence(&reference, &actual, &arrays, &sampled(0)),
+            check_equivalence(&reference, &actual, &arrays, &sampled(0)).unwrap(),
             every_tile,
             "{kernel} against attention.spec"
         );
         if let Some((earlier, outputs)) = &previous {
             assert_eq!(
-                check_equivalence(outputs, &actual, &arrays, &sampled(0)),
+                check_equivalence(outputs, &actual, &arrays, &sampled(0)).unwrap(),
                 every_tile,
                 "{earlier} against {kernel}"
             );
@@ -608,7 +601,7 @@ const TENSOR_ADDITION_SPEC: &str = include_str!("success/tensor_addition.spec");
 
 /// The tensor addition tutorial's kernel, from its unmodified file, for float32 `a_input`
 /// and `b_input` of `[m, n]`, against `tensor_addition.spec`.
-fn check_tensor_addition(spec: &str, [m, n]: [u64; 2]) -> EquivalenceVerdict {
+fn check_tensor_addition(spec: &str, [m, n]: [u64; 2]) -> EquivalenceResult {
     let shape: &[u64] = &[m, n];
     let shapes = [("a_input", shape), ("b_input", shape)];
     let dtypes = [("a_input", "float32"), ("b_input", "float32")];
@@ -631,7 +624,7 @@ fn check_tensor_addition(spec: &str, [m, n]: [u64; 2]) -> EquivalenceVerdict {
 #[test]
 fn nki_tensor_addition_matches_its_specification_at_full_size() {
     assert_eq!(
-        check_tensor_addition(TENSOR_ADDITION_SPEC, [256, 1024]),
+        check_tensor_addition(TENSOR_ADDITION_SPEC, [256, 1024]).unwrap(),
         everywhere([256, 1024])
     );
 }
@@ -642,7 +635,10 @@ fn nki_tensor_addition_against_a_subtraction_is_refuted() {
     assert_ne!(subtraction, TENSOR_ADDITION_SPEC);
     let verdict = check_tensor_addition(&subtraction, [128, 512]);
     assert!(
-        matches!(&verdict, Err(NotProved::Refuted { elements }) if !elements.is_empty()),
+        matches!(
+            &verdict,
+            Err(CanonicalCheckError::Refuted { refuted, .. }) if !refuted.is_empty()
+        ),
         "expected a confirmed difference, got {verdict:?}"
     );
 }
@@ -685,7 +681,7 @@ fn matrix_multiplication_against(
     outputs: &SymbolicOutputs,
     [m, n, k]: [u64; 3],
     sample: u64,
-) -> EquivalenceVerdict {
+) -> EquivalenceResult {
     let dims = [("M", m), ("N", n), ("K", k)]
         .map(|(dim, value)| (dim.to_string(), value))
         .into();
@@ -718,33 +714,28 @@ fn nki_matmul_basic_matches_its_specification_at_full_size() {
     let dims = [64, 512, 128];
     let outputs = matrix_multiplication("nki_matmul_basic_", TileSizes::HARDWARE, dims);
     assert_eq!(
-        matrix_multiplication_against(MATRIX_MULTIPLICATION_SPEC, &outputs, dims, 0),
-        Ok(Equivalent {
-            checked: 64 * 512,
-            total: 64 * 512,
-        })
+        matrix_multiplication_against(MATRIX_MULTIPLICATION_SPEC, &outputs, dims, 0).unwrap(),
+        CanonicalCoverage::Full { total: 64 * 512 }
     );
 }
 
 #[test]
 fn nki_tiled_matmuls_match_their_specification_and_each_other_at_reduced_tile_sizes() {
     for (tile_sizes, dims @ [m, n, _]) in REDUCED_MATMULS {
-        let everywhere = Ok(Equivalent {
-            checked: m * n,
-            total: m * n,
-        });
+        let everywhere = CanonicalCoverage::Full { total: m * n };
         let mut previous: Option<(&str, SymbolicOutputs)> = None;
         for kernel in TILED_MATMULS {
             let outputs = matrix_multiplication(kernel, tile_sizes, dims);
             assert_eq!(
-                matrix_multiplication_against(MATRIX_MULTIPLICATION_SPEC, &outputs, dims, 0),
+                matrix_multiplication_against(MATRIX_MULTIPLICATION_SPEC, &outputs, dims, 0)
+                    .unwrap(),
                 everywhere,
                 "{kernel}: {tile_sizes:?} at {dims:?}"
             );
             if let Some((earlier, earlier_outputs)) = &previous {
                 let arrays = ["result".into()];
                 assert_eq!(
-                    check_equivalence(earlier_outputs, &outputs, &arrays, &sampled(0)),
+                    check_equivalence(earlier_outputs, &outputs, &arrays, &sampled(0)).unwrap(),
                     everywhere,
                     "{earlier} against {kernel}: {tile_sizes:?} at {dims:?}"
                 );
@@ -767,11 +758,8 @@ fn nki_matmul_fully_optimized_matches_its_specification_with_smaller_blocks() {
     let kernel = "nki_matmul_fully_optimized_";
     let outputs = matrix_multiplication_with(kernel, reduced_tiles(4, 8), dims, &blocks);
     assert_eq!(
-        matrix_multiplication_against(MATRIX_MULTIPLICATION_SPEC, &outputs, dims, 0),
-        Ok(Equivalent {
-            checked: m * n,
-            total: m * n,
-        })
+        matrix_multiplication_against(MATRIX_MULTIPLICATION_SPEC, &outputs, dims, 0).unwrap(),
+        CanonicalCoverage::Full { total: m * n }
     );
 }
 
@@ -788,7 +776,10 @@ fn nki_matmuls_against_a_doubled_product_are_refuted() {
         let outputs = matrix_multiplication(kernel, tile_sizes, dims);
         let verdict = matrix_multiplication_against(&doubled, &outputs, dims, 1);
         assert!(
-            matches!(&verdict, Err(NotProved::Refuted { elements }) if !elements.is_empty()),
+            matches!(
+                &verdict,
+                Err(CanonicalCheckError::Refuted { refuted, .. }) if !refuted.is_empty()
+            ),
             "{kernel}: expected a confirmed difference, got {verdict:?}"
         );
     }
@@ -799,7 +790,7 @@ const TRANSPOSE2D_SPEC: &str = include_str!("success/transpose2d.spec");
 
 /// The transpose2d tutorial's kernel, from its unmodified file, for a float32
 /// `in_tensor` of `[p, x * y]` with `shape2D=(x, y)`, against `spec`.
-fn check_transpose2d(spec: &str, [p, x, y]: [u64; 3]) -> EquivalenceVerdict {
+fn check_transpose2d(spec: &str, [p, x, y]: [u64; 3]) -> EquivalenceResult {
     let shape: &[u64] = &[p, x * y];
     let shapes = [("in_tensor", shape)];
     let dtypes = [("in_tensor", "float32")];
@@ -826,11 +817,8 @@ fn check_transpose2d(spec: &str, [p, x, y]: [u64; 3]) -> EquivalenceVerdict {
 fn nki_transpose2d_matches_its_specification_at_its_drivers_sizes() {
     for dims @ [p, x, y] in [[5, 3, 4], [5, 37, 44]] {
         assert_eq!(
-            check_transpose2d(TRANSPOSE2D_SPEC, dims),
-            Ok(Equivalent {
-                checked: p * x * y,
-                total: p * x * y,
-            }),
+            check_transpose2d(TRANSPOSE2D_SPEC, dims).unwrap(),
+            CanonicalCoverage::Full { total: p * x * y },
             "{dims:?}"
         );
     }
@@ -845,7 +833,10 @@ fn nki_transpose2d_against_the_identity_is_refuted() {
     assert_ne!(identity, TRANSPOSE2D_SPEC);
     let verdict = check_transpose2d(&identity, [5, 3, 4]);
     assert!(
-        matches!(&verdict, Err(NotProved::Refuted { elements }) if !elements.is_empty()),
+        matches!(
+            &verdict,
+            Err(CanonicalCheckError::Refuted { refuted, .. }) if !refuted.is_empty()
+        ),
         "expected a confirmed difference, got {verdict:?}"
     );
 }
@@ -855,7 +846,7 @@ const AVERAGE_POOL2D_SPEC: &str = include_str!("success/average_pool2d.spec");
 
 /// The average_pool2d tutorial's kernel, from its unmodified file, for a float32
 /// `in_tensor` of `[c, h, w]` with `pool_size=s`, against `spec`.
-fn check_average_pool2d(spec: &str, [c, h, w, s]: [u64; 4]) -> EquivalenceVerdict {
+fn check_average_pool2d(spec: &str, [c, h, w, s]: [u64; 4]) -> EquivalenceResult {
     let shape: &[u64] = &[c, h, w];
     let shapes = [("in_tensor", shape)];
     let dtypes = [("in_tensor", "float32")];
@@ -892,11 +883,8 @@ fn nki_average_pool2d_matches_its_specification() {
     for dims @ [c, h, w, s] in [[2, 6, 6, 2], [3, 8, 12, 4]] {
         let outputs = c * (h / s) * (w / s);
         assert_eq!(
-            check_average_pool2d(AVERAGE_POOL2D_SPEC, dims),
-            Ok(Equivalent {
-                checked: outputs,
-                total: outputs,
-            }),
+            check_average_pool2d(AVERAGE_POOL2D_SPEC, dims).unwrap(),
+            CanonicalCoverage::Full { total: outputs },
             "{dims:?}"
         );
     }
@@ -911,7 +899,10 @@ fn nki_average_pool2d_against_unscaled_or_overlapping_windows_is_refuted() {
         assert_ne!(spec, AVERAGE_POOL2D_SPEC);
         let verdict = check_average_pool2d(&spec, [2, 6, 6, 2]);
         assert!(
-            matches!(&verdict, Err(NotProved::Refuted { elements }) if !elements.is_empty()),
+            matches!(
+                &verdict,
+                Err(CanonicalCheckError::Refuted { refuted, .. }) if !refuted.is_empty()
+            ),
             "expected a confirmed difference, got {verdict:?}"
         );
     }
@@ -987,7 +978,7 @@ fn mamba_against(
     spec: &str,
     outputs: &SymbolicOutputs,
     [batch, channels, seq_len, state]: [u64; 4],
-) -> EquivalenceVerdict {
+) -> EquivalenceResult {
     let dims = [
         ("BATCH", batch),
         ("CH", channels),
@@ -1033,14 +1024,11 @@ fn nki_mambas_match_their_specification_and_each_other_at_reduced_tile_sizes() {
     let tileable = tileable_mambas();
     let [batch, channels, seq_len, _] = MAMBA_DIMS;
     let outputs = batch * channels * seq_len;
-    let equivalent = Ok(Equivalent {
-        checked: outputs,
-        total: outputs,
-    });
+    let equivalent = CanonicalCoverage::Full { total: outputs };
     let runs = MAMBAS.map(|kernel| mamba(&tileable, kernel, MAMBA_TILES, MAMBA_DIMS));
     for (kernel, run) in MAMBAS.iter().zip(&runs) {
         assert_eq!(
-            mamba_against(MAMBA_SPEC, run, MAMBA_DIMS),
+            mamba_against(MAMBA_SPEC, run, MAMBA_DIMS).unwrap(),
             equivalent,
             "{kernel}"
         );
@@ -1052,8 +1040,9 @@ fn nki_mambas_match_their_specification_and_each_other_at_reduced_tile_sizes() {
                 before,
                 after,
                 &["output".into()],
-                &EquivCheckOptions::default()
-            ),
+                &EquivCheckOptions::default(),
+            )
+            .unwrap(),
             equivalent,
             "{} against {}",
             MAMBAS[pair[1]],
@@ -1069,9 +1058,12 @@ fn nki_mambas_against_a_shifted_decay_a_missing_scan_or_a_dropped_carry_are_refu
     let shifted = MAMBA_SPEC.replace("r in s + 1..t + 1", "r in s..t + 1");
     let unscanned = MAMBA_SPEC.replace("s in 0..t + 1", "s in t..t + 1");
     let tileable = tileable_mambas();
-    let refuted = |verdict: EquivalenceVerdict| {
+    let refuted = |verdict: EquivalenceResult| {
         assert!(
-            matches!(&verdict, Err(NotProved::Refuted { elements }) if !elements.is_empty()),
+            matches!(
+                &verdict,
+                Err(CanonicalCheckError::Refuted { refuted, .. }) if !refuted.is_empty()
+            ),
             "expected a confirmed difference, got {verdict:?}"
         );
     };
@@ -1121,7 +1113,7 @@ fn tensor_indirection_against(
     outputs: &SymbolicOutputs,
     [data_p, data_f]: [u64; 2],
     offsets: &[u64],
-) -> EquivalenceVerdict {
+) -> EquivalenceResult {
     let dims = [
         ("DATA_P", data_p),
         ("DATA_F", data_f),
@@ -1179,11 +1171,9 @@ fn nki_tensor_indirection_matches_its_specification_at_its_drivers_size() {
                 &tensor_indirection(INDIRECTION_DATA, &offsets),
                 INDIRECTION_DATA,
                 &offsets
-            ),
-            Ok(Equivalent {
-                checked: outputs,
-                total: outputs
-            }),
+            )
+            .unwrap(),
+            CanonicalCoverage::Full { total: outputs },
             "{offsets:?}"
         );
     }
@@ -1201,11 +1191,9 @@ fn nki_tensor_indirection_matches_its_specification_at_other_sizes() {
                 &tensor_indirection(data, &offsets),
                 data,
                 &offsets
-            ),
-            Ok(Equivalent {
-                checked: outputs,
-                total: outputs
-            }),
+            )
+            .unwrap(),
+            CanonicalCoverage::Full { total: outputs },
             "{data:?}"
         );
     }
@@ -1215,9 +1203,12 @@ fn nki_tensor_indirection_matches_its_specification_at_other_sizes() {
 fn nki_tensor_indirection_against_another_offset_or_no_gather_is_refuted() {
     let offsets = drawn_offsets(INDIRECTION_INDEX_F, INDIRECTION_DATA[1], 1);
     let outputs = tensor_indirection(INDIRECTION_DATA, &offsets);
-    let refuted = |verdict: EquivalenceVerdict| {
+    let refuted = |verdict: EquivalenceResult| {
         assert!(
-            matches!(&verdict, Err(NotProved::Refuted { elements }) if !elements.is_empty()),
+            matches!(
+                &verdict,
+                Err(CanonicalCheckError::Refuted { refuted, .. }) if !refuted.is_empty()
+            ),
             "expected a confirmed difference, got {verdict:?}"
         );
     };

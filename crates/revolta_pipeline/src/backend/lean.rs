@@ -1,15 +1,17 @@
 //! Generate Lean 4 proof obligations over the reals and optionally run a prover.
 
-use std::fmt;
 use std::path::{Path, PathBuf};
 
 use revolta_common::logging::info;
 use revolta_expr::SymbolicOutputs;
 use revolta_expr::lower::Lowering;
-use revolta_lean::{Claim, ClaudeCode, Domain, LeanProof, ToolServer, lean_project, to_lean};
+use revolta_lean::{
+    Claim, ClaudeCode, Domain, LeanError, LeanModule, LeanProof, ToolServer, lean_project, to_lean,
+};
+use revolta_spec::SpecError;
 use rug::Rational;
 
-use super::{Backend, NotProved};
+use super::Backend;
 use crate::spec::Spec;
 
 const DEFAULT_LEAN_NAMESPACE: &str = "RevoltaChallenge";
@@ -36,16 +38,32 @@ pub struct LeanProver {
 }
 
 #[derive(Debug)]
-pub struct LeanSolution {
-    pub challenge: LeanChallenge,
-    pub proof: Option<Box<LeanProof>>,
+pub enum LeanSolution {
+    AwaitingProof {
+        module: LeanModule,
+    },
+    Proved {
+        module: LeanModule,
+        proof: Box<LeanProof>,
+    },
 }
 
-/// Generated Lean 4 module with one `Prop` per distinct output statement.
-#[derive(Debug)]
-pub struct LeanChallenge {
-    pub lean_source: String,
-    pub statement_count: usize,
+pub(crate) enum LeanSolveError {
+    Spec(SpecError),
+    Extract(LeanError),
+    Prove(revolta_lean::Error),
+    Unproved {
+        module: LeanModule,
+        proof: Box<LeanProof>,
+    },
+}
+
+impl LeanSolution {
+    pub fn module(&self) -> &LeanModule {
+        match self {
+            Self::AwaitingProof { module } | Self::Proved { module, .. } => module,
+        }
+    }
 }
 
 impl LeanBackend {
@@ -76,7 +94,7 @@ impl LeanBackend {
 }
 
 impl LeanProver {
-    pub fn resolve_project_and_create_lean_prover(
+    pub fn new(
         output_dir: PathBuf,
         project: Option<&Path>,
         agent: ClaudeCode,
@@ -93,18 +111,21 @@ impl LeanProver {
 
 impl Backend for LeanBackend {
     type Solution = LeanSolution;
+    type Error = LeanSolveError;
 
     // Keep exact constants so Lean proves claims about the kernel's actual arithmetic.
     const LOWERING: Lowering = Lowering::Exact;
 
-    fn solve(&self, kernel: &mut SymbolicOutputs, spec: &Spec) -> Result<LeanSolution, NotProved> {
-        let failed = |reason: String| NotProved::Failed { reason };
-
+    fn solve(
+        &self,
+        kernel: &mut SymbolicOutputs,
+        spec: &Spec,
+    ) -> Result<LeanSolution, LeanSolveError> {
         let spec_outputs = spec
-            .unfold_spec_to_symbolic_outputs(None, Self::LOWERING)
-            .map_err(|err| failed(format!("building spec: {err}")))?;
+            .unfold(0, Self::LOWERING)
+            .map_err(LeanSolveError::Spec)?;
 
-        let generated_module = to_lean(
+        let module = to_lean(
             kernel,
             &spec_outputs,
             &spec.arrays,
@@ -112,36 +133,18 @@ impl Backend for LeanBackend {
             &self.domain,
             &self.namespace,
         )
-        .map_err(|err| failed(format!("no Lean statements: {err}")))?;
+        .map_err(LeanSolveError::Extract)?;
         drop(spec_outputs);
 
-        let challenge = LeanChallenge {
-            lean_source: generated_module.text,
-            statement_count: generated_module.statements,
+        let Some(prover) = &self.prover else {
+            return Ok(LeanSolution::AwaitingProof { module });
         };
 
-        // An unproved agent run still returns Ok(LeanSolution); callers check `proof.check.proved`.
-        let proof = match &self.prover {
-            Some(prover) => Some(Box::new(
-                run_lean_prover(&challenge, &self.claim, prover).map_err(failed)?,
-            )),
-            None => None,
-        };
-
-        Ok(LeanSolution { challenge, proof })
-    }
-}
-
-impl fmt::Display for LeanSolution {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let statement_count = self.challenge.statement_count;
-
-        match &self.proof {
-            Some(proof) => write!(f, "{statement_count} Lean statement(s); {proof}"),
-            None => write!(
-                f,
-                "{statement_count} Lean statement(s), not given to a prover"
-            ),
+        let proof = Box::new(run_lean_prover(&module, &self.claim, prover)?);
+        if proof.check.proved {
+            Ok(LeanSolution::Proved { module, proof })
+        } else {
+            Err(LeanSolveError::Unproved { module, proof })
         }
     }
 }
@@ -161,10 +164,10 @@ fn parse_nonnegative_rational(
 }
 
 fn run_lean_prover(
-    challenge: &LeanChallenge,
+    module: &LeanModule,
     claim: &Claim,
     prover: &LeanProver,
-) -> Result<LeanProof, String> {
+) -> Result<LeanProof, LeanSolveError> {
     let claim_description = match claim {
         Claim::Equal => "equal to".to_string(),
         Claim::Within(tolerance) => format!("within {tolerance} of"),
@@ -173,18 +176,18 @@ fn run_lean_prover(
     info!(
         "[lean] challenge generated: {} proof obligations, each output {claim_description} \
          the spec",
-        challenge.statement_count
+        module.statements
     );
 
     let proof = revolta_lean::prove(
-        &challenge.lean_source,
+        &module.text,
         &prover.output_dir,
         Some(&prover.lean_project),
         &prover.agent,
         &prover.tool_server,
         &|_| {},
     )
-    .map_err(|err| format!("Lean prover: {err}"))?;
+    .map_err(LeanSolveError::Prove)?;
 
     info!("[lean] {proof}");
     info!("[lean] tokens: {}", proof.agent.usage);

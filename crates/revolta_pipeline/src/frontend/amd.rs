@@ -6,26 +6,25 @@ use revolta_common::logging::info;
 use revolta_common::timing::timed;
 use serde_json::{Map, Value};
 
-use super::{FrontendError, KernelExecution, select_kernel_name};
+use super::{FrontendError, FrontendFailure, KernelExecution, select_kernel_name};
 
 /// The default kernel is the source's only `.amdhsa_kernel` descriptor.
 pub(super) fn execute(
     source: &str,
     kernel: Option<&str>,
     launch: &Map<String, Value>,
-) -> Result<KernelExecution, FrontendError> {
+) -> Result<KernelExecution, FrontendFailure> {
     let config = AmdAnalysisConfig::from_launch(launch).map_err(FrontendError::Launch)?;
     let selected_kernel = select_kernel_name(kernel, || parse_kernel_descriptors(source))?;
 
     let (parsed_kernel, parse) = timed(|| parse_kernel(source, &selected_kernel));
-    let parsed_kernel = parsed_kernel.map_err(|message| FrontendError::Parse {
+    let parsed_kernel = parsed_kernel.map_err(|message| FrontendFailure::Parse {
         title: "AMD assembly parse error".into(),
         message: Some(message),
         span: None,
     })?;
 
     let (wg_x, wg_y, wg_z) = config.launch.workgroup_size;
-
     info!(
         "[analysis] AMD kernel '{selected_kernel}': running workgroup 0 ({wg_x}x{wg_y}x{wg_z} \
          work-items) and extracting its event graph"
@@ -66,7 +65,6 @@ pub(super) fn execute(
     })
 }
 
-// Kernel names declared by `.amdhsa_kernel` directives.
 fn parse_kernel_descriptors(source: &str) -> Vec<String> {
     source
         .lines()
