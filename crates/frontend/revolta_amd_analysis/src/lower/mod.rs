@@ -965,6 +965,19 @@ fn lower_as_written(
                 },
             })
         }
+        ("v_pk_max_f16", [dst, src, other]) => Ok(MaxPkF16 {
+            dst: single_vgpr(dst)?,
+            src: single_vgpr(src)?,
+            other: match other {
+                Operand::Imm(0) => None,
+                reg => Some(single_vgpr(reg)?),
+            },
+        }),
+        ("v_max_f16", [dst, a, b]) => Ok(MaxF16 {
+            dst: single_vgpr(dst)?,
+            a: single_vgpr(a)?,
+            b: single_vgpr(b)?,
+        }),
         ("v_cvt_f32_f16", [dst, src]) => Ok(CvtF32F16 {
             dst: single_vgpr(dst)?,
             src: single_vgpr(src)?,

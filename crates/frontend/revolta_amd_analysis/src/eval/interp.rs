@@ -39,6 +39,8 @@ use super::wave::{
 use super::word::Word;
 use super::word_select::word_select;
 
+const F16: Type = Type::Float(Width(16));
+
 /// The selected workgroup's symbolic state: one `WaveState` per wave, holding registers whose
 /// values are expressions of `arena`, plus the workgroup's LDS and the execution's event graph.
 pub(crate) struct Interpreter<'a> {
@@ -247,6 +249,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Mfma16x16x32Bf16 { .. }
             | LoweredInstr::Dot2F32F16 { .. }
             | LoweredInstr::FmaMix { .. }
+            | LoweredInstr::MaxPkF16 { .. }
+            | LoweredInstr::MaxF16 { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
@@ -545,6 +549,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::BufferLoadLds { .. }
             | LoweredInstr::Dot2F32F16 { .. }
             | LoweredInstr::FmaMix { .. }
+            | LoweredInstr::MaxPkF16 { .. }
+            | LoweredInstr::MaxF16 { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
@@ -791,6 +797,25 @@ impl<'a> Interpreter<'a> {
                     },
                 };
                 registers.write_vgpr_word(lane, *dst, word)
+            }
+            LoweredInstr::MaxPkF16 { dst, src, other } => {
+                let [a, b] = registers.f16_pair(lane, *src)?;
+                let [c, d] = match other {
+                    Some(reg) => registers.f16_pair(lane, *reg)?,
+                    None => [self.arena.real(Real::zero()); 2],
+                };
+                let low = self.arena.max(F16, a, c);
+                let high = self.arena.max(F16, b, d);
+                registers.write_vgpr_word(lane, *dst, Word::Bf16 { low, high })
+            }
+            LoweredInstr::MaxF16 { dst, a, b } => {
+                let low = self.arena.max(
+                    F16,
+                    registers.f16_pair(lane, *a)?[0],
+                    registers.f16_pair(lane, *b)?[0],
+                );
+                let high = self.arena.real(Real::zero());
+                registers.write_vgpr_word(lane, *dst, Word::Bf16 { low, high })
             }
             LoweredInstr::CvtF32F16 { dst, src, half } => {
                 let value = half.select(registers.f16_pair(lane, *src)?);

@@ -1309,6 +1309,16 @@ pub enum LoweredInstr {
         halves: [WordHalf; 2],
         output: Option<WordHalf>,
     },
+    MaxPkF16 {
+        dst: Vgpr,
+        src: Vgpr,
+        other: Option<Vgpr>,
+    },
+    MaxF16 {
+        dst: Vgpr,
+        a: Vgpr,
+        b: Vgpr,
+    },
     CvtF32F16 {
         dst: Vgpr,
         src: Vgpr,
@@ -1515,6 +1525,8 @@ impl LoweredInstr {
                 output: Some(WordHalf::High),
                 ..
             } => "v_fma_mixhi_f16",
+            Self::MaxPkF16 { .. } => "v_pk_max_f16",
+            Self::MaxF16 { .. } => "v_max_f16",
             Self::CvtF32F16 { .. } => "v_cvt_f32_f16",
             Self::CvtF16F32 { .. } => "v_cvt_f16_f32",
             Self::CvtPkRtzF16F32 { .. } => "v_cvt_pkrtz_f16_f32",
