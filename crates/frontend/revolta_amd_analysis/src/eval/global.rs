@@ -16,6 +16,7 @@ use super::word::Word;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputType {
     F32,
+    AtomicSumF32,
     U32,
 }
 
@@ -200,7 +201,10 @@ impl GlobalMemory {
     /// An output word this workgroup has already stored in full, read back as it was stored.
     fn load_written(&self, address: u64) -> Option<Word> {
         let region = self.regions.iter().find(|region| {
-            matches!(region.kind, ArrayKind::Output(_)) && region.element_at(address).is_some()
+            matches!(
+                region.kind,
+                ArrayKind::Output(OutputType::F32 | OutputType::U32)
+            ) && region.element_at(address).is_some()
         })?;
         let written = self.written.get(self.selected.unwrap_or(0))?;
         Some(match region.element {
@@ -231,6 +235,32 @@ impl GlobalMemory {
                 written.insert(address, value);
             }
         }
+        Ok(())
+    }
+
+    // A non-returning atomic sum with a zero initial value. The selected CTA's
+    // contribution is independent of the order of additions over the reals.
+    pub fn atomic_add_f32(
+        &mut self,
+        arena: &mut ExprArena,
+        address: u64,
+        value: ExprId,
+    ) -> Result<(), EvalError> {
+        use revolta_expr::symbolic_full::{Type, Width};
+        if self.written.len() != 1
+            || !self.regions.iter().any(|r| {
+                r.kind == ArrayKind::Output(OutputType::AtomicSumF32)
+                    && r.element_at(address).is_some()
+            })
+        {
+            return Err(EvalError::GlobalWrite { address });
+        }
+        self.written[0]
+            .entry(address)
+            .and_modify(|sum| {
+                *sum = arena.add(Type::Float(Width(32)), *sum, value);
+            })
+            .or_insert(value);
         Ok(())
     }
 
@@ -266,6 +296,7 @@ impl GlobalMemory {
                     .value(arena)
                     .ok_or(EvalError::InvalidFloatOutput { address })?;
                 let value = match output_type {
+                    OutputType::AtomicSumF32 => return Err(EvalError::GlobalWrite { address }),
                     OutputType::F32 => {
                         as_f32(arena, value).ok_or(EvalError::InvalidFloatOutput { address })?
                     }
