@@ -1,6 +1,8 @@
 //! Parse Clang AMD kernels into opcodes, typed operands, and launch settings.
 //! Lowering validates opcodes and instruction-specific operand constraints.
 
+mod macros;
+
 use std::collections::BTreeMap;
 
 use super::ast::{CachePolicy, Counter, DppSelect, Instruction, Kernel, Operand, RegFile, SdwaSel};
@@ -307,11 +309,17 @@ pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
     let mut spans = Vec::new();
     let mut labels = BTreeMap::new();
     let mut local_labels = LocalLabels::default();
-    for line in &lines[entry + 1..] {
+    let body = &lines[entry + 1..];
+    let end = body
+        .iter()
+        .position(|line| {
+            let opcode = word(line).0;
+            opcode == ".section" || opcode.starts_with(".Lfunc_end")
+        })
+        .unwrap_or(body.len());
+    for (site, expanded) in macros::expand(&body[..end])? {
+        let line = expanded.as_str();
         let (opcode, rest) = word(line);
-        if opcode == ".section" || opcode.starts_with(".Lfunc_end") {
-            break;
-        }
         // Alignment padding is `s_nop`s, which execute nothing; debug-info directives emit no code.
         if matches!(opcode, ".p2align" | ".file" | ".loc") || opcode.starts_with(".cfi_") {
             continue;
@@ -355,9 +363,9 @@ pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
             opcode: opcode.into(),
             operands,
         });
-        // Each line is a subslice of `source`, so its address gives its offset.
-        let start = line.as_ptr() as usize - source.as_ptr() as usize;
-        spans.push((start, start + line.len()));
+        // Expanded instructions point back to the original invocation.
+        let start = site.as_ptr() as usize - source.as_ptr() as usize;
+        spans.push((start, start + site.len()));
     }
 
     // Read launch settings from the kernel's separate descriptor block.
