@@ -179,10 +179,9 @@ fn operand(text: &str) -> Option<Operand> {
 }
 
 fn register_index(text: &str) -> Option<u32> {
-    match text.strip_prefix("0x") {
-        Some(hex) => u32::from_str_radix(hex, 16).ok(),
-        None => text.parse().ok(),
-    }
+    text.split('+').try_fold(0u32, |sum, part| {
+        sum.checked_add(u32::try_from(integer(part)?).ok()?)
+    })
 }
 
 fn dpp_operand(text: &str) -> Option<Operand> {
