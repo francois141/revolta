@@ -9,6 +9,9 @@ use super::EvalError;
 use super::wave::{WaveRegisters, as_f32, concrete_word, f32_from_bits};
 use super::word::Word;
 
+mod inputs;
+pub(super) use inputs::execute_mfma_32x32x16_f16;
+
 /// `v_mfma_f32_16x16x4_f32`:
 /// D[i][j] = C[i][j] + sum_k A[i][k] * B[k][j].
 ///
@@ -112,6 +115,26 @@ fn read_wave(
     Ok(values)
 }
 
+fn read_accumulator32(
+    arena: &mut ExprArena,
+    registers: &WaveRegisters,
+    src_c: MfmaSrcC<16>,
+) -> Result<Vec<Vec<ExprId>>, EvalError> {
+    const LANES: usize = 64;
+    let c = match src_c {
+        MfmaSrcC::Regs(regs) => regs
+            .regs()
+            .into_iter()
+            .map(|reg| read_wave(arena, registers, reg, LANES))
+            .collect::<Result<Vec<_>, _>>()?,
+        MfmaSrcC::Inline(bits) => {
+            let value = f32_from_bits(arena, bits).ok_or(EvalError::InvalidFloatConstant(bits))?;
+            vec![vec![value; LANES]; 16]
+        }
+    };
+    Ok(c)
+}
+
 /// `v_mfma_f32_32x32x16_bf16`: D[i][j] = C[i][j] + sum_k A[i][k] * B[k][j], with bf16 `A` and
 /// `B`, whose halves are exact reals, and f32 `C` and `D`.
 ///
@@ -142,17 +165,7 @@ pub(super) fn execute_mfma_32x32x16_bf16(
 
     let a = read_bf16_wave(arena, registers, src_a, LANES)?;
     let b = read_bf16_wave(arena, registers, src_b, LANES)?;
-    let c = match src_c {
-        MfmaSrcC::Regs(regs) => regs
-            .regs()
-            .into_iter()
-            .map(|reg| read_wave(arena, registers, reg, LANES))
-            .collect::<Result<Vec<_>, _>>()?,
-        MfmaSrcC::Inline(bits) => {
-            let value = f32_from_bits(arena, bits).ok_or(EvalError::InvalidFloatConstant(bits))?;
-            vec![vec![value; LANES]; 16]
-        }
-    };
+    let c = read_accumulator32(arena, registers, src_c)?;
 
     let mut results = Vec::with_capacity(N * N);
     for i in 0..N {
