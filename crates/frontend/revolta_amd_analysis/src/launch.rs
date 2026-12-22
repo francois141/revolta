@@ -17,9 +17,9 @@
 //! ```
 //!
 //! Only `block`, the workgroup, is required; workgroup (0, 0, 0) of `grid` is analyzed. An
-//! array is `in` or `out`, its elements 32-bit words (an `in` array's `contents` concrete
-//! ones) or bf16 pairs by its `dtype`'s width, laid out as `revolta_common::launch` says;
-//! every output word is read as an f32. The parameters fill the argument buffer at `0x1000`
+//! array holds 32-bit words or pairs of 16-bit reals. Symbolic inputs may also hold four
+//! E4M3 values per word. Outputs are read as reals.
+//! The parameters fill the argument buffer at `0x1000`
 //! as clang lays out kernel arguments, each at the next offset aligned to its size: a 64-bit
 //! array base (`ptr`), a 32-bit integer (`int`) or an f32 (`float`).
 
@@ -113,9 +113,10 @@ fn array(array: PlacedArray) -> Result<ArrayDef, String> {
     let element = match array.elem_width {
         4 => Element::Word,
         2 => Element::Bf16,
+        1 if array.dtype.as_deref() == Some("e4m3") && kind == ArrayKind::Input => Element::E4m3,
         width => {
             return Err(format!(
-                "array '{}' has {width}-byte elements; AMD arrays hold 32-bit words or bf16",
+                "array '{}' has {width}-byte elements; expected 32-bit words, 16-bit elements or E4M3 inputs",
                 array.name
             ));
         }

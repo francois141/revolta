@@ -243,6 +243,11 @@ pub(super) fn load_ushort(
 ) -> Result<Word, EvalError> {
     let high_half = start % 4 == 2;
     Ok(match global.load_dword(start - start % 4, arena)? {
+        Word::E4m3(bytes) => {
+            let i = if high_half { 2 } else { 0 };
+            let zero = arena.real(Real::zero());
+            Word::E4m3([bytes[i], bytes[i + 1], zero, zero])
+        }
         Word::Bf16 { low, high } => Word::Bf16 {
             low: if high_half { high } else { low },
             high: arena.real(Real::zero()),

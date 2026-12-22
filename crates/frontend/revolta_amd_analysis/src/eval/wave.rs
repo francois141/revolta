@@ -690,7 +690,7 @@ impl WaveRegisters {
             Word::Value(bits) if arena.as_int_const(bits) == Some(0) => {
                 Ok([arena.real(Real::zero()); 2])
             }
-            Word::Value(_) => Err(EvalError::UnsupportedInstruction),
+            Word::Value(_) | Word::E4m3(_) => Err(EvalError::UnsupportedInstruction),
         }
     }
 }
@@ -709,6 +709,9 @@ pub(super) use revolta_expr::arithmetic::same_value;
 pub(super) fn same_word(arena: &ExprArena, a: Word, b: Word) -> bool {
     match (a, b) {
         (Word::Value(a), Word::Value(b)) => same_value(arena, a, b),
+        (Word::E4m3(a), Word::E4m3(b)) => {
+            a.into_iter().zip(b).all(|(x, y)| same_value(arena, x, y))
+        }
         (
             Word::Bf16 { low, high },
             Word::Bf16 {
