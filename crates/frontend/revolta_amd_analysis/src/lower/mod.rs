@@ -123,7 +123,7 @@ fn lower_dpp(
     let base = instruction
         .opcode
         .strip_suffix("_dpp")
-        .ok_or("expected a DPP opcode")?;
+        .unwrap_or(&instruction.opcode);
     let (mut select, mut row_mask, mut bank_mask, mut bound) = (None, 0xf, 0xf, ir::DppBound::Keep);
     let mut operands = Vec::new();
     for operand in &instruction.operands {
@@ -181,7 +181,12 @@ fn lower_as_written(
     labels: &BTreeMap<String, usize>,
 ) -> Result<LoweredInstr, &'static str> {
     use LoweredInstr::*;
-    if instruction.opcode.ends_with("_dpp") {
+    if instruction.opcode.ends_with("_dpp")
+        || instruction
+            .operands
+            .iter()
+            .any(|op| matches!(op, Operand::DppSelect(_)))
+    {
         return lower_dpp(instruction, labels);
     }
     use ir::ExecCopy::{Saved, Written};

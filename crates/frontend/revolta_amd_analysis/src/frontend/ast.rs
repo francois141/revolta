@@ -67,7 +67,6 @@ pub enum Operand {
     M0,
     /// A buffer load's `lds` flag: the data goes to LDS at M0 rather than to VGPRs.
     Lds,
-    /// A lane-permute's `bound_ctrl:1` flag.
     BoundCtrl,
     /// A DPP instruction's lane selection, and its `row_mask:` and `bank_mask:` write masks.
     DppSelect(DppSelect),
