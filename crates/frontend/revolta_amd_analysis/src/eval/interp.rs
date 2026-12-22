@@ -30,6 +30,7 @@ use super::launch::{WorkgroupLaunch, grid_workgroups, initialize_waves, vary_wor
 use super::lds::{Lds, LdsLaneAccess, LdsRace};
 use super::mfma::{
     execute_mfma_16x16x4_f32, execute_mfma_16x16x32_bf16, execute_mfma_32x32x16_bf16,
+    execute_mfma_scale_16x16x128_fp8,
 };
 use super::scalar::KernargBuffer;
 use super::wave::{
@@ -284,6 +285,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Mfma16x16x4F32 { .. }
             | LoweredInstr::Mfma32x32x16Bf16 { .. }
             | LoweredInstr::Mfma16x16x32Bf16 { .. }
+            | LoweredInstr::MfmaScale16x16x128Fp8 { .. }
             | LoweredInstr::Dot2F32F16 { .. }
             | LoweredInstr::FmaMix { .. }
             | LoweredInstr::MaxPkF16 { .. }
@@ -492,6 +494,21 @@ impl<'a> Interpreter<'a> {
                 *src_a,
                 *src_b,
                 *src_c,
+            ),
+            LoweredInstr::MfmaScale16x16x128Fp8 {
+                dst,
+                src_a,
+                src_b,
+                src_c,
+                scales,
+            } => execute_mfma_scale_16x16x128_fp8(
+                &mut self.arena,
+                &mut self.waves[wave].registers,
+                *dst,
+                *src_a,
+                *src_b,
+                *src_c,
+                *scales,
             ),
             LoweredInstr::Mfma32x32x16Bf16 {
                 dst,

@@ -152,6 +152,7 @@ fn guard_kind(instruction: &LoweredInstr) -> GuardKind {
         | LoweredInstr::Permlane16Swap { .. }
         | LoweredInstr::Mfma16x16x4F32 { .. }
         | LoweredInstr::Mfma32x32x16Bf16 { .. }
+        | LoweredInstr::MfmaScale16x16x128Fp8 { .. }
         | LoweredInstr::Mfma16x16x32Bf16 { .. } => GuardKind::Unguardable,
 
         _ => GuardKind::Vector,

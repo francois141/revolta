@@ -1305,6 +1305,13 @@ pub enum LoweredInstr {
         src_b: LaneRegs<4>,
         src_c: MfmaSrcC<16>,
     },
+    MfmaScale16x16x128Fp8 {
+        dst: LaneRegs<4>,
+        src_a: [Vgpr; 8],
+        src_b: [Vgpr; 8],
+        src_c: MfmaSrcC,
+        scales: [Vgpr; 2],
+    },
     Dot2F32F16 {
         dst: Vgpr,
         a: Vgpr,
@@ -1548,6 +1555,7 @@ impl LoweredInstr {
             Self::Mfma16x16x4F32 { .. } => "v_mfma_f32_16x16x4_f32",
             Self::Mfma32x32x16Bf16 { .. } => "v_mfma_f32_32x32x16_bf16",
             Self::Mfma16x16x32Bf16 { .. } => "v_mfma_f32_16x16x32_bf16",
+            Self::MfmaScale16x16x128Fp8 { .. } => "v_mfma_scale_f32_16x16x128_f8f6f4",
             Self::Dot2F32F16 { .. } => "v_dot2_f32_f16",
             Self::FmaMix { output: None, .. } => "v_fma_mix_f32",
             Self::FmaMix {

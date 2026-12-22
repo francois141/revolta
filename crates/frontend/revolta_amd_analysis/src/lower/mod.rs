@@ -947,6 +947,16 @@ fn lower_as_written(
                 src_c: mfma_src_c16(dst, src_c)?,
             })
         }
+        ("v_mfma_scale_f32_16x16x128_f8f6f4", [dst, a, b, c, scale_a, scale_b]) => {
+            let dst = lane_regs(dst).ok_or("expected four aligned destination registers")?;
+            Ok(MfmaScale16x16x128Fp8 {
+                dst,
+                src_a: vgprs(a).ok_or("expected eight aligned FP8 A registers")?,
+                src_b: vgprs(b).ok_or("expected eight aligned FP8 B registers")?,
+                src_c: mfma_src_c(dst, c)?,
+                scales: [single_vgpr(scale_a)?, single_vgpr(scale_b)?],
+            })
+        }
         ("v_dot2_f32_f16", [dst, a, b, acc]) => Ok(Dot2F32F16 {
             dst: single_vgpr(dst)?,
             a: single_vgpr(a)?,
