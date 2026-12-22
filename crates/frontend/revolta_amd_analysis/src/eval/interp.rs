@@ -246,6 +246,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Mfma32x32x16Bf16 { .. }
             | LoweredInstr::Mfma16x16x32Bf16 { .. }
             | LoweredInstr::Dot2F32F16 { .. }
+            | LoweredInstr::FmaMix { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
@@ -543,6 +544,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::BufferStore { .. }
             | LoweredInstr::BufferLoadLds { .. }
             | LoweredInstr::Dot2F32F16 { .. }
+            | LoweredInstr::FmaMix { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
@@ -754,6 +756,41 @@ impl<'a> Interpreter<'a> {
                     sum = self.arena.fma(Type::Float(Width(32)), x, y, sum);
                 }
                 registers.write_vgpr(lane, *dst, sum)
+            }
+            LoweredInstr::FmaMix {
+                dst,
+                a,
+                b,
+                acc,
+                halves,
+                output,
+            } => {
+                let a = halves[0].select(registers.f16_pair(lane, *a)?);
+                let b = halves[1].select(registers.f16_pair(lane, *b)?);
+                let c = registers.read_f32_src(&mut self.arena, lane, *acc)?;
+                let value = self.arena.fma(Type::Float(Width(32)), a, b, c);
+                let Some(half) = output else {
+                    return registers.write_vgpr(lane, *dst, value);
+                };
+
+                // Preserve the other half. Bits from an unrepresentable word must
+                // stay undefined until another instruction overwrites them.
+                let kept = match registers.read_vgpr_word(lane, *dst) {
+                    Ok(Word::Bf16 { low, high }) => [low, high],
+                    Ok(_) | Err(EvalError::UninitializedVgpr { .. }) => [self.arena.undefined(); 2],
+                    Err(error) => return Err(error),
+                };
+                let word = match half {
+                    WordHalf::Low => Word::Bf16 {
+                        low: value,
+                        high: kept[1],
+                    },
+                    WordHalf::High => Word::Bf16 {
+                        low: kept[0],
+                        high: value,
+                    },
+                };
+                registers.write_vgpr_word(lane, *dst, word)
             }
             LoweredInstr::CvtF32F16 { dst, src, half } => {
                 let value = half.select(registers.f16_pair(lane, *src)?);

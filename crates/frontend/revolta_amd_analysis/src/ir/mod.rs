@@ -1301,6 +1301,14 @@ pub enum LoweredInstr {
         b: Vgpr,
         acc: Vop3Src,
     },
+    FmaMix {
+        dst: Vgpr,
+        a: Vgpr,
+        b: Vgpr,
+        acc: Vop3Src,
+        halves: [WordHalf; 2],
+        output: Option<WordHalf>,
+    },
     CvtF32F16 {
         dst: Vgpr,
         src: Vgpr,
@@ -1498,6 +1506,15 @@ impl LoweredInstr {
             Self::Mfma32x32x16Bf16 { .. } => "v_mfma_f32_32x32x16_bf16",
             Self::Mfma16x16x32Bf16 { .. } => "v_mfma_f32_16x16x32_bf16",
             Self::Dot2F32F16 { .. } => "v_dot2_f32_f16",
+            Self::FmaMix { output: None, .. } => "v_fma_mix_f32",
+            Self::FmaMix {
+                output: Some(WordHalf::Low),
+                ..
+            } => "v_fma_mixlo_f16",
+            Self::FmaMix {
+                output: Some(WordHalf::High),
+                ..
+            } => "v_fma_mixhi_f16",
             Self::CvtF32F16 { .. } => "v_cvt_f32_f16",
             Self::CvtF16F32 { .. } => "v_cvt_f16_f32",
             Self::CvtPkRtzF16F32 { .. } => "v_cvt_pkrtz_f16_f32",

@@ -937,6 +937,34 @@ fn lower_as_written(
             b: single_vgpr(b)?,
             acc: vop3_src(acc).ok_or("expected an f32 accumulator")?,
         }),
+        (
+            op @ ("v_fma_mix_f32" | "v_fma_mixlo_f16" | "v_fma_mixhi_f16"),
+            [dst, a, b, acc, selectors @ .., Operand::OpSelHi(types)],
+        ) if types == &[true, true, false] => {
+            let halves = match selectors {
+                [] => [ir::WordHalf::Low; 2],
+                [Operand::OpSel(sel)] if sel.len() == 3 => [sel[0], sel[1]].map(|high| {
+                    if high {
+                        ir::WordHalf::High
+                    } else {
+                        ir::WordHalf::Low
+                    }
+                }),
+                _ => return Err("expected half selectors for mixed FMA"),
+            };
+            Ok(FmaMix {
+                dst: single_vgpr(dst)?,
+                a: single_vgpr(a)?,
+                b: single_vgpr(b)?,
+                acc: vop3_src(acc).ok_or("expected an f32 accumulator")?,
+                halves,
+                output: match op {
+                    "v_fma_mixlo_f16" => Some(ir::WordHalf::Low),
+                    "v_fma_mixhi_f16" => Some(ir::WordHalf::High),
+                    _ => None,
+                },
+            })
+        }
         ("v_cvt_f32_f16", [dst, src]) => Ok(CvtF32F16 {
             dst: single_vgpr(dst)?,
             src: single_vgpr(src)?,
