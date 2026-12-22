@@ -13,13 +13,15 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use revolta_expr::SymbolicOutputs;
 use revolta_graph::{GraphConclusion, check_graph};
+use revolta_pipeline::{KernelInput, LaunchSource};
 use revolta_trainium_analysis::frontend::ast::{
     Dtype, HbmDecl, Instruction, Kernel, LoopId, LoopIteration, LoopKind, NoReorderId, Operand,
     Origin, Reordering, Statement, TensorName, TileDecl,
 };
 use revolta_trainium_analysis::frontend::error::ParseError;
-use revolta_trainium_analysis::frontend::parse::{self, KernelCall};
+use revolta_trainium_analysis::frontend::parse::{self, KernelCall, TileSizes};
 use revolta_trainium_analysis::frontend::trace::Tracer;
 use revolta_trainium_analysis::{
     Access, Execution, Location, LoweredKernel, Mode, OrderingPolicy, PARTITION_STRIDE, Reducer,
@@ -400,8 +402,146 @@ pub fn source(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
+pub fn sample(name: &str) -> String {
+    source(&format!("success/nki_samples/{name}"))
+}
+
 pub fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/trainium")
+}
+
+pub fn fixture_input(path: &str) -> KernelInput {
+    KernelInput {
+        kernel_path: fixtures().join(path),
+        kernel_name: None,
+        launch_source: LaunchSource::None,
+    }
+}
+
+pub const fn reduced_tiles(pmax: u64, gemm_moving_fmax: u64) -> TileSizes {
+    TileSizes {
+        pmax,
+        gemm_stationary_fmax: pmax,
+        gemm_moving_fmax,
+        sbuf_fmax_bytes: TileSizes::HARDWARE.sbuf_fmax_bytes,
+    }
+}
+
+pub fn lower_sample(
+    source: &str,
+    modules: &[(&str, &str)],
+    kernel: &str,
+    call: &KernelCall,
+) -> LoweredKernel {
+    let parsed = parse_kernel_for_call(source, modules, kernel, call)
+        .unwrap_or_else(|e| panic!("{kernel}: {e}"));
+    lower_kernel(&parsed).unwrap_or_else(|e| panic!("{kernel}: {e}"))
+}
+
+pub fn eval_call(
+    source: &str,
+    modules: &[(&str, &str)],
+    kernel: &str,
+    call: &KernelCall,
+) -> SymbolicOutputs {
+    evaluate(&lower_sample(source, modules, kernel, call))
+        .unwrap()
+        .lower()
+        .unwrap()
+}
+
+pub fn eval_fixture(name: &str, shapes: &[(&str, &[u64])]) -> SymbolicOutputs {
+    let kernel_source = source(&format!("success/{name}"));
+    eval_call(&kernel_source, &[], "kernel", &KernelCall::new(shapes))
+}
+
+// Replace hardcoded 512 sequence-length assertions so tiled attention runs with smaller tiles.
+pub fn tileable_attention_kernels() -> String {
+    let kernels = sample("attention_kernels");
+    kernels.replace("assert seqlen_q >= 512", "assert seqlen_q >= FMAX_MOVING")
+}
+
+pub fn lower_attention(
+    source: &str,
+    kernel: &str,
+    tile_sizes: TileSizes,
+    shape: &[u64],
+) -> LoweredKernel {
+    // v10 sizes its manual SBUF allocations for bfloat16 inputs.
+    let dtype = if kernel == "attn_fwd_v10" {
+        "bfloat16"
+    } else {
+        "float32"
+    };
+    let shapes = [("q", shape), ("k", shape), ("v", shape)];
+    let dtypes = [("q", dtype), ("k", dtype), ("v", dtype)];
+    let call = KernelCall {
+        dtypes: &dtypes,
+        tile_sizes,
+        ..KernelCall::new(&shapes)
+    };
+    let utils = sample("attention_kernel_utils");
+    let modules = [("attention_kernel_utils", utils.as_str())];
+    lower_sample(source, &modules, kernel, &call)
+}
+
+pub fn eval_attention(
+    source: &str,
+    kernel: &str,
+    tile_sizes: TileSizes,
+    shape: &[u64],
+) -> SymbolicOutputs {
+    evaluate(&lower_attention(source, kernel, tile_sizes, shape))
+        .unwrap()
+        .lower()
+        .unwrap()
+}
+
+// Replace v3's hardcoded 512 sequence tile size so it splits across smaller tiles.
+pub fn tileable_mamba_kernels() -> String {
+    sample("mamba_nki_kernels").replace(
+        "seq_len_fsize = 512\n",
+        "seq_len_fsize = nl.tile_size.gemm_moving_fmax\n",
+    )
+}
+
+pub fn lower_mamba(
+    source: &str,
+    kernel: &str,
+    tile_sizes: TileSizes,
+    [batch, channels, seq_len, state]: [u64; 4],
+) -> LoweredKernel {
+    let (sequence, a, by_state): (&[u64], &[u64], &[u64]) = (
+        &[batch, channels, seq_len],
+        &[channels, state],
+        &[batch, state, seq_len],
+    );
+    let shapes = [
+        ("delta", sequence),
+        ("u", sequence),
+        ("A", a),
+        ("B", by_state),
+        ("C", by_state),
+    ];
+    let dtypes = ["delta", "u", "A", "B", "C"].map(|param| (param, "float32"));
+    let call = KernelCall {
+        dtypes: &dtypes,
+        tile_sizes,
+        ..KernelCall::new(&shapes)
+    };
+    lower_sample(source, &[], kernel, &call)
+}
+
+pub fn eval_mamba(
+    source: &str,
+    kernel: &str,
+    tile_sizes: TileSizes,
+    dims: [u64; 4],
+) -> SymbolicOutputs {
+    evaluate(&lower_mamba(source, kernel, tile_sizes, dims))
+        .unwrap()
+        .lower()
+        .unwrap()
 }
 
 fn compare_with_expected(expected_path: PathBuf, actual: &str) {

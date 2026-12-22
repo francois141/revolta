@@ -11,17 +11,18 @@
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-use crate::common::trainium::{parse_kernel, parse_kernel_for_call};
+use crate::common::trainium::{
+    lower_attention, lower_mamba, lower_sample, reduced_tiles, sample, source,
+    tileable_attention_kernels, tileable_mamba_kernels,
+};
 use revolta_graph::ConflictKind::{self, ReadWrite, WriteRead, WriteWrite};
 use revolta_graph::{EventGraph, EventId, ExecContext, Terminal, ThreadIdx};
 use revolta_graph::{GraphConclusion, GraphReport, check_graph};
 use revolta_trainium_analysis::frontend::parse::{Constant, KernelCall, TileSizes};
 use revolta_trainium_analysis::{
     Execution, InstrId, LoweredKernel, NoReorder, OrderingPolicy, OutOfBandDmas, PlacedTiles,
-    Reductions, Reordering, WriteAfterWrite, evaluate, footprints, lower_kernel, record_graph,
+    Reductions, Reordering, WriteAfterWrite, evaluate, footprints, record_graph,
 };
-
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/trainium/");
 
 /// Each parameter's name and shape.
 type Shapes<'a> = &'a [(&'a str, &'a [u64])];
@@ -44,9 +45,7 @@ const NO_REORDER: OrderingPolicy = OrderingPolicy {
 /// Kernel `kernel` of fixture `<name>.py`, called with `shapes`, recorded under `policy`
 /// and checked.
 fn check_under(policy: OrderingPolicy, name: &str, shapes: Shapes) -> (EventGraph, GraphReport) {
-    let source = std::fs::read_to_string(format!("{FIXTURES}{name}.py")).unwrap();
-    let parsed = parse_kernel(&source, "kernel", shapes).unwrap_or_else(|e| panic!("{name}: {e}"));
-    let lowered = lower_kernel(&parsed).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let lowered = lower_sample(&source(name), &[], "kernel", &KernelCall::new(shapes));
     let graph = record(&lowered, policy);
     let report = check_graph(&graph);
     (graph, report)
@@ -302,62 +301,9 @@ fn nki_an_overwritten_unread_memset_races_unless_write_after_write_is_ordered() 
     assert_eq!(report.conclusion(), GraphConclusion::Verified);
 }
 
-const SAMPLES: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/trainium/success/nki_samples/"
-);
-
-fn sample(file: &str) -> String {
-    std::fs::read_to_string(format!("{SAMPLES}{file}.py")).unwrap()
-}
-
-/// Sample `kernel` of `source` for `call`, lowered.
-fn lower_sample(
-    source: &str,
-    modules: &[(&str, &str)],
-    kernel: &str,
-    call: &KernelCall,
-) -> LoweredKernel {
-    let parsed = parse_kernel_for_call(source, modules, kernel, call)
-        .unwrap_or_else(|e| panic!("{kernel}: {e}"));
-    lower_kernel(&parsed).unwrap_or_else(|e| panic!("{kernel}: {e}"))
-}
-
-const fn tiles(pmax: u64, gemm_moving_fmax: u64) -> TileSizes {
-    TileSizes {
-        pmax,
-        gemm_stationary_fmax: pmax,
-        gemm_moving_fmax,
-        sbuf_fmax_bytes: TileSizes::HARDWARE.sbuf_fmax_bytes,
-    }
-}
-
-/// The attention samples' file, its `seqlen_q >= 512` asserts stated as `>= FMAX_MOVING`,
-/// and its utilities module.
-fn attention_sources() -> (String, String) {
-    let kernels = sample("attention_kernels");
-    let tileable = kernels.replace("assert seqlen_q >= 512", "assert seqlen_q >= FMAX_MOVING");
-    (tileable, sample("attention_kernel_utils"))
-}
-
-/// Tiled attention `kernel` (v3 to v10) at `[4, 16]` with tile sizes 4 x 8, lowered.
 fn tiled_attention(kernel: &str) -> LoweredKernel {
-    let (tileable, utils) = attention_sources();
-    let modules = [("attention_kernel_utils", utils.as_str())];
-    let reduced: &[u64] = &[4, 16];
-    let shapes = [("q", reduced), ("k", reduced), ("v", reduced)];
-    let dtype = if kernel == "attn_fwd_v10" {
-        "bfloat16"
-    } else {
-        "float32"
-    };
-    let dtypes = [("q", dtype), ("k", dtype), ("v", dtype)];
-    let call = KernelCall {
-        dtypes: &dtypes,
-        tile_sizes: tiles(4, 8),
-        ..KernelCall::new(&shapes)
-    };
-    lower_sample(&tileable, &modules, kernel, &call)
+    let tileable = tileable_attention_kernels();
+    lower_attention(&tileable, kernel, reduced_tiles(4, 8), &[4, 16])
 }
 
 // Test that the attention samples verify, each tile written once or rewritten only after its
@@ -365,12 +311,9 @@ fn tiled_attention(kernel: &str) -> LoweredKernel {
 // `qk_psum` share PSUM bytes, and tracked per tensor only they race.
 #[test]
 fn nki_attention_samples_verify_v10_only_when_hazards_are_tracked_by_address() {
-    let (kernels, utils) = attention_sources();
-    let modules = [("attention_kernel_utils", utils.as_str())];
-    let full: &[u64] = &[128, 128];
-    let shapes = [("q", full), ("k", full), ("v", full)];
+    let kernels = sample("attention_kernels");
     for kernel in ["attn_fwd_v1", "attn_fwd_v2"] {
-        let lowered = lower_sample(&kernels, &modules, kernel, &KernelCall::new(&shapes));
+        let lowered = lower_attention(&kernels, kernel, TileSizes::HARDWARE, &[128, 128]);
         let report = check_graph(&record(&lowered, OrderingPolicy::BASELINE));
         assert_eq!(report.conclusion(), GraphConclusion::Verified, "{kernel}");
     }
@@ -437,28 +380,14 @@ fn nki_tutorials_accumulating_across_affine_range_iterations_verify_where_exempt
     let (lhs_t, rhs): (&[u64], &[u64]) = (&[8, 4], &[8, 8]);
     let shapes = [("lhsT", lhs_t), ("rhs", rhs)];
     let call = KernelCall {
-        tile_sizes: tiles(2, 4),
+        tile_sizes: reduced_tiles(2, 4),
         ..KernelCall::new(&shapes)
     };
     let source = sample("matrix_multiplication_nki_kernels");
     let matmul = lower_sample(&source, &[], "nki_matmul_tiled_", &call);
 
-    let (sequence, a, by_state): (&[u64], &[u64], &[u64]) = (&[2, 128, 8], &[128, 2], &[2, 2, 8]);
-    let shapes = [
-        ("delta", sequence),
-        ("u", sequence),
-        ("A", a),
-        ("B", by_state),
-        ("C", by_state),
-    ];
-    let dtypes = ["delta", "u", "A", "B", "C"].map(|param| (param, "float32"));
-    let call = KernelCall {
-        dtypes: &dtypes,
-        tile_sizes: tiles(64, 4),
-        ..KernelCall::new(&shapes)
-    };
     let source = sample("mamba_nki_kernels");
-    let mamba = lower_sample(&source, &[], "mamba_v1", &call);
+    let mamba = lower_mamba(&source, "mamba_v1", reduced_tiles(64, 4), [2, 128, 8, 2]);
 
     let (matmul_run, mamba_run) = (
         Execution::of(&evaluate(&matmul)),
@@ -526,15 +455,14 @@ fn nki_no_reorder_blocks_order_their_own_instructions_when_the_policy_keeps_them
 // accumulates into unwritten PSUM at instruction 2 and copies the sums out.
 #[test]
 fn nki_graphs_of_aborted_runs_end_at_the_failing_instruction() {
-    let source =
-        std::fs::read_to_string(format!("{FIXTURES}execution_error/placement_errors.py")).unwrap();
-    let parsed = parse_kernel(
-        &source,
+    let shapes: [(&str, &[u64]); 3] = [("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[2, 3])];
+    let lowered = lower_sample(
+        &source("execution_error/placement_errors"),
+        &[],
         "accumulate_uninitialized",
-        &[("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[2, 3])],
-    )
-    .unwrap();
-    let graph = record(&lower_kernel(&parsed).unwrap(), OrderingPolicy::BASELINE);
+        &KernelCall::new(&shapes),
+    );
+    let graph = record(&lowered, OrderingPolicy::BASELINE);
     assert!(
         matches!(
             graph.terminal(),
@@ -577,11 +505,8 @@ impl Probe {
 }
 
 fn probe_fixture(name: &str, call: &KernelCall) -> Probe {
-    let source = std::fs::read_to_string(format!("{FIXTURES}{name}.py")).unwrap();
-    let parsed = parse_kernel_for_call(&source, &[], "kernel", call)
-        .unwrap_or_else(|e| panic!("{name}: {e}"));
-    let kernel = lower_kernel(&parsed).unwrap_or_else(|e| panic!("{name}: {e}"));
-    Probe::new(name.to_string(), kernel)
+    let lowered = lower_sample(&source(name), &[], "kernel", call);
+    Probe::new(name.to_string(), lowered)
 }
 
 fn probe_sample(
@@ -703,13 +628,10 @@ fn probes() -> Vec<Probe> {
         &KernelCall::new(&[("a", &[2, 3]), ("b", &[1, 3]), ("c", &[2, 1])]),
     ));
 
-    let (kernels, utils) = attention_sources();
-    let modules = [("attention_kernel_utils", utils.as_str())];
-    let full: &[u64] = &[128, 128];
-    let shapes = [("q", full), ("k", full), ("v", full)];
+    let kernels = sample("attention_kernels");
     for kernel in ["attn_fwd_v1", "attn_fwd_v2"] {
-        let call = KernelCall::new(&shapes);
-        probes.push(probe_sample("attention", &kernels, &modules, kernel, &call));
+        let lowered = lower_attention(&kernels, kernel, TileSizes::HARDWARE, &[128, 128]);
+        probes.push(Probe::new(format!("attention::{kernel}"), lowered));
     }
     for kernel in [
         "attn_fwd_v3",
@@ -752,7 +674,7 @@ fn probes() -> Vec<Probe> {
         &basic,
     ));
     let tiled = KernelCall {
-        tile_sizes: tiles(2, 4),
+        tile_sizes: reduced_tiles(2, 4),
         ..KernelCall::new(&[("lhsT", &[16, 32]), ("rhs", &[16, 8])])
     };
     for kernel in [
@@ -801,26 +723,10 @@ fn probes() -> Vec<Probe> {
         &call,
     ));
 
-    let source = sample("mamba_nki_kernels").replace(
-        "seq_len_fsize = 512\n",
-        "seq_len_fsize = nl.tile_size.gemm_moving_fmax\n",
-    );
-    let (sequence, a, by_state): (&[u64], &[u64], &[u64]) = (&[2, 128, 8], &[128, 2], &[2, 2, 8]);
-    let shapes = [
-        ("delta", sequence),
-        ("u", sequence),
-        ("A", a),
-        ("B", by_state),
-        ("C", by_state),
-    ];
-    let dtypes = ["delta", "u", "A", "B", "C"].map(|param| (param, "float32"));
-    let call = KernelCall {
-        dtypes: &dtypes,
-        tile_sizes: tiles(64, 4),
-        ..KernelCall::new(&shapes)
-    };
+    let source = tileable_mamba_kernels();
     for kernel in ["mamba_v1", "mamba_v2", "mamba_v3"] {
-        probes.push(probe_sample("mamba", &source, &[], kernel, &call));
+        let lowered = lower_mamba(&source, kernel, reduced_tiles(64, 4), [2, 128, 8, 2]);
+        probes.push(Probe::new(format!("mamba::{kernel}"), lowered));
     }
 
     let source = sample("tensor_indirection_nki_kernels");

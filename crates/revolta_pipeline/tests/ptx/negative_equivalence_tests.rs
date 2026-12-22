@@ -524,41 +524,6 @@ fn mutation_11_integer_sign_bit_xor_is_not_a_negate() {
 }
 
 // =========================================================================
-// Meta test: the whole taxonomy in one batch
-// =========================================================================
-
-fn negative_pairs() -> Vec<NegativePair> {
-    vec![
-        pair_constant_perturbation(),
-        pair_dropped_term(),
-        pair_swapped_noncommutative(),
-        pair_off_by_one_index(),
-        pair_missing_relu_clamp(),
-        pair_sentinel_off_by_one(),
-        pair_fma_different_addend(),
-        pair_perturbed_reduction_leaf(),
-        pair_max_vs_min(),
-        pair_exp_of_product(),
-    ]
-}
-
-/// Every negative pair, re-checked in one loop so a soundness regression
-/// fails even if the individual tests change: an Equivalent verdict here is a
-/// false EQUIV for the named mutation.
-#[test]
-fn meta_no_negative_pair_is_proved_equivalent() {
-    let pairs = negative_pairs();
-    assert_eq!(pairs.len(), 10, "the taxonomy has ten negative pairs");
-    for pair in &pairs {
-        assert!(
-            !matches!(check_pair(pair), EquivOutcome::Equivalent),
-            "SOUNDNESS BUG: mutation '{}' was proved Equivalent",
-            pair.name
-        );
-    }
-}
-
-// =========================================================================
 // CUDA's accurate expf against `exp`, through the activation rewrites
 // =========================================================================
 

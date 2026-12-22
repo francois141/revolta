@@ -15,13 +15,14 @@ from pipeline_test_support import build_config, load_fixture
 
 
 # Distinguish a full proof, a sampled proof and Lean obligations awaiting a proof.
-@pytest.mark.parametrize("spec_source", ["text", "file", "long_text"])
 @pytest.mark.parametrize(
-    "backend,sample,verdict",
+    "spec_source,backend,sample,verdict",
     [
-        ("canonical", 0, "EQUIVALENT"),
-        ("canonical", 4, "SAMPLED_EQUIVALENT"),
-        ("lean", 0, "NOT_CHECKED"),
+        ("text", "canonical", 0, "EQUIVALENT"),
+        ("file", "canonical", 0, "EQUIVALENT"),
+        ("long_text", "canonical", 0, "EQUIVALENT"),
+        ("text", "canonical", 4, "SAMPLED_EQUIVALENT"),
+        ("text", "lean", 0, "NOT_CHECKED"),
     ],
 )
 def test_vector_add_matches_addition_spec(

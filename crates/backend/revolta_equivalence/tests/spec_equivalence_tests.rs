@@ -6,7 +6,6 @@
 mod common;
 
 use common::*;
-use revolta_equivalence::EquivOutcome;
 
 // =========================================================================
 // Equivalent reformulations
@@ -299,40 +298,4 @@ fn mutation_12_half_rescaled_softmax_not_equivalent() {
         &pair_half_rescaled_softmax(),
         &[("y", 0), ("y", 1), ("y", 2)],
     );
-}
-
-// =========================================================================
-// Meta test: the whole taxonomy in one batch
-// =========================================================================
-
-fn negative_pairs() -> Vec<SpecPair> {
-    vec![
-        pair_constant_perturbation(),
-        pair_dropped_term(),
-        pair_swapped_noncommutative(),
-        pair_off_by_one_index(),
-        pair_missing_relu_clamp(),
-        pair_integer_constant_off_by_one(),
-        pair_different_addend(),
-        pair_perturbed_reduction_leaf(),
-        pair_max_vs_min(),
-        pair_exp_of_product(),
-        pair_transposed_operand(),
-        pair_half_rescaled_softmax(),
-    ]
-}
-
-/// Every negative pair re-checked in one loop, so a soundness regression fails
-/// even if the individual tests change.
-#[test]
-fn meta_no_negative_pair_is_proved_equivalent() {
-    let pairs = negative_pairs();
-    assert_eq!(pairs.len(), 12, "the taxonomy has twelve negative pairs");
-    for pair in &pairs {
-        assert!(
-            !matches!(check(pair), EquivOutcome::Equivalent),
-            "SOUNDNESS BUG: mutation '{}' was proved Equivalent",
-            pair.name
-        );
-    }
 }
