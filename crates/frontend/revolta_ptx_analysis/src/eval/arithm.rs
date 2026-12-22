@@ -411,6 +411,15 @@ impl<'p> Interpreter<'p> {
         {
             return Ok(Value::Scalar(lo));
         }
+        if let Value::Quad(b0, b1, _, _) = v
+            && src_reg_bits == Some(32)
+        {
+            match ty.bits() {
+                8 => return Ok(Value::Scalar(b0)),
+                16 => return Ok(Value::Pair(b0, b1)),
+                _ => {}
+            }
+        }
         if matches!(v, Value::Pair(..)) && src_reg_bits.is_none_or(|reg_bits| ty.bits() < reg_bits)
         {
             return Err(EvalError::Unsupported {
@@ -511,6 +520,13 @@ impl<'p> Interpreter<'p> {
             && ty.bits() == 64
         {
             return Ok(self.pack_b64_lanes([l0, l1, l2, l3]));
+        }
+        if let Value::Pair(b0, b1) = v
+            && matches!(ty, ScalarType::U16 | ScalarType::B16)
+            && reg_bits(dst) == 32
+        {
+            let zero = self.arena.int(0);
+            return Ok(Value::Quad(b0, b1, zero, zero));
         }
         let Value::Scalar(e) = v else {
             return Ok(v); // packed f16 pairs
