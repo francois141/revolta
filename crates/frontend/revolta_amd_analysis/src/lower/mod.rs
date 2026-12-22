@@ -479,6 +479,10 @@ fn lower_as_written(
             dst: sgpr(dst).ok_or("expected a base SGPR")?,
             src: scalar_source(src).ok_or("expected an SGPR or a constant")?,
         }),
+        ("s_set_gpr_idx_on", [src, Operand::Imm(1)]) => Ok(SetGprIndex(Some(
+            sgpr(src).ok_or("expected an index SGPR")?,
+        ))),
+        ("s_set_gpr_idx_off", []) => Ok(SetGprIndex(None)),
         ("s_mov_b32", [dst, src]) => Ok(MovScalar32 {
             dst: match dst {
                 Operand::M0 => Sgpr::M0,

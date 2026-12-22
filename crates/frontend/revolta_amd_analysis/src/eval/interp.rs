@@ -182,8 +182,44 @@ impl<'a> Interpreter<'a> {
             .instructions
             .get(pc)
             .ok_or(EvalError::MissingEndPgm)?;
+        let indexed;
+        let instruction = match (self.waves[wave].src0_index, instruction) {
+            (None, _) | (_, LoweredInstr::Nop | LoweredInstr::SetGprIndex(None)) => instruction,
+            (Some(index), LoweredInstr::CvtF16F32 { dst, src, half }) => {
+                let Vop3Src::Vgpr(reg) = src.src else {
+                    return Err(EvalError::UnsupportedInstruction);
+                };
+                let reg = reg
+                    .0
+                    .checked_add(index)
+                    .ok_or(EvalError::UnsupportedInstruction)?;
+                indexed = LoweredInstr::CvtF16F32 {
+                    dst: *dst,
+                    src: ModifiedSrc {
+                        src: Vop3Src::Vgpr(Vgpr(reg)),
+                        ..*src
+                    },
+                    half: *half,
+                };
+                &indexed
+            }
+            _ => return Err(EvalError::UnsupportedInstruction),
+        };
         let mut next = InstrId(pc.0 + 1);
         match instruction {
+            LoweredInstr::SetGprIndex(src) => {
+                let state = &mut self.waves[wave];
+                state.src0_index = match src {
+                    Some(reg) => {
+                        let offset = state.registers.read_sgpr_word(&self.arena, *reg)? as u8;
+                        state
+                            .registers
+                            .write_sgpr(Sgpr::M0, self.arena.int(i64::from(offset)))?;
+                        Some(offset)
+                    }
+                    None => None,
+                };
+            }
             LoweredInstr::EndPgm => {
                 // TODO: confirm in the CDNA4 ISA that `s_endpgm` implicitly performs `s_waitcnt 0`,
                 // then also complete the wave's vmcnt and expcnt waits here, not only lgkmcnt.
@@ -566,7 +602,8 @@ impl<'a> Interpreter<'a> {
                 Ok(())
             }
             // `step` executes control and wait instructions itself.
-            LoweredInstr::EndPgm
+            LoweredInstr::SetGprIndex(_)
+            | LoweredInstr::EndPgm
             | LoweredInstr::Barrier
             | LoweredInstr::Branch { .. }
             | LoweredInstr::CondBranch { .. }
