@@ -1064,6 +1064,28 @@ fn lower_as_written(
             src: modified_src(src).ok_or("expected a float source")?,
             half: ir::WordHalf::High,
         }),
+        ("v_cvt_f32_fp8", [dst, src]) => Ok(CvtF32Fp8 {
+            dst: single_vgpr(dst)?,
+            src: single_vgpr(src)?,
+        }),
+        ("v_cvt_scalef32_pk_f32_fp8", [dst, src, Operand::InlineFloat(bits)])
+            if *bits == 1.0f32.to_bits() =>
+        {
+            Ok(CvtPkF32Fp8 {
+                dst: vgprs(dst).ok_or("expected a VGPR pair")?,
+                src: single_vgpr(src)?,
+                half: ir::WordHalf::Low,
+            })
+        }
+        ("v_cvt_pk_f32_fp8", [dst, src, sel @ ..]) => Ok(CvtPkF32Fp8 {
+            dst: vgprs(dst).ok_or("expected a VGPR pair")?,
+            src: single_vgpr(src)?,
+            half: match sel {
+                [] | [Operand::Src0Sel(SdwaSel::Word0)] => ir::WordHalf::Low,
+                [Operand::Src0Sel(SdwaSel::Word1)] => ir::WordHalf::High,
+                _ => return Err("unsupported FP8 selector"),
+            },
+        }),
         ("v_cvt_pkrtz_f16_f32", [dst, a, b]) => Ok(CvtPkRtzF16F32 {
             dst: single_vgpr(dst)?,
             srcs: [single_vgpr(a)?, single_vgpr(b)?],

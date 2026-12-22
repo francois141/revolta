@@ -685,6 +685,30 @@ impl WaveRegisters {
             _ => Err(EvalError::UnsupportedInstruction),
         }
     }
+
+    pub(super) fn fp8_element(
+        &self,
+        arena: &mut ExprArena,
+        lane: usize,
+        reg: Vgpr,
+        index: usize,
+    ) -> Result<ExprId, EvalError> {
+        use revolta_expr::arithmetic::encoding::FloatFormat;
+        match self.read_vgpr_word(lane, reg)? {
+            Word::E4m3(bytes) => Ok(bytes[index]),
+            Word::Value(value) => {
+                let bits = concrete_word(arena, value).ok_or(EvalError::SymbolicWord { lane })?;
+                let byte = (bits >> (8 * index)) & 0xff;
+                // Keep concrete conversions as bits until an instruction needs a real.
+                let value = match FloatFormat::E4m3.decode(u64::from(byte)) {
+                    Some(number) => (number as f32).to_bits(),
+                    None => (byte & 0x80) << 24 | 0x7fc0_0000,
+                };
+                Ok(arena.int(i64::from(value)))
+            }
+            _ => Err(EvalError::UnsupportedInstruction),
+        }
+    }
 }
 
 impl<T: Copy> RegValue<T> {
