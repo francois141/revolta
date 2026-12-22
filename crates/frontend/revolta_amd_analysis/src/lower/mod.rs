@@ -931,6 +931,12 @@ fn lower_as_written(
                 src_c: mfma_src_c16(dst, src_c)?,
             })
         }
+        ("v_dot2_f32_f16", [dst, a, b, acc]) => Ok(Dot2F32F16 {
+            dst: single_vgpr(dst)?,
+            a: single_vgpr(a)?,
+            b: single_vgpr(b)?,
+            acc: vop3_src(acc).ok_or("expected an f32 accumulator")?,
+        }),
         ("v_cvt_f32_f16", [dst, src]) => Ok(CvtF32F16 {
             dst: single_vgpr(dst)?,
             src: single_vgpr(src)?,

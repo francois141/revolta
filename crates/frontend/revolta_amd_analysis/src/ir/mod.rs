@@ -1295,6 +1295,12 @@ pub enum LoweredInstr {
         src_b: LaneRegs<4>,
         src_c: MfmaSrcC<16>,
     },
+    Dot2F32F16 {
+        dst: Vgpr,
+        a: Vgpr,
+        b: Vgpr,
+        acc: Vop3Src,
+    },
     CvtF32F16 {
         dst: Vgpr,
         src: Vgpr,
@@ -1491,6 +1497,7 @@ impl LoweredInstr {
             Self::Mfma16x16x4F32 { .. } => "v_mfma_f32_16x16x4_f32",
             Self::Mfma32x32x16Bf16 { .. } => "v_mfma_f32_32x32x16_bf16",
             Self::Mfma16x16x32Bf16 { .. } => "v_mfma_f32_16x16x32_bf16",
+            Self::Dot2F32F16 { .. } => "v_dot2_f32_f16",
             Self::CvtF32F16 { .. } => "v_cvt_f32_f16",
             Self::CvtF16F32 { .. } => "v_cvt_f16_f32",
             Self::CvtPkRtzF16F32 { .. } => "v_cvt_pkrtz_f16_f32",

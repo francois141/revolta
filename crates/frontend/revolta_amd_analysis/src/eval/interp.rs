@@ -245,6 +245,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Mfma16x16x4F32 { .. }
             | LoweredInstr::Mfma32x32x16Bf16 { .. }
             | LoweredInstr::Mfma16x16x32Bf16 { .. }
+            | LoweredInstr::Dot2F32F16 { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
@@ -541,6 +542,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::BufferLoad { .. }
             | LoweredInstr::BufferStore { .. }
             | LoweredInstr::BufferLoadLds { .. }
+            | LoweredInstr::Dot2F32F16 { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
@@ -743,6 +745,15 @@ impl<'a> Interpreter<'a> {
             } => {
                 let result = evaluate_bin_op(&mut self.arena, registers, lane, *op, *src0, *src1)?;
                 registers.write_vgpr(lane, *dst, result)
+            }
+            LoweredInstr::Dot2F32F16 { dst, a, b, acc } => {
+                let a = registers.f16_pair(lane, *a)?;
+                let b = registers.f16_pair(lane, *b)?;
+                let mut sum = registers.read_f32_src(&mut self.arena, lane, *acc)?;
+                for (x, y) in a.into_iter().zip(b) {
+                    sum = self.arena.fma(Type::Float(Width(32)), x, y, sum);
+                }
+                registers.write_vgpr(lane, *dst, sum)
             }
             LoweredInstr::CvtF32F16 { dst, src, half } => {
                 let value = half.select(registers.f16_pair(lane, *src)?);
