@@ -674,6 +674,17 @@ impl WaveRegisters {
     }
 }
 
+impl WaveRegisters {
+    // The loader uses the same paired real representation for both 16-bit types.
+    // Never decode a concrete FP16 word through the BF16 decoder.
+    pub(super) fn f16_pair(&self, lane: usize, reg: Vgpr) -> Result<[ExprId; 2], EvalError> {
+        match self.read_vgpr_word(lane, reg)? {
+            Word::Bf16 { low, high } => Ok([low, high]),
+            _ => Err(EvalError::UnsupportedInstruction),
+        }
+    }
+}
+
 impl<T: Copy> RegValue<T> {
     /// A completed load's value becomes readable.
     fn finish(&mut self) {

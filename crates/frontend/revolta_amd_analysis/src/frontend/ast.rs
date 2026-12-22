@@ -100,8 +100,9 @@ pub enum Operand {
     },
     /// A memory instruction's `offset:n` byte offset, which may be negative.
     Offset(i64),
-    /// An SDWA instruction's `dst_sel:DWORD` and `dst_unused:UNUSED_PAD`, the only destination
-    /// form supported: the whole result word is written.
+    SdwaDstWord0,
+    SdwaDstWord1,
+    SdwaDstUnusedPreserve,
     SdwaDstDword,
     SdwaDstUnusedPad,
     /// An SDWA instruction's `src0_sel:` or `src1_sel:` selector.

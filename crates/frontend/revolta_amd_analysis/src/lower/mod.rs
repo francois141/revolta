@@ -931,6 +931,58 @@ fn lower_as_written(
                 src_c: mfma_src_c16(dst, src_c)?,
             })
         }
+        ("v_cvt_f32_f16", [dst, src]) => Ok(CvtF32F16 {
+            dst: single_vgpr(dst)?,
+            src: single_vgpr(src)?,
+            half: ir::WordHalf::Low,
+        }),
+        (
+            "v_cvt_f32_f16_sdwa",
+            [
+                dst,
+                src,
+                Operand::SdwaDstDword,
+                Operand::SdwaDstUnusedPad,
+                Operand::Src0Sel(SdwaSel::Word1),
+            ],
+        ) => Ok(CvtF32F16 {
+            dst: single_vgpr(dst)?,
+            src: single_vgpr(src)?,
+            half: ir::WordHalf::High,
+        }),
+        ("v_cvt_f16_f32", [dst, src])
+        | (
+            "v_cvt_f16_f32_sdwa",
+            [
+                dst,
+                src,
+                Operand::SdwaDstWord0,
+                Operand::SdwaDstUnusedPad,
+                Operand::Src0Sel(SdwaSel::Dword),
+            ],
+        ) => Ok(CvtF16F32 {
+            dst: single_vgpr(dst)?,
+            src: modified_src(src).ok_or("expected a float source")?,
+            half: ir::WordHalf::Low,
+        }),
+        (
+            "v_cvt_f16_f32_sdwa",
+            [
+                dst,
+                src,
+                Operand::SdwaDstWord1,
+                Operand::SdwaDstUnusedPreserve,
+                Operand::Src0Sel(SdwaSel::Dword),
+            ],
+        ) => Ok(CvtF16F32 {
+            dst: single_vgpr(dst)?,
+            src: modified_src(src).ok_or("expected a float source")?,
+            half: ir::WordHalf::High,
+        }),
+        ("v_cvt_pkrtz_f16_f32", [dst, a, b]) => Ok(CvtPkRtzF16F32 {
+            dst: single_vgpr(dst)?,
+            srcs: [single_vgpr(a)?, single_vgpr(b)?],
+        }),
         ("v_cvt_pk_bf16_f32", [dst, src0, src1]) => Ok(CvtPkBf16F32 {
             dst: vgpr(dst).ok_or("expected one destination VGPR")?,
             srcs: [
@@ -2255,6 +2307,10 @@ fn sgprs<const N: usize>(operand: &Operand) -> Option<[Sgpr; N]> {
 
 fn sgpr(operand: &Operand) -> Option<Sgpr> {
     sgprs(operand).map(|[reg]| reg)
+}
+
+fn single_vgpr(operand: &Operand) -> Result<Vgpr, &'static str> {
+    vgpr(operand).ok_or("expected one VGPR")
 }
 
 fn vgpr(operand: &Operand) -> Option<Vgpr> {

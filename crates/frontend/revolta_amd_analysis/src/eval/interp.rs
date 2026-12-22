@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use id_collections::IdVec;
 use revolta_expr::FullOutputs;
-use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
+use revolta_expr::symbolic_full::{ExprArena, ExprId, Real, Type, Width};
 use revolta_graph::{EventGraph, GraphBuilder, Provenance};
 
 use super::declarations::declare_orders;
@@ -245,6 +245,9 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Mfma16x16x4F32 { .. }
             | LoweredInstr::Mfma32x32x16Bf16 { .. }
             | LoweredInstr::Mfma16x16x32Bf16 { .. }
+            | LoweredInstr::CvtF32F16 { .. }
+            | LoweredInstr::CvtF16F32 { .. }
+            | LoweredInstr::CvtPkRtzF16F32 { .. }
             | LoweredInstr::CvtPkBf16F32 { .. }
             | LoweredInstr::Permlane32Swap { .. }
             | LoweredInstr::Permlane16Swap { .. }
@@ -538,6 +541,9 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::BufferLoad { .. }
             | LoweredInstr::BufferStore { .. }
             | LoweredInstr::BufferLoadLds { .. }
+            | LoweredInstr::CvtF32F16 { .. }
+            | LoweredInstr::CvtF16F32 { .. }
+            | LoweredInstr::CvtPkRtzF16F32 { .. }
             | LoweredInstr::CvtPkBf16F32 { .. }
             | LoweredInstr::DsRead { .. } => {
                 for lane in active_lanes(self.waves[wave].exec) {
@@ -737,6 +743,23 @@ impl<'a> Interpreter<'a> {
             } => {
                 let result = evaluate_bin_op(&mut self.arena, registers, lane, *op, *src0, *src1)?;
                 registers.write_vgpr(lane, *dst, result)
+            }
+            LoweredInstr::CvtF32F16 { dst, src, half } => {
+                let value = half.select(registers.f16_pair(lane, *src)?);
+                registers.write_vgpr(lane, *dst, value)
+            }
+            LoweredInstr::CvtF16F32 { dst, src, half } => {
+                let value = registers.read_modified_src(&mut self.arena, lane, *src)?;
+                let (low, high) = match half {
+                    WordHalf::Low => (value, self.arena.real(Real::zero())),
+                    WordHalf::High => (registers.f16_pair(lane, *dst)?[0], value),
+                };
+                registers.write_vgpr_word(lane, *dst, Word::pack_f16(&mut self.arena, low, high))
+            }
+            LoweredInstr::CvtPkRtzF16F32 { dst, srcs } => {
+                let low = registers.read_f32(&mut self.arena, lane, srcs[0])?;
+                let high = registers.read_f32(&mut self.arena, lane, srcs[1])?;
+                registers.write_vgpr_word(lane, *dst, Word::pack_f16(&mut self.arena, low, high))
             }
             LoweredInstr::CvtPkBf16F32 { dst, srcs } => {
                 // A word that is no f32, such as the don't-care register a compiler packs into a

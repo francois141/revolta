@@ -13,6 +13,13 @@ pub(crate) enum Word {
 }
 
 impl Word {
+    pub(super) fn pack_f16(arena: &mut ExprArena, low: ExprId, high: ExprId) -> Self {
+        if is_zero_half(arena, low) && is_zero_half(arena, high) {
+            return Word::Value(arena.int(0));
+        }
+        Word::Bf16 { low, high }
+    }
+
     /// The word's two bf16 halves, low first: a pair's reals, or the values a concrete word's
     /// halves encode; `None` for a symbolic value, whose bits are unknown, or a NaN half.
     pub fn bf16_halves(self, arena: &mut ExprArena) -> Option<[ExprId; 2]> {

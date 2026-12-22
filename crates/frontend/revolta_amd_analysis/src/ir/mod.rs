@@ -867,6 +867,15 @@ pub enum WordHalf {
     High,
 }
 
+impl WordHalf {
+    pub(crate) fn select<T>(self, [low, high]: [T; 2]) -> T {
+        match self {
+            Self::Low => low,
+            Self::High => high,
+        }
+    }
+}
+
 /// The relation tested between two ordered values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CmpPredicate {
@@ -1286,6 +1295,20 @@ pub enum LoweredInstr {
         src_b: LaneRegs<4>,
         src_c: MfmaSrcC<16>,
     },
+    CvtF32F16 {
+        dst: Vgpr,
+        src: Vgpr,
+        half: WordHalf,
+    },
+    CvtF16F32 {
+        dst: Vgpr,
+        src: ModifiedSrc,
+        half: WordHalf,
+    },
+    CvtPkRtzF16F32 {
+        dst: Vgpr,
+        srcs: [Vgpr; 2],
+    },
     /// The two f32 sources as the bf16 halves of `dst`, `srcs[0]` in the low half.
     CvtPkBf16F32 {
         dst: Vgpr,
@@ -1468,6 +1491,9 @@ impl LoweredInstr {
             Self::Mfma16x16x4F32 { .. } => "v_mfma_f32_16x16x4_f32",
             Self::Mfma32x32x16Bf16 { .. } => "v_mfma_f32_32x32x16_bf16",
             Self::Mfma16x16x32Bf16 { .. } => "v_mfma_f32_16x16x32_bf16",
+            Self::CvtF32F16 { .. } => "v_cvt_f32_f16",
+            Self::CvtF16F32 { .. } => "v_cvt_f16_f32",
+            Self::CvtPkRtzF16F32 { .. } => "v_cvt_pkrtz_f16_f32",
             Self::CvtPkBf16F32 { .. } => "v_cvt_pk_bf16_f32",
             Self::Permlane32Swap { .. } => "v_permlane32_swap_b32",
             Self::Permlane16Swap { .. } => "v_permlane16_swap_b32",

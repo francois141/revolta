@@ -48,6 +48,9 @@ fn operand(text: &str) -> Option<Operand> {
         "lds" => return Some(Operand::Lds),
         // On gfx950 LLVM assembles both spellings with the DPP bound bit set.
         "bound_ctrl:0" | "bound_ctrl:1" => return Some(Operand::BoundCtrl),
+        "dst_sel:WORD_0" => return Some(Operand::SdwaDstWord0),
+        "dst_sel:WORD_1" => return Some(Operand::SdwaDstWord1),
+        "dst_unused:UNUSED_PRESERVE" => return Some(Operand::SdwaDstUnusedPreserve),
         "dst_sel:DWORD" => return Some(Operand::SdwaDstDword),
         "dst_unused:UNUSED_PAD" => return Some(Operand::SdwaDstUnusedPad),
         "sc0" => return Some(Operand::CachePolicy(CachePolicy::Sc0)),
