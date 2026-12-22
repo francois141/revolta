@@ -1068,6 +1068,10 @@ fn lower_as_written(
             dst: single_vgpr(dst)?,
             srcs: [single_vgpr(a)?, single_vgpr(b)?],
         }),
+        ("global_load_ubyte", [dst, vaddr, saddr, offset @ ..]) => Ok(GlobalLoadUbyte {
+            dst: single_vgpr(dst)?,
+            address: global_address(vaddr, saddr, offset)?,
+        }),
         ("v_cvt_pk_bf16_f32", [dst, src0, src1]) => Ok(CvtPkBf16F32 {
             dst: vgpr(dst).ok_or("expected one destination VGPR")?,
             srcs: [

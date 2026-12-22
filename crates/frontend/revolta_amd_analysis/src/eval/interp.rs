@@ -292,6 +292,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
+            | LoweredInstr::GlobalLoadUbyte { .. }
             | LoweredInstr::CvtPkBf16F32 { .. }
             | LoweredInstr::Permlane32Swap { .. }
             | LoweredInstr::Permlane16Swap { .. }
@@ -598,6 +599,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
+            | LoweredInstr::GlobalLoadUbyte { .. }
             | LoweredInstr::CvtPkBf16F32 { .. }
             | LoweredInstr::DsRead { .. } => {
                 for lane in active_lanes(self.waves[wave].exec) {
@@ -880,6 +882,15 @@ impl<'a> Interpreter<'a> {
                     WordHalf::High => (registers.f16_pair(lane, *dst)?[0], value),
                 };
                 registers.write_vgpr_word(lane, *dst, Word::pack_f16(&mut self.arena, low, high))
+            }
+            LoweredInstr::GlobalLoadUbyte { dst, address } => {
+                let start = registers.global_address(&self.arena, lane, *address)?;
+                let Word::E4m3(bytes) = self.global.load_dword(start & !3, &mut self.arena)? else {
+                    return Err(EvalError::UnsupportedInstruction);
+                };
+                let mut data = [self.arena.real(Real::zero()); 4];
+                data[0] = bytes[(start & 3) as usize];
+                registers.start_vector_load(lane, &[*dst], &[Word::E4m3(data)], LoadCounter::Vm)
             }
             LoweredInstr::CvtPkRtzF16F32 { dst, srcs } => {
                 let low = registers.read_f32(&mut self.arena, lane, srcs[0])?;

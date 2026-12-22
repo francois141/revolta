@@ -142,6 +142,7 @@ fn guard_kind(instruction: &LoweredInstr) -> GuardKind {
         | LoweredInstr::ScratchLoad { .. }
         | LoweredInstr::ScratchStore { .. }
         | LoweredInstr::GlobalStoreHigh16 { .. }
+        | LoweredInstr::GlobalLoadUbyte { .. }
         | LoweredInstr::GlobalLoadUshort { .. }
         | LoweredInstr::GlobalStoreShort { .. }
         | LoweredInstr::BufferLoad { .. }
