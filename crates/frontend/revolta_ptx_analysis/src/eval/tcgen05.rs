@@ -392,10 +392,10 @@ impl<'p> Interpreter<'p> {
         Ok(())
     }
 
-    /// Read one `tcgen05.mma` operand (`rows x k_dim`, row-major) from shared
+    /// Read one MMA operand (`rows x k_dim`, row-major) from shared
     /// memory as an async-proxy effect of `op`. Concrete elements are decoded
     /// from f16/fp8 bits; symbolic ones are real values.
-    fn read_mma_operand(
+    pub(super) fn read_mma_operand(
         &mut self,
         t: ThreadId,
         pc: InstrId,
@@ -427,8 +427,23 @@ impl<'p> Interpreter<'p> {
                         what: "tcgen05.mma MN-major operand without swizzling is not modeled"
                             .to_string(),
                     })?;
+                // Dense WGMMA tiles consist of complete 16-byte cells in both
+                // major orders. Swizzling preserves the offset within a cell.
+                let read_origin = if op.kind == AsyncOpKind::Wgmma {
+                    let width = tcgen05_mma::CELL_BYTES;
+                    if addr.is_multiple_of(width) {
+                        self.publication
+                            .as_ref()
+                            .expect("WGMMA program")
+                            .check_cell(pc, addr)?;
+                        self.record_mem_access(t, pc, MemSpace::Shared, addr, width, None, origin);
+                    }
+                    AccessOrigin::Applied
+                } else {
+                    origin
+                };
                 let Value::Scalar(e) =
-                    self.mem_read_from(t, pc, MemSpace::Shared, addr, elem_bytes, origin)?
+                    self.mem_read_from(t, pc, MemSpace::Shared, addr, elem_bytes, read_origin)?
                 else {
                     return Err(EvalError::ValueKindMismatch {
                         thread: t,

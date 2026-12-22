@@ -9,6 +9,7 @@ use crate::eval::interp::{
     ArrivedThread, BarrierArrivals, Interpreter, NUM_BARRIERS, PendingArrivals, Status,
 };
 use crate::eval::value::{MbarrierId, Value};
+use crate::eval::wgmma::{WARPGROUP_SIZE, is_wgmma};
 use crate::eval::{ThreadId, WARP_SIZE};
 use crate::ir::{BarrierAlignment, InstrId, LoweredInstr, Operand};
 use revolta_common::logging::trace;
@@ -41,7 +42,11 @@ impl<'p> Interpreter<'p> {
                     mask,
                     members.len()
                 );
-                self.execute_warp_op(pc, mask, &members)?;
+                if members.len() == WARPGROUP_SIZE as usize {
+                    self.execute_wgmma(pc, &members)?;
+                } else {
+                    self.execute_warp_op(pc, mask, &members)?;
+                }
                 any = true;
                 continue;
             }
@@ -106,6 +111,29 @@ impl<'p> Interpreter<'p> {
                 continue;
             };
             let pc = state.pc;
+            if is_wgmma(self.program.instruction(pc)) {
+                let base = leader.0 / WARPGROUP_SIZE * WARPGROUP_SIZE;
+                let end = base + WARPGROUP_SIZE;
+                if end > self.n_threads {
+                    return Err(EvalError::WarpMismatch {
+                        pc,
+                        reason: "WGMMA requires four complete warps".into(),
+                    });
+                }
+                for lane in base..end {
+                    let member = &self.threads[ThreadId(lane)];
+                    if member.status == Status::Exited {
+                        return Err(EvalError::WarpMismatch {
+                            pc,
+                            reason: format!("thread {lane} exited before WGMMA"),
+                        });
+                    }
+                    if member.status != state.status || member.pc != pc {
+                        continue 'candidates;
+                    }
+                }
+                return Ok(Some((pc, mask, (base..end).map(ThreadId).collect())));
+            }
             let warp_base = (leader.0 / WARP_SIZE) * WARP_SIZE;
             let mut members = Vec::new();
             for lane in 0..WARP_SIZE {
@@ -195,6 +223,9 @@ impl<'p> Interpreter<'p> {
                     trace!("fired bar.sync {} (full CTA)", id);
                     let waiting: Vec<ThreadId> = waiting.iter().map(|w| w.thread).collect();
                     self.record_barrier_fire(id as u32);
+                    if let Some(publication) = &mut self.publication {
+                        publication.barrier();
+                    }
                     self.advance_thread_group(&waiting);
                     return Ok(true);
                 }
@@ -236,6 +267,11 @@ impl<'p> Interpreter<'p> {
             trace!("fired bar.sync {} ({} threads)", id, count);
             let waiting: Vec<ThreadId> = waiting.iter().map(|w| w.thread).collect();
             self.record_barrier_fire(id as u32);
+            if waiting.len() == self.threads.len()
+                && let Some(publication) = &mut self.publication
+            {
+                publication.barrier();
+            }
             self.advance_thread_group(&waiting);
             return Ok(true);
         }

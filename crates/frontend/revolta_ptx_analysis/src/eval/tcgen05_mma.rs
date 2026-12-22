@@ -234,7 +234,7 @@ pub fn decode_matrix_descriptor(desc: u64) -> Result<MatrixDescriptor, Descripto
 /// One 16-byte swizzle "cell" - the unit the permutation operates on,
 /// regardless of the matrix's own element size (PTX ISA 5.5.7: "each
 /// element (numbered cell) is 16 byte").
-const CELL_BYTES: u64 = 16;
+pub(super) const CELL_BYTES: u64 = 16;
 
 /// `(R, W)` of a swizzled mode's atom: stride-dim rows by leading-dim cells;
 /// `R * W * CELL_BYTES` is the pattern size of Table 43/44. Confirmed against

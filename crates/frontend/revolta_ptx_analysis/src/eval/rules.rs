@@ -47,6 +47,7 @@ pub(in crate::eval) fn implies_proxy_fence(kind: AsyncOpKind) -> bool {
     match kind {
         AsyncOpKind::BulkCopy | AsyncOpKind::TensorCopy | AsyncOpKind::ClcResponse => true,
         AsyncOpKind::CpAsync
+        | AsyncOpKind::Wgmma
         | AsyncOpKind::TensorStoreRead
         | AsyncOpKind::TensorStoreWrite
         | AsyncOpKind::Tcgen05Mma

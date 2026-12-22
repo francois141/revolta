@@ -1,5 +1,7 @@
 //! Runtime values and per-thread register files.
 
+use std::cell::Cell;
+
 use id_collections::id_type;
 
 use crate::ir::symbols::RegId;
@@ -37,12 +39,15 @@ pub enum Value {
 #[derive(Debug, Clone)]
 pub struct RegFile {
     classes: [Vec<Option<Value>>; RegClass::COUNT],
+    // WGMMA operand registers are all 32-bit. Start tracking at the first fence.
+    accessed: Vec<Cell<bool>>,
 }
 
 impl RegFile {
     pub fn new(counts: &RegCounts) -> Self {
         let class_vec = |class: RegClass| vec![None; counts.get(class) as usize];
         Self {
+            accessed: Vec::new(),
             classes: [
                 class_vec(RegClass::Pred),
                 class_vec(RegClass::Bits8),
@@ -55,11 +60,33 @@ impl RegFile {
     }
 
     pub fn read(&self, reg: RegId) -> Option<Value> {
+        self.note_access(reg);
         self.classes[reg.class as usize][reg.index.0 as usize]
     }
 
     pub fn write(&mut self, reg: RegId, value: Value) {
+        self.note_access(reg);
         self.classes[reg.class as usize][reg.index.0 as usize] = Some(value);
+    }
+
+    fn note_access(&self, reg: RegId) {
+        if reg.class == RegClass::Bits32 && !self.accessed.is_empty() {
+            self.accessed[reg.index.0 as usize].set(true);
+        }
+    }
+
+    pub(super) fn fence_wgmma(&mut self) {
+        self.accessed
+            .resize_with(self.classes[RegClass::Bits32 as usize].len(), Cell::default);
+        self.accessed.fill(Cell::new(false));
+    }
+
+    pub(super) fn accessed(&self, reg: RegId) -> bool {
+        self.accessed[reg.index.0 as usize].get()
+    }
+
+    pub(super) fn wgmma_access(&self, reg: RegId) {
+        self.accessed[reg.index.0 as usize].set(false);
     }
 
     /// `a` where it agrees with `b`, and `merge(class, a, b)` at each register where they differ;
@@ -70,6 +97,9 @@ impl RegFile {
         mut merge: impl FnMut(RegClass, Option<Value>, Option<Value>) -> Option<Value>,
     ) -> Option<Self> {
         let mut out = a.clone();
+        for (access, other) in out.accessed.iter().zip(&b.accessed) {
+            access.set(access.get() || other.get());
+        }
 
         for (class, (mine, theirs)) in RegClass::ALL
             .into_iter()

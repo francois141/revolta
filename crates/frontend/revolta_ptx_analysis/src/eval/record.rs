@@ -23,6 +23,7 @@ use crate::eval::interp::{BarrierArrivals, Interpreter, Status};
 use crate::eval::rules::implies_proxy_fence;
 use crate::eval::tensor_memory::TENSOR_MEMORY;
 use crate::eval::value::{MbarrierId, Value};
+use crate::eval::wgmma::{WARPGROUP_SIZE, is_wgmma};
 use crate::eval::{ThreadId, WARP_SIZE};
 use crate::ir::{BulkWaitScope, InstrId, LoweredInstr, MemSpace};
 
@@ -39,7 +40,7 @@ pub const CLUSTER_BARRIER: SyncObjectKind = SyncObjectKind::PhasedBarrier {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct IssuedOp {
     pub(super) id: AsyncOpId,
-    kind: AsyncOpKind,
+    pub(super) kind: AsyncOpKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -906,9 +907,14 @@ impl Interpreter<'_> {
             Status::AtWarpOp { mask } => {
                 let warp = t.0 / WARP_SIZE;
                 let forming = self.rec.forming_warp_ops[&(warp, state.pc, mask)];
-                let base = warp * WARP_SIZE;
-                let missing = (0..WARP_SIZE)
-                    .filter(|lane| mask & (1 << lane) != 0)
+                let width = if is_wgmma(self.program.instruction(state.pc)) {
+                    WARPGROUP_SIZE
+                } else {
+                    WARP_SIZE
+                };
+                let base = t.0 / width * width;
+                let missing = (0..width)
+                    .filter(|lane| mask & (1 << (lane % WARP_SIZE)) != 0)
                     .map(|lane| ThreadId(base + lane))
                     .filter(|&m| {
                         (m.0 as usize) < self.threads.len()

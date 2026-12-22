@@ -16,6 +16,7 @@ mod tcgen05;
 mod tests;
 mod tma;
 mod warp;
+mod wgmma;
 
 use crate::frontend::ast::{
     self, Function, FunctionBody, Instruction, InstructionOp, ParsedInstruction, StateSpace,
@@ -580,11 +581,9 @@ fn lower_parsed_instruction(
                 | InstrKind::WgmmaFence
                 | InstrKind::WgmmaCommitGroup
                 | InstrKind::WgmmaWaitGroup),
-            ..
-        } => Err(unsupported(
-            kind.to_string(),
-            "wgmma is not supported by Revolta at the moment",
-        )),
+            modifiers,
+            operands,
+        } => wgmma::lower(ctx, *kind, modifiers, operands, predicate),
         ParsedInstruction::Other {
             kind: InstrKind::ReduxSync,
             modifiers,

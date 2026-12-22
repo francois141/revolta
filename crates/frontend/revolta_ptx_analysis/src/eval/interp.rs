@@ -30,6 +30,7 @@ use crate::eval::rules::Rules;
 use crate::eval::tensor_map_table::TensorMapTable;
 use crate::eval::tensor_memory::TensorMemory;
 use crate::eval::value::{MbarrierId, RegFile, Value};
+use crate::eval::wgmma::{WARPGROUP_SIZE, Warpgroup};
 use crate::eval::{ThreadId, WARP_SIZE};
 use crate::ir::symbols::{
     MODULE_GLOBAL_BASE, ParamId, ParamLayout, RegId, SpecialRegKind, resolve_generic,
@@ -247,6 +248,8 @@ pub struct Interpreter<'p> {
     pub(in crate::eval) undefined: ExprId,
     pub(in crate::eval) params: IdVec<ParamId, ParamBinding>,
     pub(in crate::eval) threads: IdVec<ThreadId, ThreadState>,
+    pub(super) warpgroups: Vec<Warpgroup>,
+    pub(super) publication: Option<super::wgmma::Publication>,
     pub(in crate::eval) global: Memory,
     pub(in crate::eval) shared: Memory,
     locals: IdVec<ThreadId, Memory>,
@@ -482,6 +485,14 @@ impl<'p> Interpreter<'p> {
             undefined,
             params,
             threads,
+            publication: program
+                .instructions
+                .iter()
+                .any(|(_, instr)| matches!(instr, LoweredInstr::WgmmaMmaAsync { .. }))
+                .then(|| super::wgmma::Publication::new(n_threads)),
+            warpgroups: (0..n_threads.div_ceil(WARPGROUP_SIZE))
+                .map(|_| Warpgroup::default())
+                .collect(),
             global,
             shared: Memory::new(),
             locals,
@@ -1668,6 +1679,13 @@ impl<'p> Interpreter<'p> {
             }
 
             LoweredInstr::Ret | LoweredInstr::Exit => {
+                if self.warpgroups[(t.0 / WARPGROUP_SIZE) as usize].has_pending_ops() {
+                    return Err(EvalError::WarpMismatch {
+                        pc,
+                        reason: "thread exited before wgmma.wait_group completed all operations"
+                            .into(),
+                    });
+                }
                 // A well-formed kernel always waits on its own async copies
                 // before exiting.
                 let pending = self.threads[t].uncommitted.len()
@@ -1744,6 +1762,11 @@ impl<'p> Interpreter<'p> {
                     MemSpace::Global => Space::Global,
                     _ => Space::Shared,
                 });
+                if space != Some(Space::Global)
+                    && let Some(publication) = &mut self.publication
+                {
+                    publication.fence(t);
+                }
                 self.record_fence(t, pc, FenceKind::ProxyAsync { space });
             }
 
@@ -1788,6 +1811,14 @@ impl<'p> Interpreter<'p> {
                 let mask =
                     self.concrete_operand(t, pc, membermask, "redux.sync membermask")? as u32;
                 self.block_at_warp_op(t, pc, mask)?;
+                return Ok(());
+            }
+
+            LoweredInstr::WgmmaFence
+            | LoweredInstr::WgmmaMmaAsync { .. }
+            | LoweredInstr::WgmmaCommitGroup
+            | LoweredInstr::WgmmaWaitGroup { .. } => {
+                self.block_at_warp_op(t, pc, u32::MAX)?;
                 return Ok(());
             }
 
@@ -2970,6 +3001,11 @@ impl<'p> Interpreter<'p> {
         self.check_bounds(t, pc, space, addr, width)?;
         // See `mem_read`: the write-side natural-alignment chokepoint.
         self.check_alignment(t, pc, space, addr, width)?;
+        if space == MemSpace::Shared
+            && let Some(publication) = &mut self.publication
+        {
+            publication.write(addr, width);
+        }
         self.record_mem_access(t, pc, space, addr, width, Some(value), origin);
         let memory = self.memory_mut(space, t);
         match memory.write(addr, width, value) {
