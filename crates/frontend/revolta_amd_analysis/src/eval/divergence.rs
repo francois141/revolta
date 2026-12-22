@@ -118,6 +118,7 @@ enum GuardKind {
 fn guard_kind(instruction: &LoweredInstr) -> GuardKind {
     match instruction {
         LoweredInstr::ScalarLoad { .. }
+        | LoweredInstr::MovRelative { .. }
         | LoweredInstr::MovScalar32 { .. }
         | LoweredInstr::MovScalar64 { .. }
         | LoweredInstr::ScalarUnary32 { .. }

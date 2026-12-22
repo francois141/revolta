@@ -475,12 +475,19 @@ fn lower_as_written(
             base,
             offset,
         ),
+        ("s_movreld_b32", [dst, src]) => Ok(MovRelative {
+            dst: sgpr(dst).ok_or("expected a base SGPR")?,
+            src: scalar_source(src).ok_or("expected an SGPR or a constant")?,
+        }),
         ("s_mov_b32", [dst, src]) => Ok(MovScalar32 {
             dst: match dst {
                 Operand::M0 => Sgpr::M0,
                 _ => sgpr(dst).ok_or("expected one destination SGPR or m0")?,
             },
-            src: scalar_source(src).ok_or("expected an SGPR or a 32-bit constant source")?,
+            src: match src {
+                Operand::M0 => ScalarSrc::Sgpr(Sgpr::M0),
+                _ => scalar_source(src).ok_or("expected an SGPR or a 32-bit constant source")?,
+            },
         }),
         ("s_mulk_i32", [dst, src]) => {
             let dst = sgpr(dst).ok_or("expected one destination SGPR")?;

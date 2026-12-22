@@ -63,13 +63,27 @@ impl Interpreter<'_> {
                 ScalarLoadDst::Dwordx8(regs) => self.scalar_load(wave, regs, *base, *offset),
                 ScalarLoadDst::Dwordx16(regs) => self.scalar_load(wave, regs, *base, *offset),
             },
-            LoweredInstr::MovScalar32 { dst, src } => {
+            LoweredInstr::MovScalar32 { dst, src } | LoweredInstr::MovRelative { dst, src } => {
                 let registers = &mut self.waves[wave].registers;
+                let mut dst = *dst;
+                if matches!(instruction, LoweredInstr::MovRelative { .. }) {
+                    let index = registers.read_sgpr_word(&self.arena, Sgpr::M0)? as u8;
+                    dst = Sgpr(
+                        dst.0
+                            .checked_add(index)
+                            .filter(|&r| r <= 101)
+                            .ok_or(EvalError::UnsupportedInstruction)?,
+                    );
+                }
                 let value = match *src {
+                    ScalarSrc::Sgpr(Sgpr::M0) => match registers.read_sgpr(Sgpr::M0) {
+                        Err(EvalError::UninitializedSgpr(_)) => self.arena.undefined(),
+                        read => read?,
+                    },
                     ScalarSrc::Sgpr(reg) => registers.read_sgpr(reg)?,
                     ScalarSrc::Const(bits) => self.arena.int(i64::from(bits)),
                 };
-                registers.write_sgpr(*dst, value)
+                registers.write_sgpr(dst, value)
             }
             LoweredInstr::MovScalar64 { dst, src } => {
                 let value = self.read_scalar64(wave, *src)?;

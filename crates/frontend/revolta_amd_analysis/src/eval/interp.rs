@@ -220,6 +220,7 @@ impl<'a> Interpreter<'a> {
             }
             // Every other instruction computes register values or accesses global memory.
             LoweredInstr::ScalarLoad { .. }
+            | LoweredInstr::MovRelative { .. }
             | LoweredInstr::MovScalar32 { .. }
             | LoweredInstr::MovScalar64 { .. }
             | LoweredInstr::ScalarUnary32 { .. }
@@ -369,6 +370,7 @@ impl<'a> Interpreter<'a> {
     fn execute_value(&mut self, wave: WaveId, instruction: &LoweredInstr) -> Result<(), EvalError> {
         match instruction {
             LoweredInstr::ScalarLoad { .. }
+            | LoweredInstr::MovRelative { .. }
             | LoweredInstr::MovScalar32 { .. }
             | LoweredInstr::MovScalar64 { .. }
             | LoweredInstr::ScalarUnary32 { .. }
