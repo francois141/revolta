@@ -937,6 +937,15 @@ fn lower_as_written(
                 src_c: mfma_src_c(dst, src_c)?,
             })
         }
+        ("v_mfma_f32_32x32x16_f16", [dst, a, b, c]) => {
+            let dst = lane_regs(dst).ok_or("expected sixteen aligned destination registers")?;
+            Ok(Mfma32x32x16F16 {
+                dst,
+                src_a: vgprs(a).ok_or("expected 4 aligned VGPRs for A")?,
+                src_b: vgprs(b).ok_or("expected 4 aligned VGPRs for B")?,
+                src_c: mfma_src_c16(dst, c)?,
+            })
+        }
         ("v_mfma_f32_32x32x16_bf16", [dst, src_a, src_b, src_c]) => {
             let dst = lane_regs(dst)
                 .ok_or("expected an aligned sixteen-VGPR or sixteen-AGPR destination")?;
@@ -1354,6 +1363,7 @@ fn lower_as_written(
             | "s_mulk_i32"
             | "s_setprio"
             | "v_mfma_f32_16x16x4_f32"
+            | "v_mfma_f32_32x32x16_f16"
             | "v_mfma_f32_32x32x16_bf16"
             | "v_mfma_f32_16x16x32_bf16"
             | "v_cvt_pk_bf16_f32"
