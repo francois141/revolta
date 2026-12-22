@@ -69,6 +69,17 @@ pub(super) fn execute_bf16_pair_lane(
             srcs: [high_src, low_src, selector],
         } => {
             let selector = concrete_src(arena, registers, lane, selector)?;
+            if let Word::E4m3(low) = source_word(arena, registers, lane, low_src)? {
+                let Word::E4m3(high) = source_word(arena, registers, lane, high_src)? else {
+                    return None;
+                };
+                let indices = selector.to_le_bytes();
+                if indices.iter().any(|&i| i >= 8) {
+                    return None;
+                }
+                let bytes = indices.map(|i| [low, high][usize::from(i / 4)][usize::from(i % 4)]);
+                return Some(registers.write_vgpr_word(lane, dst, Word::E4m3(bytes)));
+            }
             let word = pack_truncated(arena, registers, lane, selector, [low_src, high_src])
                 .or_else(|| {
                     permute_halves(arena, registers, lane, selector, [low_src, high_src])
@@ -197,6 +208,38 @@ pub(super) fn execute_bf16_pair_lane(
             let word = or_halves(arena, registers, lane, &srcs)?;
             Some(registers.write_vgpr_word(lane, dst, word))
         }
+        LoweredInstr::TernaryOp {
+            op: TernaryOp::LShlOr32,
+            dst,
+            srcs: [shifted, shift, base],
+        } => {
+            if let Word::E4m3(mut bytes) = source_word(arena, registers, lane, base)? {
+                let Word::E4m3(insert) = source_word(arena, registers, lane, shifted)? else {
+                    return None;
+                };
+                let bits = concrete_src(arena, registers, lane, shift)? & 31;
+                if !bits.is_multiple_of(8) {
+                    return None;
+                }
+                for (old, new) in bytes[bits as usize / 8..].iter_mut().zip(insert) {
+                    if is_zero_half(arena, *old) {
+                        *old = new;
+                    } else if !is_zero_half(arena, new) {
+                        return None;
+                    }
+                }
+                return Some(registers.write_vgpr_word(lane, dst, Word::E4m3(bytes)));
+            }
+            if !is_inline(shift, 16) {
+                return None;
+            }
+            let [high, _] = bf16_pair(registers, lane, shifted)?;
+            let [low, old_high] = bf16_pair(registers, lane, base)?;
+            if !is_zero_half(arena, old_high) {
+                return None;
+            }
+            Some(registers.write_vgpr_word(lane, dst, Word::Bf16 { low, high }))
+        }
         // `v_lshrrev_b32 dst, 16, vN` moves the high half down, zeroing the high half.
         LoweredInstr::BinOp {
             op: BinOp::LShrRev32,
@@ -204,10 +247,16 @@ pub(super) fn execute_bf16_pair_lane(
             src0,
             src1,
         } if is_inline(src0, 16) => {
-            let [_, high] = bf16_pair(registers, lane, src1)?;
-            let word = Word::Bf16 {
-                low: high,
-                high: zero_half(arena),
+            let word = match registers.read_vgpr_word(lane, plain_vgpr(src1)?).ok()? {
+                Word::E4m3([_, _, a, b]) => {
+                    let zero = zero_half(arena);
+                    Word::E4m3([a, b, zero, zero])
+                }
+                Word::Bf16 { high, .. } => Word::Bf16 {
+                    low: high,
+                    high: zero_half(arena),
+                },
+                Word::Value(_) => return None,
             };
             Some(registers.write_vgpr_word(lane, dst, word))
         }
