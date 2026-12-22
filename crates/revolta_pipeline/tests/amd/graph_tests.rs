@@ -225,3 +225,44 @@ fn only_active_lanes_access_lds() {
     }
     assert_eq!((writes, reads), (64 + 32 + 1, 64 + 64 + 32));
 }
+
+#[test]
+#[ignore = "issue #35: AMD global stores are missing from the event graph"]
+fn two_waves_writing_the_same_global_outputs_race() {
+    let arrays = [
+        common::amd::array_of("a", 0x10000, 128, Input),
+        common::amd::array_of("out", 0x20000, 64, Output(F32)),
+    ];
+    let kernarg: Vec<u8> = arrays.iter().flat_map(|a| a.base.to_le_bytes()).collect();
+
+    let run = |workitems| {
+        check_amd(
+            "check_failure/ww_race.s",
+            amd_fixture!("check_failure/ww_race"),
+            "ww_race",
+            workitems,
+            &kernarg,
+            &arrays,
+        )
+    };
+
+    assert_eq!(run(64).report.conclusion(), GraphConclusion::Verified);
+
+    let two_waves = run(128);
+    let graph = &two_waves.analysis.graph;
+    let conflicts = &two_waves.report.conflicts;
+    assert_eq!(
+        two_waves.report.conclusion(),
+        GraphConclusion::Rejected,
+        "{conflicts:?}"
+    );
+    assert!(
+        conflicts.violations().iter().any(|race| {
+            race.kind == ConflictKind::WriteWrite
+                && race.location.space() == Space::Global
+                && common::side(graph, race.earlier).thread
+                    != common::side(graph, race.later).thread
+        }),
+        "expected a global write-write race between waves, got {conflicts:?}"
+    );
+}
