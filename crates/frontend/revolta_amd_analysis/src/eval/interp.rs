@@ -290,6 +290,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::F16Binary { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
+            | LoweredInstr::CvtF32Fp8 { .. }
+            | LoweredInstr::CvtPkF32Fp8 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
             | LoweredInstr::CvtPkF16F32 { .. }
             | LoweredInstr::GlobalLoadUbyte { .. }
@@ -596,6 +598,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::F16Binary { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
+            | LoweredInstr::CvtF32Fp8 { .. }
+            | LoweredInstr::CvtPkF32Fp8 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
             | LoweredInstr::CvtPkF16F32 { .. }
             | LoweredInstr::GlobalLoadUbyte { .. }
@@ -842,6 +846,20 @@ impl<'a> Interpreter<'a> {
                 let mut data = [self.arena.real(Real::zero()); 4];
                 data[0] = bytes[(start & 3) as usize];
                 registers.start_vector_load(lane, &[*dst], &[Word::E4m3(data)], LoadCounter::Vm)
+            }
+            LoweredInstr::CvtF32Fp8 { dst, src } => {
+                let value = registers.fp8_element(&mut self.arena, lane, *src, 0)?;
+                registers.write_vgpr(lane, *dst, value)
+            }
+            LoweredInstr::CvtPkF32Fp8 { dst, src, half } => {
+                let i = match half {
+                    WordHalf::Low => 0,
+                    WordHalf::High => 2,
+                };
+                let a = registers.fp8_element(&mut self.arena, lane, *src, i)?;
+                let b = registers.fp8_element(&mut self.arena, lane, *src, i + 1)?;
+                registers.write_vgpr(lane, dst[0], a)?;
+                registers.write_vgpr(lane, dst[1], b)
             }
             LoweredInstr::CvtPkRtzF16F32 { dst, srcs }
             | LoweredInstr::CvtPkF16F32 { dst, srcs } => {

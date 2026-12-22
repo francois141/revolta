@@ -1374,6 +1374,15 @@ pub enum LoweredInstr {
         src: ModifiedSrc,
         half: WordHalf,
     },
+    CvtF32Fp8 {
+        dst: Vgpr,
+        src: Vgpr,
+    },
+    CvtPkF32Fp8 {
+        dst: [Vgpr; 2],
+        src: Vgpr,
+        half: WordHalf,
+    },
     CvtPkRtzF16F32 {
         dst: Vgpr,
         srcs: [Vgpr; 2],
@@ -1589,6 +1598,8 @@ impl LoweredInstr {
             Self::F16Binary { op, mode, .. } => op.name(*mode),
             Self::CvtF32F16 { .. } => "v_cvt_f32_f16",
             Self::CvtF16F32 { .. } => "v_cvt_f16_f32",
+            Self::CvtF32Fp8 { .. } => "v_cvt_f32_fp8",
+            Self::CvtPkF32Fp8 { .. } => "v_cvt_pk_f32_fp8",
             Self::CvtPkRtzF16F32 { .. } => "v_cvt_pkrtz_f16_f32",
             Self::CvtPkF16F32 { .. } => "v_cvt_pk_f16_f32",
             Self::GlobalLoadUbyte { .. } => "global_load_ubyte",
