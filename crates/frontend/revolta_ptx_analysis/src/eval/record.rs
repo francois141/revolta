@@ -300,7 +300,7 @@ impl Interpreter<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn record_access(
+    pub(in crate::eval) fn record_access(
         &mut self,
         t: ThreadId,
         pc: InstrId,

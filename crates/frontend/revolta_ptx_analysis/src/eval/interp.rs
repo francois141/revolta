@@ -2227,6 +2227,12 @@ impl<'p> Interpreter<'p> {
                 return Err(EvalError::TrapReached { thread: t, pc });
             }
 
+            LoweredInstr::ReduceAddF32 { base, offset, src } => {
+                let addr = self.effective_addr(t, pc, base, *offset)?;
+                let value = self.float_operand(t, pc, src, ScalarType::F32)?;
+                self.reduce_add_f32(t, pc, addr, value)?;
+            }
+
             LoweredInstr::UnmodeledAtomic { instruction } => {
                 return Err(EvalError::Unsupported {
                     pc,
@@ -2884,6 +2890,56 @@ impl<'p> Interpreter<'p> {
             }
         }
         any
+    }
+
+    fn reduce_add_f32(
+        &mut self,
+        t: ThreadId,
+        pc: InstrId,
+        addr: u64,
+        value: ExprId,
+    ) -> EvalResult<()> {
+        self.check_bounds(t, pc, MemSpace::Global, addr, 4)?;
+        self.check_alignment(t, pc, MemSpace::Global, addr, 4)?;
+        if !self.config.zeroed_f32_outputs.iter().any(|name| {
+            self.config
+                .array(name)
+                .is_some_and(|a| addr >= a.base && addr - a.base < a.size_bytes())
+        }) {
+            return Err(EvalError::Unsupported {
+                pc,
+                what: "red.add.f32 requires a zero-initialized f32 output".into(),
+            });
+        }
+        let sum = match self.global.read(addr, 4) {
+            Ok(Value::Scalar(previous)) => {
+                let previous = self.canon_operand(pc, ScalarType::F32, previous)?;
+                self.arena.add(Type::Float(Width(32)), previous, value)
+            }
+            Err(MemAccessError::Uninitialized { .. }) => value,
+            _ => {
+                return Err(EvalError::Unsupported {
+                    pc,
+                    what: "incompatible atomic sum storage".into(),
+                });
+            }
+        };
+        self.global
+            .write(addr, 4, Value::Scalar(sum))
+            .map_err(|_| EvalError::Unsupported {
+                pc,
+                what: "overlapping atomic sum storage".into(),
+            })?;
+        self.record_access(
+            t,
+            pc,
+            MemSpace::Global,
+            addr,
+            4,
+            revolta_graph::Effect::CommutingWrite(self.rules.f32_sums),
+            AccessOrigin::Thread,
+        );
+        Ok(())
     }
 
     /// Bounds-check and write memory.

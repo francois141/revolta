@@ -55,6 +55,8 @@ struct RawLaunch {
     cluster: Option<Dims>,
     #[serde(default)]
     dynamic_shared_bytes: u64,
+    #[serde(default)]
+    zeroed_f32_outputs: Vec<String>,
     max_instructions: Option<u64>,
     #[serde(default)]
     arrays: Vec<launch::Array>,
@@ -94,6 +96,7 @@ impl PtxAnalysisConfig {
         }
 
         config.dynamic_shared_bytes = raw.dynamic_shared_bytes;
+        config.zeroed_f32_outputs = raw.zeroed_f32_outputs;
 
         if let Some(max) = raw.max_instructions {
             config.max_instructions = max;

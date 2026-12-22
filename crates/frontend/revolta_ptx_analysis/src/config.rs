@@ -166,6 +166,7 @@ pub struct PtxAnalysisConfig {
     pub global_values: Vec<(String, i64)>,
     /// Size of dynamic (extern) shared memory in bytes
     pub dynamic_shared_bytes: u64,
+    pub zeroed_f32_outputs: Vec<String>,
     /// Abort analysis after this many executed instructions
     pub max_instructions: u64,
     /// Concrete 32-bit words of input arrays, by name: the AMD frontend reads them, and the PTX
@@ -186,6 +187,7 @@ impl PtxAnalysisConfig {
             arrays: Vec::new(),
             global_values: Vec::new(),
             dynamic_shared_bytes: 0,
+            zeroed_f32_outputs: Vec::new(),
             max_instructions: 2_000_000_000,
             array_contents: Vec::new(),
             float_arrays: Vec::new(),
@@ -204,6 +206,18 @@ impl PtxAnalysisConfig {
     /// names or overlapping ranges would silently conflate distinct values.
     /// Overlap with the module-global window is checked in `Interpreter::new`.
     pub fn validate(&self) -> Result<(), String> {
+        for name in &self.zeroed_f32_outputs {
+            if !self
+                .array(name)
+                .is_some_and(|a| a.kind == ArrayKind::Output && a.elem_width == 4)
+                || !self
+                    .float_arrays
+                    .iter()
+                    .any(|(n, ty)| n == name && *ty == crate::frontend::ast::ScalarType::F32)
+            {
+                return Err(format!("expected an f32 output for atomic sum '{name}'"));
+            }
+        }
         // Per-array checks first, so the pairwise pass below may safely
         // form `base + size_bytes()` for every array.
         for a in &self.arrays {

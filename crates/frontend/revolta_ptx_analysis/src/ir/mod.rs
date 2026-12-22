@@ -1082,8 +1082,13 @@ pub enum LoweredInstr {
     /// Abort execution. Reaching this during evaluation is an analysis error.
     Trap,
 
-    /// An `atom` or `red`. Atomics are not modeled, so executing one stops the run as
-    /// unsupported; a kernel whose launch never reaches one is analyzed in full.
+    ReduceAddF32 {
+        base: Operand,
+        offset: i64,
+        src: Operand,
+    },
+
+    /// Unsupported atomics stop the run only if executed.
     UnmodeledAtomic { instruction: String },
 
     /// No operation (placeholder)
@@ -1245,6 +1250,7 @@ define_instr_kinds!(
     MbarrierWaitParity,
     MbarrierWaitOnce,
     Trap,
+    ReduceAddF32,
     UnmodeledAtomic,
     Nop,
 );

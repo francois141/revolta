@@ -452,6 +452,26 @@ fn lower_parsed_instruction(
         ParsedInstruction::Griddepcontrol(_) => ctx.emit(LoweredInstr::Nop, predicate),
         // Reaching a trap during evaluation is an analysis error
         ParsedInstruction::Trap => ctx.emit(LoweredInstr::Trap, predicate),
+        ParsedInstruction::Red(ast::RedInstr {
+            semantics: ast::MemSemantics::Relaxed | ast::MemSemantics::Release,
+            scope: Some(ast::MemScope::Gpu),
+            space: Some(StateSpace::Global),
+            op: ast::RedOp::Add,
+            ty: ast::ScalarType::F32,
+            addr: ast::Operand::Address(addr),
+            src,
+        }) => {
+            let src = ctx.resolve_operand_typed(src)?;
+            ctx.check_operand_type_relaxed(&src, ast::ScalarType::F32, "red.add.f32")?;
+            ctx.emit(
+                LoweredInstr::ReduceAddF32 {
+                    base: ctx.resolve_address(addr)?,
+                    offset: ctx.get_address_offset(addr),
+                    src: src.operand,
+                },
+                predicate,
+            )
+        }
         ParsedInstruction::Atom(_) | ParsedInstruction::Red(_) => ctx.emit(
             LoweredInstr::UnmodeledAtomic {
                 instruction: format!("{instr:?}"),

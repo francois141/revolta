@@ -104,6 +104,7 @@ struct Barrier {
 #[derive(Debug)]
 pub(in crate::eval) struct Rules {
     pub(in crate::eval) mbarrier_writes: CommutingGroupId,
+    pub(in crate::eval) f32_sums: CommutingGroupId,
     global: ProxyFences,
     shared: ProxyFences,
     tensor_map: ThroughKeys,
@@ -122,6 +123,7 @@ impl Rules {
         };
         Rules {
             mbarrier_writes: graph.commuting_group("mbarrier", "mbarrier"),
+            f32_sums: graph.commuting_group("red.add.f32", "global"),
             global: ProxyFences::declare(graph),
             shared: ProxyFences::declare(graph),
             tensor_map: graph.add_check(TENSOR_MAP_FENCE, release_then_acquire, Scope::Address),
