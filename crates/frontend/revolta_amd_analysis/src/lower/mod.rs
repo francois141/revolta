@@ -954,6 +954,16 @@ fn lower_as_written(
                 src_c: mfma_src_c16(dst, src_c)?,
             })
         }
+        ("v_mfma_scale_f32_16x16x128_f8f6f4", [dst, a, b, c, scale_a, scale_b]) => {
+            let dst = lane_regs(dst).ok_or("expected four aligned destination registers")?;
+            Ok(MfmaScale16x16x128Fp8 {
+                dst,
+                src_a: vgprs(a).ok_or("expected eight aligned FP8 A registers")?,
+                src_b: vgprs(b).ok_or("expected eight aligned FP8 B registers")?,
+                src_c: mfma_src_c(dst, c)?,
+                scales: [single_vgpr(scale_a)?, single_vgpr(scale_b)?],
+            })
+        }
         (opcode, operands) if opcode.starts_with("v_dot") => dot::lower_dot(opcode, operands),
         ("v_fma_mix_f32" | "v_fma_mix_f32_e64", operands) => fma_mix::lower_fma_mix(operands, None),
         ("v_fma_mixlo_f16" | "v_fma_mixlo_f16_e64", operands) => {

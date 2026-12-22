@@ -3,10 +3,11 @@
 
 use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 
-use crate::ir::{LaneReg, LaneRegs, MfmaSrcC};
+use crate::ir::{LaneReg, LaneRegs, MfmaSrcC, Vgpr};
 
 use super::EvalError;
-use super::wave::{WaveRegisters, as_f32, f32_from_bits};
+use super::wave::{WaveRegisters, as_f32, concrete_word, f32_from_bits};
+use super::word::Word;
 
 /// `v_mfma_f32_16x16x4_f32`:
 /// D[i][j] = C[i][j] + sum_k A[i][k] * B[k][j].
@@ -190,16 +191,67 @@ pub(super) fn execute_mfma_16x16x32_bf16(
     src_b: LaneRegs<4>,
     src_c: MfmaSrcC,
 ) -> Result<(), EvalError> {
+    let a = read_bf16_wave(arena, registers, src_a, 64)?;
+    let b = read_bf16_wave(arena, registers, src_b, 64)?;
+    mfma_16x16(arena, registers, dst, &a, &b, src_c)
+}
+
+pub(super) fn execute_mfma_scale_16x16x128_fp8(
+    arena: &mut ExprArena,
+    registers: &mut WaveRegisters,
+    dst: LaneRegs<4>,
+    src_a: [Vgpr; 8],
+    src_b: [Vgpr; 8],
+    src_c: MfmaSrcC,
+    scales: [Vgpr; 2],
+) -> Result<(), EvalError> {
+    // Default OPSEL selects the low E8M0 byte. Only unit scales are modeled.
+    for lane in 0..64 {
+        for reg in scales {
+            let scale = registers.read_vgpr(arena, lane, reg)?;
+            if concrete_word(arena, scale).map(|bits| bits & 0xff) != Some(127) {
+                return Err(EvalError::UnsupportedInstruction);
+            }
+        }
+    }
+
+    let a = read_fp8_wave(registers, src_a)?;
+    let b = read_fp8_wave(registers, src_b)?;
+    mfma_16x16(arena, registers, dst, &a, &b, src_c)
+}
+
+fn read_fp8_wave(
+    registers: &WaveRegisters,
+    regs: [Vgpr; 8],
+) -> Result<Vec<[ExprId; 32]>, EvalError> {
+    (0..64)
+        .map(|lane| {
+            let mut values = [None; 8];
+            for (word, reg) in values.iter_mut().zip(regs) {
+                let Word::E4m3(bytes) = registers.read_vgpr_word(lane, reg)? else {
+                    return Err(EvalError::UnsupportedInstruction);
+                };
+                *word = Some(bytes);
+            }
+            Ok(std::array::from_fn(|i| {
+                values[i / 4].expect("every word was read")[i % 4]
+            }))
+        })
+        .collect()
+}
+
+fn mfma_16x16<const PER_LANE: usize>(
+    arena: &mut ExprArena,
+    registers: &mut WaveRegisters,
+    dst: LaneRegs<4>,
+    a: &[[ExprId; PER_LANE]],
+    b: &[[ExprId; PER_LANE]],
+    src_c: MfmaSrcC,
+) -> Result<(), EvalError> {
     const N: usize = 16;
-    const K: usize = 32;
     const LANES: usize = 64;
-    const K_PER_LANE: usize = 8;
 
-    let operand_location = |x: usize, k: usize| (x + N * (k / K_PER_LANE), k % K_PER_LANE);
     let accumulator_location = |i: usize, j: usize| (N * (i / 4) + j, i % 4);
-
-    let a = read_bf16_wave(arena, registers, src_a, LANES)?;
-    let b = read_bf16_wave(arena, registers, src_b, LANES)?;
     let c = match src_c {
         MfmaSrcC::Regs(regs) => regs
             .regs()
@@ -212,28 +264,19 @@ pub(super) fn execute_mfma_16x16x32_bf16(
         }
     };
 
-    let mut results = Vec::with_capacity(N * N);
+    let dst_regs = dst.regs();
     for i in 0..N {
         for j in 0..N {
             let (lane, reg) = accumulator_location(i, j);
             let mut sum = c[reg][lane];
-            for k in 0..K {
-                let (a_lane, a_element) = operand_location(i, k);
-                let (b_lane, b_element) = operand_location(j, k);
-                sum = arena.fma(
-                    Type::Float(Width(32)),
-                    a[a_lane][a_element],
-                    b[b_lane][b_element],
-                    sum,
-                );
+            // Both matrices use the same K permutation within a wave.
+            for base in (0..LANES).step_by(N) {
+                for (&x, &y) in a[base + i].iter().zip(&b[base + j]) {
+                    sum = arena.fma(Type::Float(Width(32)), x, y, sum);
+                }
             }
-            results.push((lane, reg, sum));
+            registers.write_lane_reg(lane, dst_regs[reg], sum)?;
         }
-    }
-
-    let dst_regs = dst.regs();
-    for (lane, reg, value) in results {
-        registers.write_lane_reg(lane, dst_regs[reg], value)?;
     }
     Ok(())
 }
