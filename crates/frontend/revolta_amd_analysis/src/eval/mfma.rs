@@ -10,7 +10,7 @@ use super::wave::{WaveRegisters, as_f32, concrete_word, f32_from_bits};
 use super::word::Word;
 
 mod inputs;
-pub(super) use inputs::execute_mfma_32x32x16_f16;
+pub(super) use inputs::{execute_mfma_32x32x16_f16, execute_mfma_32x32x64_fp8};
 
 /// `v_mfma_f32_16x16x4_f32`:
 /// D[i][j] = C[i][j] + sum_k A[i][k] * B[k][j].

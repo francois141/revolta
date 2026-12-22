@@ -1311,6 +1311,12 @@ pub enum LoweredInstr {
         src_b: [Vgpr; 4],
         src_c: MfmaSrcC<16>,
     },
+    Mfma32x32x64Fp8 {
+        dst: LaneRegs<16>,
+        src_a: [Vgpr; 8],
+        src_b: [Vgpr; 8],
+        src_c: MfmaSrcC<16>,
+    },
     MfmaScale16x16x128Fp8 {
         dst: LaneRegs<4>,
         src_a: [Vgpr; 8],
@@ -1560,6 +1566,7 @@ impl LoweredInstr {
             Self::PackedF32 { .. } => "packed f32 op",
             Self::Mfma16x16x4F32 { .. } => "v_mfma_f32_16x16x4_f32",
             Self::Mfma32x32x16F16 { .. } => "v_mfma_f32_32x32x16_f16",
+            Self::Mfma32x32x64Fp8 { .. } => "v_mfma_f32_32x32x64_f8f6f4",
             Self::Mfma32x32x16Bf16 { .. } => "v_mfma_f32_32x32x16_bf16",
             Self::Mfma16x16x32Bf16 { .. } => "v_mfma_f32_16x16x32_bf16",
             Self::MfmaScale16x16x128Fp8 { .. } => "v_mfma_scale_f32_16x16x128_f8f6f4",
