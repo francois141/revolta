@@ -43,6 +43,8 @@ struct RawLaunch {
     #[serde(default)]
     arrays: Vec<launch::Array>,
     #[serde(default)]
+    zeroed_f32_outputs: Vec<String>,
+    #[serde(default)]
     params: Vec<launch::Param>,
 }
 
@@ -58,11 +60,22 @@ impl AmdAnalysisConfig {
         let dynamic_lds_bytes = u32::try_from(raw.dynamic_shared_bytes)
             .map_err(|_| "`dynamic_shared_bytes` does not fit 32 bits".to_string())?;
 
-        let arrays: Vec<ArrayDef> = launch::lay_out(raw.arrays)?
+        let mut arrays: Vec<ArrayDef> = launch::lay_out(raw.arrays)?
             .into_iter()
             .map(array)
             .collect::<Result<_, _>>()?;
 
+        for name in raw.zeroed_f32_outputs {
+            let output = arrays
+                .iter_mut()
+                .find(|a| {
+                    a.name == name
+                        && a.element == Element::Word
+                        && a.kind == ArrayKind::Output(OutputType::F32)
+                })
+                .ok_or_else(|| format!("expected an f32 output array named '{name}'"))?;
+            output.kind = ArrayKind::Output(OutputType::AtomicSumF32);
+        }
         let mut kernarg = Vec::new();
         for (position, value) in launch::resolve_params(raw.params)?.into_iter().enumerate() {
             let bytes =

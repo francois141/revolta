@@ -964,6 +964,10 @@ pub enum LoweredInstr {
     },
     SetGprIndex(Option<Sgpr>),
     Swap32(Vgpr, Vgpr),
+    AtomicAddF32 {
+        address: GlobalAddress,
+        src: Vgpr,
+    },
     MovScalar32 {
         dst: Sgpr,
         src: ScalarSrc,
@@ -1459,6 +1463,7 @@ impl LoweredInstr {
             Self::SetGprIndex(Some(_)) => "s_set_gpr_idx_on",
             Self::SetGprIndex(None) => "s_set_gpr_idx_off",
             Self::Swap32(..) => "v_swap_b32",
+            Self::AtomicAddF32 { .. } => "global_atomic_add_f32",
             Self::MovScalar32 { .. } => "s_mov_b32",
             Self::MovScalar64 { .. } => "s_mov_b64",
             Self::ScalarUnary32 { op, .. } => op.name(),
