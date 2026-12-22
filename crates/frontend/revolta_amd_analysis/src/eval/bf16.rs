@@ -148,17 +148,20 @@ pub(super) fn execute_bf16_pair_lane(
             src0,
             src1,
         } => {
-            let value = if is_inline(src0, 0x8000_8000) {
-                src1
-            } else if is_inline(src1, 0x8000_8000) {
-                src0
-            } else {
-                return None;
-            };
-            let [low, high] = bf16_pair(registers, lane, value)?;
-            let word = Word::Bf16 {
-                low: arena.neg(BF16, low),
-                high: arena.neg(BF16, high),
+            let (mask, [low, high]) =
+                [(src0, src1), (src1, src0)]
+                    .into_iter()
+                    .find_map(|(mask, value)| {
+                        let pair = bf16_pair(registers, lane, value)?;
+                        Some((concrete_src(arena, registers, lane, mask)?, pair))
+                    })?;
+            let word = match mask {
+                0 => Word::Bf16 { low, high },
+                0x8000_8000 => Word::Bf16 {
+                    low: arena.neg(BF16, low),
+                    high: arena.neg(BF16, high),
+                },
+                _ => return None,
             };
             Some(registers.write_vgpr_word(lane, dst, word))
         }
