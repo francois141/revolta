@@ -1444,6 +1444,7 @@ fn transpose_source_lane(lane: usize, e: usize) -> usize {
 /// `v_cvt_pk_bf16_f32`'s rounding.
 pub(super) fn high_half(arena: &mut ExprArena, word: Word) -> Option<ExprId> {
     match word {
+        Word::E4m3(_) => None,
         Word::Bf16 { high, .. } => Some(high),
         Word::Value(value) => match word_select(arena, value) {
             Some((condition, then, otherwise)) => {

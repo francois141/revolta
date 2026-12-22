@@ -4,11 +4,11 @@ use revolta_expr::arithmetic::encoding::{self, FloatFormat};
 use revolta_expr::symbolic_full::{ExprArena, ExprId, ExprNode, Real, Type, Width};
 use revolta_graph::StoredValue;
 
-/// A word holds one value, which every instruction reads, or two bf16 halves, each a real,
-/// which only instructions that read bf16 halves accept; moves and memory keep either form.
+/// One word or a packed vector of symbolic reals in increasing address order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Word {
     Value(ExprId),
+    E4m3([ExprId; 4]),
     Bf16 { low: ExprId, high: ExprId },
 }
 
@@ -24,6 +24,7 @@ impl Word {
     /// halves encode; `None` for a symbolic value, whose bits are unknown, or a NaN half.
     pub fn bf16_halves(self, arena: &mut ExprArena) -> Option<[ExprId; 2]> {
         match self {
+            Word::E4m3(_) => None,
             Word::Bf16 { low, high } => Some([low, high]),
             Word::Value(value) => {
                 let bits = u32::try_from(arena.as_int_const(value)?).ok()?;
@@ -41,7 +42,7 @@ impl Word {
         match self {
             Word::Value(value) => Some(value),
             Word::Bf16 { low, high } if is_zero_half(arena, low) => Some(high),
-            Word::Bf16 { .. } => None,
+            Word::E4m3(_) | Word::Bf16 { .. } => None,
         }
     }
 
@@ -49,6 +50,7 @@ impl Word {
     pub fn stored(self) -> StoredValue {
         match self {
             Word::Value(value) => StoredValue::Scalar(value),
+            Word::E4m3(bytes) => StoredValue::Quad(bytes),
             Word::Bf16 { low, high } => StoredValue::Pair(low, high),
         }
     }

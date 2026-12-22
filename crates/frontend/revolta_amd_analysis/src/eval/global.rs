@@ -38,6 +38,7 @@ pub enum Element {
     /// A bf16 real per two bytes, two to a word, the lower address in the low half. Every
     /// element is a real, so an output's `OutputType` must be `F32`.
     Bf16,
+    E4m3,
 }
 
 impl Element {
@@ -45,6 +46,7 @@ impl Element {
         match self {
             Element::Word => 4,
             Element::Bf16 => 2,
+            Element::E4m3 => 1,
         }
     }
 }
@@ -175,6 +177,9 @@ impl GlobalMemory {
             }
             if region.kind == ArrayKind::Input {
                 return Ok(match region.element {
+                    Element::E4m3 => Word::E4m3(std::array::from_fn(|i| {
+                        arena.input_element(region.name, index + i as u64)
+                    })),
                     Element::Word => Word::Value(arena.input_element(region.name, index)),
                     Element::Bf16 => Word::Bf16 {
                         low: arena.input_element(region.name, index),
@@ -208,6 +213,7 @@ impl GlobalMemory {
         })?;
         let written = self.written.get(self.selected.unwrap_or(0))?;
         Some(match region.element {
+            Element::E4m3 => return None,
             Element::Word => Word::Value(*written.get(&address)?),
             Element::Bf16 => Word::Bf16 {
                 low: *written.get(&address)?,
@@ -285,6 +291,7 @@ impl GlobalMemory {
 
         // Decode float constants without changing real expressions; integer outputs need known bits.
         let elements = match (element, word) {
+            (Element::E4m3, _) => return Err(EvalError::GlobalWrite { address }),
             (Element::Bf16, word) => {
                 let [low, high] = word
                     .bf16_halves(arena)

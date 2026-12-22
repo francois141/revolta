@@ -250,6 +250,7 @@ pub(super) fn execute_sdwa_lane(
         return Err(EvalError::UnsupportedInstruction);
     };
     let src0 = match registers.read_vgpr_word(lane, src0)? {
+        Word::E4m3(_) => return Err(EvalError::UnsupportedInstruction),
         Word::Bf16 { low, high } => Word::Bf16 {
             low: match half {
                 WordHalf::Low => low,
@@ -278,6 +279,7 @@ pub(super) fn execute_sdwa_lane(
             let mask = registers.read_src(arena, lane, src1)?;
             let mask = concrete_word(arena, mask).ok_or(EvalError::SymbolicWord { lane })?;
             let result = match src0 {
+                Word::E4m3(_) => return Err(EvalError::UnsupportedInstruction),
                 Word::Value(bits) => {
                     let bits =
                         concrete_word(arena, bits).ok_or(EvalError::SymbolicWord { lane })?;
@@ -313,6 +315,7 @@ pub(super) fn execute_sdwa_lane(
             let shift = registers.read_src(arena, lane, src1)?;
             let shift = concrete_word(arena, shift).ok_or(EvalError::SymbolicWord { lane })? & 31;
             let result = match src0 {
+                Word::E4m3(_) => return Err(EvalError::UnsupportedInstruction),
                 Word::Value(bits) => {
                     let bits =
                         concrete_word(arena, bits).ok_or(EvalError::SymbolicWord { lane })?;
@@ -420,6 +423,7 @@ fn or_words(arena: &mut ExprArena, words: Vec<Word>) -> Option<Word> {
     let mut halves = [None, None];
     for word in words {
         let word_halves = match word {
+            Word::E4m3(_) => return None,
             Word::Bf16 { low, high } => {
                 [low, high].map(|half| (!is_zero_half(arena, half)).then_some(half))
             }
@@ -497,7 +501,7 @@ fn concrete_src(
 ) -> Option<u32> {
     match source_word(arena, registers, lane, src)? {
         Word::Value(value) => concrete_word(arena, value),
-        Word::Bf16 { .. } => None,
+        Word::E4m3(_) | Word::Bf16 { .. } => None,
     }
 }
 
