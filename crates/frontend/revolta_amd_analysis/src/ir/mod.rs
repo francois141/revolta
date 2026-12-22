@@ -1382,6 +1382,10 @@ pub enum LoweredInstr {
         dst: Vgpr,
         srcs: [Vgpr; 2],
     },
+    GlobalLoadUbyte {
+        dst: Vgpr,
+        address: GlobalAddress,
+    },
     /// The two f32 sources as the bf16 halves of `dst`, `srcs[0]` in the low half.
     CvtPkBf16F32 {
         dst: Vgpr,
@@ -1587,6 +1591,7 @@ impl LoweredInstr {
             Self::CvtF16F32 { .. } => "v_cvt_f16_f32",
             Self::CvtPkRtzF16F32 { .. } => "v_cvt_pkrtz_f16_f32",
             Self::CvtPkF16F32 { .. } => "v_cvt_pk_f16_f32",
+            Self::GlobalLoadUbyte { .. } => "global_load_ubyte",
             Self::CvtPkBf16F32 { .. } => "v_cvt_pk_bf16_f32",
             Self::Permlane32Swap { .. } => "v_permlane32_swap_b32",
             Self::Permlane16Swap { .. } => "v_permlane16_swap_b32",
