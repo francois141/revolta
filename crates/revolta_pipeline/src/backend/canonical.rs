@@ -34,7 +34,6 @@ pub enum CanonicalCoverage {
 
 #[derive(Debug)]
 pub struct CanonicalSolution {
-    pub coverage: CanonicalCoverage,
     pub equiv_report: EquivCheckReport,
     pub(crate) prep_times: PrepTimes,
 }
@@ -76,6 +75,28 @@ impl CanonicalBackend {
     pub fn with_activation_rewrites(mut self, enabled: bool) -> Self {
         self.options.rewrite = enabled;
         self
+    }
+}
+
+impl CanonicalCoverage {
+    fn from_report(report: &EquivCheckReport) -> Self {
+        debug_assert!(matches!(report.outcome, EquivOutcome::Equivalent));
+        if report.elements_checked == report.elements_total {
+            Self::Full {
+                total: report.elements_total,
+            }
+        } else {
+            Self::Sampled {
+                checked: report.elements_checked,
+                total: report.elements_total,
+            }
+        }
+    }
+}
+
+impl CanonicalSolution {
+    pub fn coverage(&self) -> CanonicalCoverage {
+        CanonicalCoverage::from_report(&self.equiv_report)
     }
 }
 
@@ -173,11 +194,10 @@ impl Backend for CanonicalBackend {
             kernel.outputs = original;
         }
 
-        let (coverage, equiv_report, rewrite) = checked.map_err(CanonicalSolveError::Check)?;
+        let (equiv_report, rewrite) = checked.map_err(CanonicalSolveError::Check)?;
         let prep_times = PrepTimes { unfold, rewrite };
 
         Ok(CanonicalSolution {
-            coverage,
             equiv_report,
             prep_times,
         })
@@ -191,8 +211,8 @@ pub fn check_equivalence(
     arrays: &[String],
     options: &EquivCheckOptions,
 ) -> Result<CanonicalCoverage, CanonicalCheckError> {
-    let (coverage, _, _) = check_symbolic_outputs(reference, optimized, arrays, options, None)?;
-    Ok(coverage)
+    let (report, _) = check_symbolic_outputs(reference, optimized, arrays, options, None)?;
+    Ok(CanonicalCoverage::from_report(&report))
 }
 
 pub(crate) fn format_first_element(element: Option<(&str, u64)>) -> String {
@@ -207,7 +227,7 @@ fn check_symbolic_outputs(
     arrays: &[String],
     options: &EquivCheckOptions,
     total_elements: Option<u64>,
-) -> Result<(CanonicalCoverage, EquivCheckReport, Duration), CanonicalCheckError> {
+) -> Result<(EquivCheckReport, Duration), CanonicalCheckError> {
     info!("[equivalence] checking arrays {}", arrays.join(", "));
     let start = Instant::now();
 
@@ -230,17 +250,7 @@ fn check_symbolic_outputs(
             }
 
             let EquivOutcome::NotEquivalent { mismatches } = &report.outcome else {
-                let coverage = if report.elements_checked == report.elements_total {
-                    CanonicalCoverage::Full {
-                        total: report.elements_total,
-                    }
-                } else {
-                    CanonicalCoverage::Sampled {
-                        checked: report.elements_checked,
-                        total: report.elements_total,
-                    }
-                };
-                return Ok((coverage, report, rewrite_time));
+                return Ok((report, rewrite_time));
             };
 
             let mismatched_elements: Vec<Element> = mismatches
@@ -259,7 +269,10 @@ fn check_symbolic_outputs(
 
     let elapsed = start.elapsed().as_secs_f64();
     match &result {
-        Ok((coverage, _, _)) => info!("[equivalence] {coverage} in {elapsed:.3}s"),
+        Ok((report, _)) => info!(
+            "[equivalence] {} in {elapsed:.3}s",
+            CanonicalCoverage::from_report(report)
+        ),
         Err(err) => info!("[equivalence] {err} in {elapsed:.3}s"),
     }
 

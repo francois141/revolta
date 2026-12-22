@@ -23,6 +23,7 @@ pub struct AnalyzedKernel {
     pub stage_times: StageTimes,
 }
 
+#[derive(Debug)]
 pub struct KernelVerification<S> {
     pub kernel: AnalyzedKernel,
     pub solution: S,

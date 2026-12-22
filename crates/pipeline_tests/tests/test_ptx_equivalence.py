@@ -5,6 +5,9 @@ given each launch as a `dict` of launch-file keys.
 """
 
 import json
+import os
+import shlex
+from pathlib import Path
 
 import pytest
 import revolta
@@ -104,7 +107,7 @@ def test_vector_sub_refuted_against_addition_spec():
 
     # `verify_numeric=True` confirms the difference with random inputs; `verify_kernel` verifies
     # race freedom, so the error comes from the equivalence check.
-    with pytest.raises(revolta.EquivalenceError):
+    with pytest.raises(revolta.EquivalenceError) as exc_info:
         revolta.verify_kernel(
             fixture.ptx_path,
             config=config,
@@ -113,6 +116,9 @@ def test_vector_sub_refuted_against_addition_spec():
             dims={"N": n},
             verify_numeric=True,
         )
+    assert exc_info.value.proof is None
+    assert exc_info.value.lean is None
+    assert exc_info.value.statements is None
 
 
 # Test that max-shifted warp-shuffle softmax proves equivalent to unshifted softmax.
@@ -246,3 +252,60 @@ def test_fast_gelu_requires_explicit_activation_rewrites():
 
     with pytest.raises(revolta.RevoltaError, match='rewrites need backend="canonical"'):
         verify(backend="lean", rewrites=True)
+
+
+def test_unproved_lean_run_attaches_proof_to_equivalence_error(tmp_path, monkeypatch):
+    fixture = load_fixture("vector_add")
+    n = 32
+    config = build_config(
+        block=(n, 1, 1),
+        arrays=[("a", "in", n), ("b", "in", n), ("out", "out", n)],
+        params=[{"ptr": "a"}, {"ptr": "b"}, {"ptr": "out"}, {"int": n}],
+    )
+
+    # Stub lake, lean, and claude offline; lean exits without creating proof.olean.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    lean_project = tmp_path / "project"
+    lean_project.mkdir()
+    root = shlex.quote(str(tmp_path))
+    lake_vars = f"LEAN_SYSROOT={root} LEAN_PATH={root} LEAN_SRC_PATH={root}"
+    result_event = {"type": "result", "result": "stopped", "num_turns": 2}
+    result_line = shlex.quote(json.dumps(result_event))
+
+    def write_stub(name: str, body: str) -> Path:
+        path = bin_dir / name
+        path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    write_stub("lake", f"env {lake_vars}")
+    write_stub("lean", "exit 0")
+    claude_body = f"cat >/dev/null\nprintf '%s\\n' {result_line}"
+    fake_claude = write_stub("claude", claude_body)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    with pytest.raises(revolta.EquivalenceError, match="NOT proved") as exc_info:
+        revolta.verify_kernel(
+            fixture.ptx_path,
+            config=config,
+            kernel="vector_add",
+            spec=fixture.spec,
+            dims={"N": n},
+            backend="lean",
+            output_dir=str(tmp_path / "proof_run"),
+            lean_project=str(lean_project),
+            claude=str(fake_claude),
+        )
+
+    err = exc_info.value
+    assert err.lean is not None
+    assert err.statements is not None and err.statements >= 1
+    assert err.proof is not None
+    assert err.proof.proved is False
+    assert err.proof.statements == err.statements
+    assert err.proof.proved_statements == 0
+    assert err.proof.turns == 2
+    assert err.proof.challenge.is_file()
+    assert err.proof.proof.is_file()
+    assert err.proof.transcript.is_file()

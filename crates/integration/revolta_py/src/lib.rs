@@ -33,9 +33,14 @@ fn revolta(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(lean_tools::serve_lean_tools, module)?)?;
     module.add("DEFAULT_PROVE_MODEL", revolta_lean::DEFAULT_MODEL)?;
 
+    let equivalence_error = py.get_type::<EquivalenceError>();
+    equivalence_error.setattr("proof", py.None())?;
+    equivalence_error.setattr("lean", py.None())?;
+    equivalence_error.setattr("statements", py.None())?;
+
     module.add("RevoltaError", py.get_type::<RevoltaError>())?;
     module.add("GraphCheckError", py.get_type::<GraphCheckError>())?;
-    module.add("EquivalenceError", py.get_type::<EquivalenceError>())?;
+    module.add("EquivalenceError", equivalence_error)?;
 
     Ok(())
 }

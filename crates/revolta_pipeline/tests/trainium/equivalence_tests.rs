@@ -8,8 +8,9 @@ use revolta_equivalence::check::EquivCheckOptions;
 use revolta_expr::SymbolicOutputs;
 use revolta_graph::GraphConclusion;
 use revolta_pipeline::{
-    CanonicalBackend, CanonicalCheckError, CanonicalCoverage, KernelInput, LaunchSource,
-    PipelineError, SpecInput, SpecSource, check_equivalence, verify_kernel_canonical, verify_race,
+    CanonicalBackend, CanonicalCheckError, CanonicalCoverage, EquivalenceFailure, KernelInput,
+    LaunchSource, PipelineError, SpecInput, SpecSource, check_equivalence, verify_kernel_canonical,
+    verify_race,
 };
 use revolta_trainium_analysis::frontend::ast::Kernel;
 use revolta_trainium_analysis::frontend::parse::{Constant, KernelCall, TileSizes};
@@ -135,9 +136,48 @@ fn nki_kernel_equal_to_its_spec_and_race_free_is_accepted() {
     )
     .unwrap();
     assert_eq!(
-        verified.solution.coverage,
+        verified.solution.coverage(),
         CanonicalCoverage::Full { total: 6 }
     );
+}
+
+#[test]
+fn nki_sampled_verification_reports_sampled_coverage_while_full_refutes_tail() {
+    // Match the 2x3 matmul on row 0 (elements 0..3) and write 0 on row 1 (elements 3..6).
+    let first_row_only = "\
+        dim M; dim N; dim K;\
+        array a_t[K, M]; array b[K, N]; array out[M, N];\
+        out[i, j] = where(i == 0, sum(k in 0..K, a_t[k, i] * b[k, j]), 0);";
+    let spec = SpecInput {
+        source: SpecSource::SpecTextOrFilePath(first_row_only.to_string()),
+        dims: HashMap::from([
+            ("M".to_string(), 2),
+            ("N".to_string(), 3),
+            ("K".to_string(), 4),
+        ]),
+    };
+    let kernel = fixture("success/matmul.py");
+
+    let sampled =
+        verify_kernel_canonical(&kernel, &spec, &CanonicalBackend::default().with_sample(3))
+            .unwrap();
+    assert_eq!(
+        sampled.solution.coverage(),
+        CanonicalCoverage::Sampled {
+            checked: 3,
+            total: 6,
+        }
+    );
+
+    let err = verify_kernel_canonical(&kernel, &spec, &CanonicalBackend::default()).unwrap_err();
+    let PipelineError::EquivalenceFailed {
+        cause: EquivalenceFailure::Canonical(CanonicalCheckError::Refuted { refuted, .. }),
+        ..
+    } = err
+    else {
+        panic!("expected canonical refutation on unchecked second row, got {err}");
+    };
+    assert_eq!(refuted, [3, 4, 5].map(|i| ("out".to_string(), i)));
 }
 
 // Test that an NKI kernel whose two DMAs write one tile with no read between them is rejected

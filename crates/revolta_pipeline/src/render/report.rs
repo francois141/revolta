@@ -161,7 +161,7 @@ fn write_canonical_section(
         write!(out, "]")?;
     }
 
-    match verification.solution.coverage {
+    match verification.solution.coverage() {
         CanonicalCoverage::Full { .. } => writeln!(
             out,
             "\nVERIFIED: every graph check passed and the outputs equal the spec"

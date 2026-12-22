@@ -1,6 +1,7 @@
 //! Kernel race verification entry point.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use pyo3::prelude::*;
 
@@ -22,6 +23,6 @@ pub(crate) fn verify_race(
     let kernel_input = parse_kernel_input(py, path, kernel, config)?;
     let analyzed_kernel = py
         .detach(|| revolta_pipeline::verify_race(&kernel_input))
-        .map_err(to_py_error)?;
+        .map_err(|err| to_py_error(py, err, Duration::ZERO))?;
     Ok(RaceVerificationPy::from_analyzed(analyzed_kernel))
 }

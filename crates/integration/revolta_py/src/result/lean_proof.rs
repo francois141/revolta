@@ -49,7 +49,7 @@ pub(crate) struct LeanProofPy {
 }
 
 impl LeanProofPy {
-    pub(super) fn from_proof(lean_proof: LeanProof, total_elapsed: Duration) -> Self {
+    pub(crate) fn from_proof(lean_proof: LeanProof, total_elapsed: Duration) -> Self {
         let preparation_time =
             total_elapsed.saturating_sub(lean_proof.duration + lean_proof.final_check);
         let agent = lean_proof.agent;

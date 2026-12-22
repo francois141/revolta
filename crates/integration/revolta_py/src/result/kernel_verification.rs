@@ -41,7 +41,7 @@ impl KernelVerificationPy {
         verification: KernelVerification<CanonicalSolution>,
     ) -> PyResult<Py<Self>> {
         let report = verification.format_report(DEFAULT_OUTPUTS_SHOWN);
-        let spec_verdict = match verification.solution.coverage {
+        let spec_verdict = match verification.solution.coverage() {
             CanonicalCoverage::Full { .. } => "EQUIVALENT",
             CanonicalCoverage::Sampled { .. } => "SAMPLED_EQUIVALENT",
         };
