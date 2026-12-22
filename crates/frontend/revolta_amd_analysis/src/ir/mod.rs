@@ -1319,6 +1319,11 @@ pub enum LoweredInstr {
         a: Vgpr,
         b: Vgpr,
     },
+    SubBroadcastF16 {
+        dst: Vgpr,
+        pair: Vgpr,
+        scalar: Vgpr,
+    },
     CvtF32F16 {
         dst: Vgpr,
         src: Vgpr,
@@ -1527,6 +1532,7 @@ impl LoweredInstr {
             } => "v_fma_mixhi_f16",
             Self::MaxPkF16 { .. } => "v_pk_max_f16",
             Self::MaxF16 { .. } => "v_max_f16",
+            Self::SubBroadcastF16 { .. } => "v_pk_add_f16",
             Self::CvtF32F16 { .. } => "v_cvt_f32_f16",
             Self::CvtF16F32 { .. } => "v_cvt_f16_f32",
             Self::CvtPkRtzF16F32 { .. } => "v_cvt_pkrtz_f16_f32",

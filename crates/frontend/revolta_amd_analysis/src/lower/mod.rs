@@ -978,6 +978,28 @@ fn lower_as_written(
             a: single_vgpr(a)?,
             b: single_vgpr(b)?,
         }),
+        (
+            "v_pk_add_f16",
+            [
+                dst,
+                pair,
+                scalar,
+                Operand::OpSel(lo),
+                Operand::OpSelHi(hi),
+                Operand::NegLo(nlo),
+                Operand::NegHi(nhi),
+            ],
+        ) if lo == &[false, false]
+            && hi == &[true, false]
+            && nlo == &[false, true]
+            && nhi == nlo =>
+        {
+            Ok(SubBroadcastF16 {
+                dst: single_vgpr(dst)?,
+                pair: single_vgpr(pair)?,
+                scalar: single_vgpr(scalar)?,
+            })
+        }
         ("v_cvt_f32_f16", [dst, src]) => Ok(CvtF32F16 {
             dst: single_vgpr(dst)?,
             src: single_vgpr(src)?,

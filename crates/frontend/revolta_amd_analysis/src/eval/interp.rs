@@ -251,6 +251,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::FmaMix { .. }
             | LoweredInstr::MaxPkF16 { .. }
             | LoweredInstr::MaxF16 { .. }
+            | LoweredInstr::SubBroadcastF16 { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
@@ -551,6 +552,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::FmaMix { .. }
             | LoweredInstr::MaxPkF16 { .. }
             | LoweredInstr::MaxF16 { .. }
+            | LoweredInstr::SubBroadcastF16 { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
@@ -815,6 +817,13 @@ impl<'a> Interpreter<'a> {
                     registers.f16_pair(lane, *b)?[0],
                 );
                 let high = self.arena.real(Real::zero());
+                registers.write_vgpr_word(lane, *dst, Word::Bf16 { low, high })
+            }
+            LoweredInstr::SubBroadcastF16 { dst, pair, scalar } => {
+                let value = registers.f16_pair(lane, *scalar)?[0];
+                let [low, high] = registers
+                    .f16_pair(lane, *pair)?
+                    .map(|x| self.arena.sub(F16, x, value));
                 registers.write_vgpr_word(lane, *dst, Word::Bf16 { low, high })
             }
             LoweredInstr::CvtF32F16 { dst, src, half } => {
