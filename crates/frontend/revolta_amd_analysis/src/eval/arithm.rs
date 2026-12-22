@@ -83,6 +83,26 @@ pub(super) fn evaluate_bin_op(
     src0: ModifiedSrc,
     src1: ModifiedSrc,
 ) -> Result<ExprId, EvalError> {
+    // CDNA4 V_MAX_F32 chooses the numeric operand for a quiet NaN and
+    // positive zero for opposite zeros. Signaling NaNs remain unsupported.
+    if op == BinOp::MaxF32 && !src0.is_modified() && !src1.is_modified() {
+        let [a, b] = [src0, src1].map(|src| {
+            let id = registers.read_src(arena, lane, src.src)?;
+            Ok::<_, EvalError>(concrete_word(arena, id).map(f32::from_bits))
+        });
+        if let (Some(a), Some(b)) = (a?, b?) {
+            let quiet = |v: f32| v.is_nan() && v.to_bits() & 0x0040_0000 != 0;
+            if quiet(a) && b.is_finite() {
+                return Ok(arena.int(i64::from(b.to_bits())));
+            }
+            if quiet(b) && a.is_finite() {
+                return Ok(arena.int(i64::from(a.to_bits())));
+            }
+            if a == 0.0 && b == 0.0 {
+                return Ok(arena.int(i64::from(a.to_bits() & b.to_bits())));
+            }
+        }
+    }
     let (a, b) = match operand_type(op) {
         // Input modifiers are defined for floats only.
         OperandType::Word if src0.is_modified() || src1.is_modified() => {
