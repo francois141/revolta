@@ -37,6 +37,7 @@ pub(crate) enum Status {
 #[derive(Debug)]
 pub(crate) struct WaveState {
     pub pc: InstrId,
+    pub src0_index: Option<u8>,
     pub registers: WaveRegisters,
     pub status: Status,
     /// EXEC: the lanes that run vector, memory and LDS instructions, one bit per lane. Scalar
@@ -56,6 +57,7 @@ impl WaveState {
     pub fn new(registers: WaveRegisters) -> Self {
         Self {
             pc: InstrId(0),
+            src0_index: None,
             registers,
             status: Status::Ready,
             exec: u64::MAX,

@@ -1004,6 +1004,7 @@ pub enum LoweredInstr {
         dst: Sgpr,
         src: ScalarSrc,
     },
+    SetGprIndex(Option<Sgpr>),
     MovScalar32 {
         dst: Sgpr,
         src: ScalarSrc,
@@ -1488,6 +1489,8 @@ impl LoweredInstr {
         match self {
             Self::ScalarLoad { .. } => "s_load",
             Self::MovRelative { .. } => "s_movreld_b32",
+            Self::SetGprIndex(Some(_)) => "s_set_gpr_idx_on",
+            Self::SetGprIndex(None) => "s_set_gpr_idx_off",
             Self::MovScalar32 { .. } => "s_mov_b32",
             Self::MovScalar64 { .. } => "s_mov_b64",
             Self::ScalarUnary32 { op, .. } => op.name(),
