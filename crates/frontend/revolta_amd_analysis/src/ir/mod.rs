@@ -6,7 +6,7 @@ use std::fmt;
 use id_collections::{IdVec, id_type};
 use revolta_expr::arithmetic::encoding::F8Format;
 
-pub use crate::frontend::ast::{DppSelect, MaskHalf, SwizzlePattern};
+pub use crate::frontend::ast::{DppSelect, MaskHalf, SdwaSel, SwizzlePattern, WordByte};
 
 /// An instruction's position in its kernel body.
 #[id_type]
@@ -733,6 +733,8 @@ pub enum TernaryOp {
     /// Each result bit is bit `4 * a + 2 * b + c` of the table, for the sources' bits `a`, `b`
     /// and `c`.
     BitOp3(u8),
+    /// `BitOp3` of the sources' low halves, zero-extended to a word.
+    BitOp3B16(u8),
 }
 
 impl TernaryOp {
@@ -807,26 +809,6 @@ pub enum UnaryOp {
     /// denormal-safe f32 division and reciprocal scale through them.
     FrexpMantF32,
     FrexpExpI32F32,
-}
-
-/// A byte of a 32-bit word, from the least significant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WordByte {
-    B0,
-    B1,
-    B2,
-    B3,
-}
-
-impl WordByte {
-    pub fn shift(self) -> u32 {
-        match self {
-            WordByte::B0 => 0,
-            WordByte::B1 => 8,
-            WordByte::B2 => 16,
-            WordByte::B3 => 24,
-        }
-    }
 }
 
 /// Whether a lane's address in `ds_bpermute_b32` names the lane it reads (`Backward`), or in
@@ -924,11 +906,31 @@ pub enum SdwaOp {
     AndToHigh32,
 }
 
-/// How an SDWA source's selected 16-bit half widens to a word: `sext(...)` sign-extends it.
+/// How an SDWA source's selected field widens to a word: `sext(...)` sign-extends it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HalfExtension {
     Zero,
     Sign,
+}
+
+/// An integer SDWA instruction's source: a register or an inline constant, the field of it the
+/// operation reads, and how that field widens to a word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SdwaSrc {
+    pub src: Vop3Src,
+    pub sel: SdwaSel,
+    pub extension: HalfExtension,
+}
+
+/// What an SDWA instruction leaves in its destination's bits outside the field it writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SdwaUnused {
+    /// `UNUSED_PAD`: zeros.
+    Pad,
+    /// `UNUSED_SEXT`: zeros below the field and copies of its top bit above it.
+    Sext,
+    /// `UNUSED_PRESERVE`: the destination's previous bits.
+    Preserve,
 }
 
 /// A 16-bit half of a 32-bit word.
@@ -992,6 +994,11 @@ pub enum CmpOp {
     OF32,
     /// Whether either source is a NaN: never.
     UF32,
+    /// An integer comparison of the sources' low halves, read with the given signedness.
+    Int16 {
+        predicate: CmpPredicate,
+        signedness: Signedness,
+    },
 }
 
 impl CmpOp {
@@ -1009,7 +1016,8 @@ impl CmpOp {
             | Self::LeU32
             | Self::GtU32
             | Self::NeU32
-            | Self::GeU32 => false,
+            | Self::GeU32
+            | Self::Int16 { .. } => false,
             Self::LtF32
             | Self::LeF32
             | Self::GtF32
@@ -1301,6 +1309,23 @@ pub enum LoweredInstr {
         src0: Vop3Src,
         src1: Vop3Src,
         carry_in: Option<LaneMask>,
+    },
+    /// A VOP2 integer operation in SDWA form over concrete words: `op` of each source's
+    /// selected field, widened to a word, its result's low bits written to `dst`'s `dst_sel`
+    /// field and the rest of `dst` filled as `unused` says.
+    SdwaInt32 {
+        op: BinOp,
+        dst: Vgpr,
+        dst_sel: SdwaSel,
+        unused: SdwaUnused,
+        srcs: [SdwaSrc; 2],
+    },
+    /// Sets each lane's bit of VCC or an SGPR-pair mask to `src0 op src1` over the sources'
+    /// selected fields of concrete words, each widened to a word.
+    SdwaCmp {
+        op: CmpOp,
+        dst: LaneMask,
+        srcs: [SdwaSrc; 2],
     },
     /// A VOP2 SDWA instruction reading one 16-bit half of `src0`, widened by `extension`, and
     /// all of `src1`, writing the whole word (`dst_sel:DWORD`, `dst_unused:UNUSED_PAD`).
@@ -1681,6 +1706,8 @@ impl LoweredInstr {
             Self::CndMask32 { .. } => "v_cndmask_b32",
             Self::CndMask32E64 { .. } => "v_cndmask_b32 (e64)",
             Self::SdwaWord { .. } => "vector op (SDWA)",
+            Self::SdwaInt32 { .. } => "vector integer op (SDWA)",
+            Self::SdwaCmp { .. } => "v_cmp (SDWA)",
             Self::Dpp { .. } => "vector op (DPP)",
             Self::DsWriteB16 {
                 half: WordHalf::Low,

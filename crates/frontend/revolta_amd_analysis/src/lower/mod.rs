@@ -617,6 +617,11 @@ fn lower_as_written(
             }),
             _ => Err("expected dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD src1_sel:WORD_n"),
         },
+        (mnemonic, operands)
+            if let Some(op) = mnemonic.strip_suffix("_sdwa").and_then(word_bin_op) =>
+        {
+            lower_sdwa_int(op, operands)
+        }
         ("v_alignbyte_b32", operands) => lower_ternary_op(ir::TernaryOp::AlignByte32, operands),
         ("v_mad_u32_u24", operands) => lower_ternary_op(ir::TernaryOp::MadU32U24, operands),
         ("v_mad_i32_i24", operands) => lower_ternary_op(ir::TernaryOp::MadI32I24, operands),
@@ -638,6 +643,9 @@ fn lower_as_written(
         ("v_med3_f32", operands) => lower_ternary_op(ir::TernaryOp::Med3F32, operands),
         ("v_bitop3_b32", [operands @ .., Operand::BitOp3(table)]) => {
             lower_ternary_op(ir::TernaryOp::BitOp3(*table), operands)
+        }
+        ("v_bitop3_b16", [operands @ .., Operand::BitOp3(table)]) => {
+            lower_ternary_op(ir::TernaryOp::BitOp3B16(*table), operands)
         }
         ("v_mul_lo_u32", operands) => lower_vop3_bin_op(ir::Vop3BinOp::MulLoU32, operands),
         ("v_mul_hi_u32", operands) => lower_vop3_bin_op(ir::Vop3BinOp::MulHiU32, operands),
@@ -794,6 +802,15 @@ fn lower_as_written(
         ("v_cmp_ne_u32_e32", operands) => lower_cmp(ir::CmpOp::NeU32, operands),
         ("v_cmp_ge_u32_e32", operands) => lower_cmp(ir::CmpOp::GeU32, operands),
         (mnemonic, operands) if cmp64_opcode(mnemonic).is_some() => lower_cmp64(mnemonic, operands),
+        (mnemonic, operands) if let Some((op, encoding)) = cmp16_opcode(mnemonic) => {
+            match encoding {
+                Encoding::E32 => lower_cmp(op, operands),
+                Encoding::E64 => lower_cmp_e64(op, operands),
+            }
+        }
+        (mnemonic, operands) if let Some(op) = sdwa_cmp16_opcode(mnemonic) => {
+            lower_sdwa_cmp(op, operands)
+        }
         ("v_cmp_lt_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::LtF32, operands),
         ("v_cmp_eq_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::EqF32, operands),
         ("v_cmp_le_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::LeF32, operands),
@@ -1801,7 +1818,7 @@ fn lower_sdwa(op: ir::SdwaOp, operands: &[Operand]) -> Result<LoweredInstr, &'st
     let half = |sel: &SdwaSel| match sel {
         SdwaSel::Word0 => Ok(ir::WordHalf::Low),
         SdwaSel::Word1 => Ok(ir::WordHalf::High),
-        SdwaSel::Dword => Err("expected src0_sel:WORD_0 or WORD_1"),
+        SdwaSel::Dword | SdwaSel::Byte(_) => Err("expected src0_sel:WORD_0 or WORD_1"),
     };
     // An op selecting a half of its second source is the same op with the operands swapped
     // (`v_cndmask` its swapped form), so the IR selects only from its first.
@@ -1832,6 +1849,7 @@ fn lower_sdwa(op: ir::SdwaOp, operands: &[Operand]) -> Result<LoweredInstr, &'st
             let half = match sel {
                 SdwaSel::Word1 => ir::WordHalf::High,
                 SdwaSel::Word0 | SdwaSel::Dword => ir::WordHalf::Low,
+                SdwaSel::Byte(_) => return Err("expected src1_sel to select a half or the word"),
             };
             (ir::SdwaOp::AndToHigh32, half, src1, src0)
         }
@@ -1856,6 +1874,58 @@ fn lower_sdwa(op: ir::SdwaOp, operands: &[Operand]) -> Result<LoweredInstr, &'st
         extension,
         src1: vop3_src(src1)
             .ok_or("expected a VGPR, an SGPR or an inline constant second source")?,
+    })
+}
+
+/// A VOP2 integer operation in SDWA form: every selector written out, as LLVM prints them.
+fn lower_sdwa_int(op: ir::BinOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let [dst, src0, src1, dst_sel, unused, Operand::Src0Sel(sel0), Operand::Src1Sel(sel1)] =
+        operands
+    else {
+        return Err("expected a destination, two sources, dst_sel, dst_unused and both src_sel");
+    };
+    let dst_sel = match dst_sel {
+        Operand::SdwaDstDword => SdwaSel::Dword,
+        Operand::SdwaDstWord0 => SdwaSel::Word0,
+        Operand::SdwaDstWord1 => SdwaSel::Word1,
+        Operand::SdwaDstByte(byte) => SdwaSel::Byte(*byte),
+        _ => return Err("expected a dst_sel: selector"),
+    };
+    let unused = match unused {
+        Operand::SdwaDstUnusedPad => ir::SdwaUnused::Pad,
+        Operand::SdwaDstUnusedSext => ir::SdwaUnused::Sext,
+        Operand::SdwaDstUnusedPreserve => ir::SdwaUnused::Preserve,
+        _ => return Err("expected a dst_unused: policy"),
+    };
+    Ok(LoweredInstr::SdwaInt32 {
+        op,
+        dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+        dst_sel,
+        unused,
+        srcs: [sdwa_src(src0, *sel0)?, sdwa_src(src1, *sel1)?],
+    })
+}
+
+fn lower_sdwa_cmp(op: ir::CmpOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
+    let [dst, src0, src1, Operand::Src0Sel(sel0), Operand::Src1Sel(sel1)] = operands else {
+        return Err("expected a lane mask, two sources and both src_sel");
+    };
+    Ok(LoweredInstr::SdwaCmp {
+        op,
+        dst: lane_mask(dst).ok_or("expected vcc or an aligned SGPR destination pair")?,
+        srcs: [sdwa_src(src0, *sel0)?, sdwa_src(src1, *sel1)?],
+    })
+}
+
+fn sdwa_src(operand: &Operand, sel: SdwaSel) -> Result<ir::SdwaSrc, &'static str> {
+    let (operand, extension) = match operand {
+        Operand::Sext(source) => (source.as_ref(), ir::HalfExtension::Sign),
+        source => (source, ir::HalfExtension::Zero),
+    };
+    Ok(ir::SdwaSrc {
+        src: vop3_src(operand).ok_or("expected a VGPR, an SGPR or an inline constant source")?,
+        sel,
+        extension,
     })
 }
 
@@ -1949,6 +2019,52 @@ enum Encoding {
 
 /// `v_cmp_{lt,eq,le,gt,ne,ge}_{i64,u64}_{e32,e64}`.
 fn cmp64_opcode(mnemonic: &str) -> Option<(ir::CmpPredicate, ir::Signedness, Encoding)> {
+    int_cmp_opcode(mnemonic, ["i64", "u64"])
+}
+
+/// `v_cmp_{lt,eq,le,gt,ne,ge}_{i16,u16}_{e32,e64}`.
+fn cmp16_opcode(mnemonic: &str) -> Option<(ir::CmpOp, Encoding)> {
+    let (predicate, signedness, encoding) = int_cmp_opcode(mnemonic, ["i16", "u16"])?;
+    Some((
+        ir::CmpOp::Int16 {
+            predicate,
+            signedness,
+        },
+        encoding,
+    ))
+}
+
+/// `v_cmp_{lt,eq,le,gt,ne,ge}_{i16,u16}_sdwa`.
+fn sdwa_cmp16_opcode(mnemonic: &str) -> Option<ir::CmpOp> {
+    match int_cmp_parts(mnemonic, ["i16", "u16"])? {
+        (predicate, signedness, "sdwa") => Some(ir::CmpOp::Int16 {
+            predicate,
+            signedness,
+        }),
+        _ => None,
+    }
+}
+
+/// An integer comparison whose type is spelled `types[0]` when signed, `types[1]` when not.
+fn int_cmp_opcode(
+    mnemonic: &str,
+    types: [&str; 2],
+) -> Option<(ir::CmpPredicate, ir::Signedness, Encoding)> {
+    let (op, signedness, encoding) = int_cmp_parts(mnemonic, types)?;
+    let encoding = match encoding {
+        "e32" => Encoding::E32,
+        "e64" => Encoding::E64,
+        _ => return None,
+    };
+    Some((op, signedness, encoding))
+}
+
+/// An integer comparison's predicate, signedness (its type spelled `types[0]` when signed,
+/// `types[1]` when not) and encoding suffix.
+fn int_cmp_parts<'a>(
+    mnemonic: &'a str,
+    types: [&str; 2],
+) -> Option<(ir::CmpPredicate, ir::Signedness, &'a str)> {
     let mut parts = mnemonic.strip_prefix("v_cmp_")?.split('_');
     let op = match parts.next()? {
         "lt" => ir::CmpPredicate::Lt,
@@ -1960,15 +2076,11 @@ fn cmp64_opcode(mnemonic: &str) -> Option<(ir::CmpPredicate, ir::Signedness, Enc
         _ => return None,
     };
     let signedness = match parts.next()? {
-        "i64" => ir::Signedness::Signed,
-        "u64" => ir::Signedness::Unsigned,
+        ty if ty == types[0] => ir::Signedness::Signed,
+        ty if ty == types[1] => ir::Signedness::Unsigned,
         _ => return None,
     };
-    let encoding = match parts.next()? {
-        "e32" => Encoding::E32,
-        "e64" => Encoding::E64,
-        _ => return None,
-    };
+    let encoding = parts.next()?;
     parts.next().is_none().then_some((op, signedness, encoding))
 }
 

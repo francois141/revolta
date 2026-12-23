@@ -126,6 +126,10 @@ pub enum Operand {
     SdwaDstUnusedPreserve,
     SdwaDstDword,
     SdwaDstUnusedPad,
+    /// `dst_sel:BYTE_0` to `dst_sel:BYTE_3`.
+    SdwaDstByte(WordByte),
+    /// `dst_unused:UNUSED_SEXT`: the bits above the written field copy its top bit.
+    SdwaDstUnusedSext,
     /// An SDWA instruction's `src0_sel:` or `src1_sel:` selector.
     Src0Sel(SdwaSel),
     Src1Sel(SdwaSel),
@@ -209,10 +213,43 @@ impl SwizzlePattern {
     }
 }
 
-/// The part of a source word an SDWA instruction reads, zero-extended to a word.
+/// The part of a word an SDWA instruction reads from a source, or writes of its destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SdwaSel {
     Dword,
     Word0,
     Word1,
+    Byte(WordByte),
+}
+
+impl SdwaSel {
+    /// The selected bits' offset and count within the word.
+    pub fn field(self) -> (u32, u32) {
+        match self {
+            Self::Dword => (0, 32),
+            Self::Word0 => (0, 16),
+            Self::Word1 => (16, 16),
+            Self::Byte(byte) => (byte.shift(), 8),
+        }
+    }
+}
+
+/// A byte of a 32-bit word, from the least significant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordByte {
+    B0,
+    B1,
+    B2,
+    B3,
+}
+
+impl WordByte {
+    pub fn shift(self) -> u32 {
+        match self {
+            WordByte::B0 => 0,
+            WordByte::B1 => 8,
+            WordByte::B2 => 16,
+            WordByte::B3 => 24,
+        }
+    }
 }

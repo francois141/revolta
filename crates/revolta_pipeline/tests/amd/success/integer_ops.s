@@ -1,5 +1,6 @@
-; Hand-written for gfx950: the 16-bit, saturating, 64-bit shift, bit search and sign extension
-; instructions on concrete words, and the words of VCC and EXEC as sources. Each writes one row.
+; Hand-written for gfx950: the 16-bit, saturating, 64-bit shift, bit search, sign extension and
+; byte- or word-selecting SDWA instructions on concrete words, and the words of VCC and EXEC as
+; sources. Each writes one row.
 	.amdgcn_target "amdgcn-amd-amdhsa--gfx950:xnack-"
 	.text
 	.globl	integer_ops
@@ -63,6 +64,23 @@ integer_ops:
 	global_store_dword v4, v5, s[0:1] offset:1280
 	v_mov_b32_e32 v5, s8
 	global_store_dword v4, v5, s[0:1] offset:1536
+	v_mul_lo_u16_sdwa v5, v1, v2 dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:BYTE_1 src1_sel:DWORD
+	global_store_dword v4, v5, s[0:1] offset:1792
+	v_lshrrev_b32_sdwa v5, v0, v2 dst_sel:BYTE_1 dst_unused:UNUSED_PAD src0_sel:DWORD src1_sel:DWORD
+	global_store_dword v4, v5, s[0:1] offset:2048
+	v_add_u32_sdwa v5, sext(v2), v1 dst_sel:BYTE_2 dst_unused:UNUSED_SEXT src0_sel:BYTE_0 src1_sel:BYTE_2
+	global_store_dword v4, v5, s[0:1] offset:2304
+	v_mov_b32_e32 v5, v1
+	v_sub_u16_sdwa v5, v0, v2 dst_sel:BYTE_3 dst_unused:UNUSED_PRESERVE src0_sel:DWORD src1_sel:WORD_1
+	global_store_dword v4, v5, s[0:1] offset:2560
+	v_bitop3_b16 v5, v1, v2, v0 bitop3:0xec
+	global_store_dword v4, v5, s[0:1] offset:2816
+	v_cmp_gt_u16_e64 s[10:11], v1, v2
+	v_cndmask_b32_e64 v5, 0, 1, s[10:11]
+	global_store_dword v4, v5, s[0:1] offset:3072
+	v_cmp_lt_i16_e32 vcc, v2, v1
+	v_cndmask_b32_e64 v5, 0, 1, vcc
+	global_store_dword v4, v5, s[0:1] offset:3328
 	s_endpgm
 	.section	.rodata,"a",@progbits
 	.p2align	6, 0x0

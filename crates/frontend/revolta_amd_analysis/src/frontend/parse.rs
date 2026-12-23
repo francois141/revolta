@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use super::ast::{
     CachePolicy, Counter, DppSelect, Instruction, Kernel, MaskHalf, Operand, RegFile, SdwaSel,
-    SwizzlePattern,
+    SwizzlePattern, WordByte,
 };
 
 /// A statement's first word and the rest.
@@ -61,10 +61,14 @@ fn operand(text: &str) -> Option<Operand> {
         "dst_unused:UNUSED_PRESERVE" => return Some(Operand::SdwaDstUnusedPreserve),
         "dst_sel:DWORD" => return Some(Operand::SdwaDstDword),
         "dst_unused:UNUSED_PAD" => return Some(Operand::SdwaDstUnusedPad),
+        "dst_unused:UNUSED_SEXT" => return Some(Operand::SdwaDstUnusedSext),
         "sc0" => return Some(Operand::CachePolicy(CachePolicy::Sc0)),
         "sc1" => return Some(Operand::CachePolicy(CachePolicy::Sc1)),
         "nt" => return Some(Operand::CachePolicy(CachePolicy::Nt)),
         _ => {}
+    }
+    if let Some(byte) = text.strip_prefix("dst_sel:").and_then(sdwa_byte) {
+        return Some(Operand::SdwaDstByte(byte));
     }
     for (prefix, make_operand) in [
         ("src0_sel:", Operand::Src0Sel as fn(SdwaSel) -> Operand),
@@ -75,7 +79,7 @@ fn operand(text: &str) -> Option<Operand> {
                 "DWORD" => SdwaSel::Dword,
                 "WORD_0" => SdwaSel::Word0,
                 "WORD_1" => SdwaSel::Word1,
-                _ => return None,
+                _ => SdwaSel::Byte(sdwa_byte(sel)?),
             };
             return Some(make_operand(sel));
         }
@@ -239,6 +243,17 @@ fn swizzle_pattern(text: &str) -> Option<SwizzlePattern> {
             }
             bit_mask(and, or, xor)
         }
+        _ => None,
+    }
+}
+
+/// An SDWA selector's `BYTE_0` to `BYTE_3`.
+fn sdwa_byte(text: &str) -> Option<WordByte> {
+    match text {
+        "BYTE_0" => Some(WordByte::B0),
+        "BYTE_1" => Some(WordByte::B1),
+        "BYTE_2" => Some(WordByte::B2),
+        "BYTE_3" => Some(WordByte::B3),
         _ => None,
     }
 }

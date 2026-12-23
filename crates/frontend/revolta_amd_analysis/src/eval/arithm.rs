@@ -10,9 +10,9 @@ use revolta_expr::symbolic_full::{
 };
 
 use crate::ir::{
-    BinOp, CmpOp, CmpPredicate, CvtFromF64Op, CvtToF64Op, DppOp, F64Op, F64Src, LaneMask, LaneReg,
-    ModifiedSrc, PackedF32Op, Signedness, Src0, TernaryOp, UnaryOp, Vgpr, Vop3BinOp, Vop3Src,
-    WordHalf,
+    BinOp, CmpOp, CmpPredicate, CvtFromF64Op, CvtToF64Op, DppOp, F64Op, F64Src, HalfExtension,
+    LaneMask, LaneReg, LoweredInstr, ModifiedSrc, PackedF32Op, SdwaSel, SdwaSrc, SdwaUnused,
+    Signedness, Src0, TernaryOp, UnaryOp, Vgpr, Vop3BinOp, Vop3Src, WordHalf,
 };
 
 use super::EvalError;
@@ -277,6 +277,78 @@ fn bin_op_values(
         BinOp::MinF32 => arena.min(F32, a, b),
         BinOp::MaxF32 => arena.max(F32, a, b),
     })
+}
+
+/// One lane of an integer SDWA instruction: `op` of its sources' selected fields, each a
+/// concrete word, its result's low bits placed in the destination field.
+pub(super) fn execute_sdwa_int32_lane(
+    arena: &mut ExprArena,
+    registers: &mut WaveRegisters,
+    lane: usize,
+    instruction: &LoweredInstr,
+) -> Result<(), EvalError> {
+    let LoweredInstr::SdwaInt32 {
+        op,
+        dst,
+        dst_sel,
+        unused,
+        srcs,
+    } = *instruction
+    else {
+        return Err(EvalError::UnsupportedInstruction);
+    };
+    let mut read = |SdwaSrc { src, sel, extension }| {
+        let word = registers.read_src(arena, lane, src)?;
+        let word = concrete_word(arena, word).ok_or(EvalError::SymbolicWord { lane })?;
+        Ok::<_, EvalError>(arena.int(i64::from(sdwa_source_field(word, sel, extension))))
+    };
+    let (a, b) = (read(srcs[0])?, read(srcs[1])?);
+    let result = bin_op_values(arena, lane, op, a, b)?;
+    let result = concrete_word(arena, result).ok_or(EvalError::SymbolicWord { lane })?;
+
+    let (offset, width) = dst_sel.field();
+    let field_mask = (u32::MAX >> (32 - width)) << offset;
+    let field = (result << offset) & field_mask;
+    let rest = match unused {
+        SdwaUnused::Pad => 0,
+        SdwaUnused::Sext if result >> (width - 1) & 1 == 1 => !field_mask & !(field_mask - 1),
+        SdwaUnused::Sext => 0,
+        SdwaUnused::Preserve => {
+            let previous = registers.read_vgpr(arena, lane, dst)?;
+            let previous = concrete_word(arena, previous).ok_or(EvalError::SymbolicWord { lane })?;
+            previous & !field_mask
+        }
+    };
+    let word = arena.int(i64::from(field | rest));
+    registers.write_vgpr(lane, dst, word)
+}
+
+/// `op` of two SDWA sources' selected fields, each a concrete word widened to a word.
+pub(super) fn evaluate_sdwa_cmp(
+    arena: &mut ExprArena,
+    registers: &WaveRegisters,
+    lane: usize,
+    op: CmpOp,
+    srcs: [SdwaSrc; 2],
+) -> Result<ExprId, EvalError> {
+    let mut read = |SdwaSrc { src, sel, extension }| {
+        let word = registers.read_src(arena, lane, src)?;
+        let word = concrete_word(arena, word).ok_or(EvalError::SymbolicWord { lane })?;
+        Ok::<_, EvalError>(arena.int(i64::from(sdwa_source_field(word, sel, extension))))
+    };
+    let (a, b) = (read(srcs[0])?, read(srcs[1])?);
+    compare(arena, lane, op, a, b)
+}
+
+/// An SDWA source's selected field of `word`, widened to a word.
+fn sdwa_source_field(word: u32, sel: SdwaSel, extension: HalfExtension) -> u32 {
+    let (offset, width) = sel.field();
+    let unused_high = 32 - width;
+    let field = word >> offset << unused_high;
+    match extension {
+        HalfExtension::Zero => field >> unused_high,
+        HalfExtension::Sign => ((field as i32) >> unused_high) as u32,
+    }
 }
 
 /// Compute both packed f32 results before the caller overwrites any source registers.
@@ -648,6 +720,9 @@ pub(super) fn evaluate_ternary_op(
             };
             arena.int(i64::from(lut::truth_table(table, [a, b, c])))
         }
+        TernaryOp::BitOp3B16(table) => fold_concrete_words(arena, lane, [a, b, c], |words| {
+            lut::truth_table(table, words) & 0xffff
+        })?,
     })
 }
 
@@ -1206,6 +1281,24 @@ fn compare(
         CmpOp::LgF32 => arena.ne(F32, a, b),
         CmpOp::OF32 => arena.bool_val(true),
         CmpOp::UF32 => arena.bool_val(false),
+        CmpOp::Int16 {
+            predicate,
+            signedness,
+        } => {
+            let (a, b) = words(arena)?;
+            let order = match signedness {
+                Signedness::Signed => (a as i16).cmp(&(b as i16)),
+                Signedness::Unsigned => (a as u16).cmp(&(b as u16)),
+            };
+            arena.bool_val(match predicate {
+                CmpPredicate::Lt => order.is_lt(),
+                CmpPredicate::Eq => order.is_eq(),
+                CmpPredicate::Le => order.is_le(),
+                CmpPredicate::Gt => order.is_gt(),
+                CmpPredicate::Ne => order.is_ne(),
+                CmpPredicate::Ge => order.is_ge(),
+            })
+        }
     })
 }
 

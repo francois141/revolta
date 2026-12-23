@@ -18,10 +18,11 @@ use crate::ir::{
 
 use super::EvalError;
 use super::arithm::{
-    evaluate_bin_op, evaluate_cmp, evaluate_cmp_e64, evaluate_cmp_f64, evaluate_cmp64,
+    evaluate_bin_op, evaluate_cmp, evaluate_cmp_e64, evaluate_cmp_f64, evaluate_cmp64, evaluate_sdwa_cmp,
     evaluate_cndmask, evaluate_cndmask_e64, evaluate_cvt_from_f64, evaluate_cvt_pk_f8_f32,
     evaluate_cvt_to_f64, evaluate_dpp_lane, evaluate_f64_op, evaluate_ldexp_f32,
     evaluate_packed_f32, evaluate_ternary_op, evaluate_unary_op, evaluate_vop3_bin_op,
+    execute_sdwa_int32_lane,
 };
 use super::bf16::{execute_bf16_pair_lane, execute_sdwa_lane};
 use super::buffer::load_ushort;
@@ -280,6 +281,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Cmp64 { .. }
             | LoweredInstr::CmpF64 { .. }
             | LoweredInstr::SdwaWord { .. }
+            | LoweredInstr::SdwaInt32 { .. }
             | LoweredInstr::Dpp { .. }
             | LoweredInstr::CarryOp32 { .. }
             | LoweredInstr::Mad64 { .. }
@@ -318,6 +320,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ShiftRight64 { .. }
             | LoweredInstr::MbcntExec { .. }
             | LoweredInstr::Cmp { .. }
+            | LoweredInstr::SdwaCmp { .. }
             | LoweredInstr::CndMask32 { .. }
             | LoweredInstr::CndMask32E64 { .. }
             | LoweredInstr::AccvgprWrite32 { .. }
@@ -471,6 +474,11 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::Cmp { op, src0, src1 } => {
                 self.write_comparison(wave, LaneMask::Vcc, |arena, registers, lane| {
                     evaluate_cmp(arena, registers, lane, *op, *src0, *src1)
+                })
+            }
+            LoweredInstr::SdwaCmp { op, dst, srcs } => {
+                self.write_comparison(wave, *dst, |arena, registers, lane| {
+                    evaluate_sdwa_cmp(arena, registers, lane, *op, *srcs)
                 })
             }
             LoweredInstr::Mad64 {
@@ -686,6 +694,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::CndMask32 { .. }
             | LoweredInstr::CndMask32E64 { .. }
             | LoweredInstr::SdwaWord { .. }
+            | LoweredInstr::SdwaInt32 { .. }
             | LoweredInstr::AccvgprWrite32 { .. }
             | LoweredInstr::AccvgprRead32 { .. }
             | LoweredInstr::AccvgprMov32 { .. }
@@ -827,7 +836,9 @@ impl<'a> Interpreter<'a> {
                 Addend64::Vgprs([low, high]) => {
                     let low = registers.read_vgpr(&self.arena, lane, low)?;
                     let high = match registers.read_vgpr(&self.arena, lane, high) {
-                        Err(EvalError::UninitializedVgpr { .. }) => None,
+                        Err(EvalError::UninitializedVgpr { .. } | EvalError::Bf16Halves { .. }) => {
+                            None
+                        }
                         read => Some(read?),
                     };
                     (low, high)
@@ -922,6 +933,9 @@ impl<'a> Interpreter<'a> {
         match instruction {
             LoweredInstr::SdwaWord { .. } => {
                 execute_sdwa_lane(&mut self.arena, registers, lane, instruction)
+            }
+            LoweredInstr::SdwaInt32 { .. } => {
+                execute_sdwa_int32_lane(&mut self.arena, registers, lane, instruction)
             }
             LoweredInstr::BinOp {
                 op,
