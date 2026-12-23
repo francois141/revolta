@@ -113,8 +113,8 @@ impl PtxAnalysisConfig {
                 contents,
             } = array;
 
-            if let Some(words) = contents {
-                config.array_contents.push((name.clone(), words));
+            if let Some(contents) = contents {
+                config.array_contents.push((name.clone(), contents));
             }
             if let Some(ty) = dtype.as_deref().and_then(float_dtype) {
                 config.float_arrays.push((name.clone(), ty));

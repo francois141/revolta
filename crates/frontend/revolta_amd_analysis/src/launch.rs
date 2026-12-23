@@ -102,7 +102,9 @@ impl AmdAnalysisConfig {
 
 fn array(array: PlacedArray) -> Result<ArrayDef, String> {
     let kind = match (array.kind, array.contents) {
-        (LaunchKind::In, Some(words)) => ArrayKind::Integers(words.into()),
+        (LaunchKind::In, Some(contents)) => {
+            ArrayKind::Integers(contents.into_iter().map(|bits| bits as u32).collect())
+        }
         (LaunchKind::In, None) => ArrayKind::Input,
         (LaunchKind::Out, _) => ArrayKind::Output(OutputType::F32),
         (LaunchKind::Inout | LaunchKind::Index, _) => {

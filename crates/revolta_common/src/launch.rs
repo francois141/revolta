@@ -149,7 +149,7 @@ pub struct Array {
     pub shape: Option<Vec<u64>>,
     pub len: Option<u64>,
     pub base: Option<Address>,
-    /// Concrete elements of an `in` or `index` array, each an integer in `[-2^31, 2^32)`.
+    /// Concrete elements of an `in` or `index` array, each an integer of the element's width.
     pub contents: Option<Vec<i64>>,
 }
 
@@ -162,7 +162,7 @@ pub enum ArrayKind {
     Index,
 }
 
-/// An array placed in memory, its `contents` 32-bit words.
+/// An array placed in memory, its `contents` the elements' bits.
 #[derive(Debug, Clone)]
 pub struct PlacedArray {
     pub name: String,
@@ -171,7 +171,7 @@ pub struct PlacedArray {
     pub elem_width: u64,
     pub len: u64,
     pub base: u64,
-    pub contents: Option<Vec<u32>>,
+    pub contents: Option<Vec<u64>>,
 }
 
 /// An array without a `base` starts at the first `ARRAY_ALIGN` boundary past every array
@@ -220,7 +220,7 @@ fn place(array: Array, default_base: u64) -> Result<PlacedArray, String> {
 
     let contents = array
         .contents
-        .map(|contents| words(array.kind, &contents))
+        .map(|contents| element_bits(array.kind, elem_width, &contents))
         .transpose()?;
 
     Ok(PlacedArray {
@@ -234,18 +234,30 @@ fn place(array: Array, default_base: u64) -> Result<PlacedArray, String> {
     })
 }
 
-/// `contents` as 32-bit words, an integer in `[-2^31, 2^32)` giving its two's complement.
-fn words(kind: ArrayKind, contents: &[i64]) -> Result<Vec<u32>, String> {
+/// `contents` as the bits of `elem_width`-byte elements, a negative integer giving its two's
+/// complement.
+fn element_bits(kind: ArrayKind, elem_width: u64, contents: &[i64]) -> Result<Vec<u64>, String> {
     if !matches!(kind, ArrayKind::In | ArrayKind::Index) {
         return Err("only an `in` or `index` array has `contents`".into());
     }
 
+    let unused = match elem_width {
+        1 | 2 | 4 | 8 => 64 - 8 * elem_width as u32,
+        width => return Err(format!("{width}-byte elements have no integer `contents`")),
+    };
+    let mask = u64::MAX >> unused;
+
     contents
         .iter()
-        .map(|&value| match value {
-            -0x8000_0000..0 => Ok(value as i32 as u32),
-            0..=0xffff_ffff => Ok(value as u32),
-            _ => Err(format!("{value} is not a 32-bit word")),
+        .map(|&value| {
+            let bits = value as u64 & mask;
+            let unsigned = bits as i64 == value;
+            let signed = (bits << unused) as i64 >> unused == value;
+            if unsigned || signed {
+                Ok(bits)
+            } else {
+                Err(format!("{value} does not fit a {elem_width}-byte element"))
+            }
         })
         .collect()
 }
@@ -357,6 +369,7 @@ mod tests {
             r#"[{"name": "x", "kind": "in", "dtype": "f32", "shape": [4, 4]},
                 {"name": "big", "kind": "in", "elem_width": 2, "len": 40000},
                 {"name": "idx", "kind": "index", "dtype": "i32", "len": 2, "contents": [-1, 7]},
+                {"name": "bytes", "kind": "index", "elem_width": 1, "len": 2, "contents": [-1, 200]},
                 {"name": "out", "kind": "out", "dtype": "f32", "len": 16, "base": "0x100000"}]"#,
         )
         .unwrap();
@@ -373,10 +386,12 @@ mod tests {
                 ("x", 0x10000, 4, 16),
                 ("big", 0x20000, 2, 40000),
                 ("idx", 0x40000, 4, 2),
+                ("bytes", 0x50000, 1, 2),
                 ("out", 0x100000, 4, 16)
             ]
         );
         assert_eq!(placed[2].contents.as_deref(), Some(&[0xffff_ffff, 7][..]));
+        assert_eq!(placed[3].contents.as_deref(), Some(&[0xff, 200][..]));
 
         let reject = |text: &str| lay_out(serde_json::from_str(text).unwrap()).unwrap_err();
 
