@@ -6,7 +6,7 @@ use std::fmt;
 use id_collections::IdVec;
 use revolta_expr::arithmetic::encoding::F8Format;
 
-use crate::frontend::ast::{Counter, Instruction, Kernel, Operand, RegFile, SdwaSel};
+use crate::frontend::ast::{Counter, Instruction, Kernel, MaskHalf, Operand, RegFile, SdwaSel};
 use crate::ir::{
     self, Agpr, BranchCondition, BufferAddress, BufferImmOffset, BufferLoadDst, BufferStoreSrc,
     DsReadDst, DsWriteData, F64Op, F64Src, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId,
@@ -594,6 +594,15 @@ fn lower_as_written(
         ("v_mul_hi_u32", operands) => lower_vop3_bin_op(ir::Vop3BinOp::MulHiU32, operands),
         ("v_mul_hi_i32", operands) => lower_vop3_bin_op(ir::Vop3BinOp::MulHiI32, operands),
         ("v_bcnt_u32_b32", operands) => lower_vop3_bin_op(ir::Vop3BinOp::BcntU32, operands),
+        ("v_mbcnt_lo_u32_b32", [dst, Operand::ExecHalf(half @ MaskHalf::Low), src])
+        | ("v_mbcnt_hi_u32_b32", [dst, Operand::ExecHalf(half @ MaskHalf::High), src]) => {
+            Ok(MbcntExec {
+                half: *half,
+                dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+                src: vop3_src(src)
+                    .ok_or("expected a VGPR, an SGPR or an inline constant source")?,
+            })
+        }
         ("v_mbcnt_lo_u32_b32", operands) => lower_vop3_bin_op(ir::Vop3BinOp::MbcntLoU32, operands),
         ("v_mbcnt_hi_u32_b32", operands) => lower_vop3_bin_op(ir::Vop3BinOp::MbcntHiU32, operands),
         ("v_mov_b32_e32", operands) => lower_unary_op(ir::UnaryOp::Mov32, operands),

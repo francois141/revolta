@@ -6,7 +6,7 @@ use std::fmt;
 use id_collections::{IdVec, id_type};
 use revolta_expr::arithmetic::encoding::F8Format;
 
-pub use crate::frontend::ast::DppSelect;
+pub use crate::frontend::ast::{DppSelect, MaskHalf};
 
 /// An instruction's position in its kernel body.
 #[id_type]
@@ -1163,6 +1163,13 @@ pub enum LoweredInstr {
         shift: Vop3Src,
         addend: Option<[Src0; 2]>,
     },
+    /// `dst = src` plus the number of EXEC's set bits in `half` below the lane (`v_mbcnt` of
+    /// `exec_lo` or `exec_hi`).
+    MbcntExec {
+        half: MaskHalf,
+        dst: Vgpr,
+        src: Vop3Src,
+    },
     /// Sets each lane's VCC bit to `src0 op src1`.
     Cmp {
         op: CmpOp,
@@ -1576,6 +1583,7 @@ impl LoweredInstr {
                 ..
             } => "ds_write_b16_d16_hi",
             Self::ShiftAdd64 { .. } => "64-bit vector shift",
+            Self::MbcntExec { .. } => "v_mbcnt_u32_b32",
             Self::CarryOp32 { .. } => "vector add/sub with carry",
             Self::Mad64 { signedness, .. } => match signedness {
                 Signedness::Unsigned => "v_mad_u64_u32",

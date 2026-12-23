@@ -309,6 +309,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::LdexpF32 { .. }
             | LoweredInstr::Mov64 { .. }
             | LoweredInstr::ShiftAdd64 { .. }
+            | LoweredInstr::MbcntExec { .. }
             | LoweredInstr::Cmp { .. }
             | LoweredInstr::CndMask32 { .. }
             | LoweredInstr::CndMask32E64 { .. }
@@ -613,6 +614,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::LdexpF32 { .. }
             | LoweredInstr::Mov64 { .. }
             | LoweredInstr::ShiftAdd64 { .. }
+            | LoweredInstr::MbcntExec { .. }
             | LoweredInstr::CndMask32 { .. }
             | LoweredInstr::CndMask32E64 { .. }
             | LoweredInstr::SdwaWord { .. }
@@ -842,6 +844,7 @@ impl<'a> Interpreter<'a> {
         lane: usize,
         instruction: &LoweredInstr,
     ) -> Result<(), EvalError> {
+        let exec = self.waves[wave].exec;
         let registers = &mut self.waves[wave].registers;
         if let Some(result) = execute_bf16_pair_lane(&mut self.arena, registers, lane, instruction)
         {
@@ -1019,6 +1022,16 @@ impl<'a> Interpreter<'a> {
             }
             LoweredInstr::Mov64 { dst, src } => {
                 registers.move_words(&mut self.arena, lane, *dst, *src)
+            }
+            LoweredInstr::MbcntExec { half, dst, src } => {
+                let base = registers.read_src(&mut self.arena, lane, *src)?;
+                let base =
+                    concrete_word(&self.arena, base).ok_or(EvalError::SymbolicWord { lane })?;
+
+                let lower_active = exec & ((1 << lane) - 1);
+                let count = base.wrapping_add(half.of(lower_active).count_ones());
+                let count = self.arena.int(i64::from(count));
+                registers.write_vgpr(lane, *dst, count)
             }
             LoweredInstr::ShiftAdd64 {
                 dst,
