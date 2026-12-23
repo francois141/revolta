@@ -21,6 +21,7 @@ use crate::ir::{
     Predicate, ShflMode,
 };
 
+use super::atomic::Mentions;
 use super::error::{LowerError, LowerResult};
 
 /// Build the loud rejection for a modifier or instruction form the model
@@ -127,6 +128,7 @@ pub struct LoweringContext {
     /// The arrival count each named barrier has been used with, so one
     /// barrier cannot fire on two different counts (see `lower_bar`).
     barrier_arrivals: HashMap<BarrierKey, ArrivalCount>,
+    pub(super) mentions: Mentions,
 }
 
 /// How a `bar.*` names the barrier it arrives at. A register id's value is
@@ -176,6 +178,7 @@ impl LoweringContext {
             local_params: HashMap::new(),
             label_scope: SymbolTable::ROOT_LABEL_SCOPE,
             barrier_arrivals: HashMap::new(),
+            mentions: Mentions::default(),
         }
     }
 

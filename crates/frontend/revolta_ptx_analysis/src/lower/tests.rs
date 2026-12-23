@@ -38,7 +38,6 @@ fn reductions_require_supported_types_and_modifiers() {
         "red.global.max.f32",
         "red.global.and.u32",
         "red.global.inc.u32",
-        "red.shared.add.u32",
     ] {
         let program = lower_body(&format!("{instruction} [%rd0], 1;")).unwrap();
         assert!(
@@ -49,6 +48,20 @@ fn reductions_require_supported_types_and_modifiers() {
             "{instruction}"
         );
     }
+}
+
+#[test]
+fn shared_reduction_uses_the_relaxed_atomic_path() {
+    let program = lower_body("red.shared.add.u32 [%rd0], 1;").unwrap();
+    assert!(matches!(
+        program.instruction(InstrId(0)),
+        Some(LoweredInstr::Atomic {
+            op: ast::AtomOp::Add,
+            result: None,
+            ty: ScalarType::U32,
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -986,9 +999,15 @@ fn test_generic_and_explicit_ld_st_lower() {
 }
 
 #[test]
-fn test_reject_ld_ordering_qualifiers() {
-    assert_rejected("ld.acquire.gpu.global.u32 %r1, [%rd1];", "memory-ordering");
-    assert_rejected("st.release.gpu.global.u32 [%rd1], %r1;", "memory-ordering");
+fn test_unmodeled_ld_st_orderings_stop_only_an_execution() {
+    assert_lowers("ld.acquire.gpu.global.u32 %r1, [%rd1];");
+    assert_lowers("st.release.gpu.global.u32 [%rd1], %r1;");
+}
+
+#[test]
+fn test_packed_set_rejected() {
+    assert_lowers("set.gt.u32.f32 %r1, %f1, %f2;");
+    assert_rejected("set.gt.u32.bf16x2 %r1, %r2, %r3;", "packed SIMD");
 }
 
 #[test]
@@ -1468,6 +1487,40 @@ fn test_tma_store_without_tile_lowers() {
     assert_lowers(
         "cp.async.bulk.tensor.2d.global.shared::cta.bulk_group [%rd1, {%r1, %r2}], [smem];",
     );
+}
+
+#[test]
+fn test_cp_async_bulk_store_rejects_unmodeled_modifiers() {
+    for modifiers in [
+        "global.shared::cluster.bulk_group",
+        "global.shared::cta.mbarrier::complete_tx::bytes",
+        "global.shared::cta.bulk_group.cp_mask",
+        "global.shared::cta.bulk_group.L2::cache_hint.cp_mask",
+    ] {
+        assert_rejected(
+            &format!("cp.async.bulk.{modifiers} [%rd1], [smem], 16;"),
+            "store form",
+        );
+    }
+}
+
+#[test]
+fn test_cp_async_bulk_store_validates_operands() {
+    for body in [
+        "cp.async.bulk.global.shared::cta.bulk_group [%rd1], [smem];",
+        "cp.async.bulk.global.shared::cta.bulk_group [%rd1], [smem], 16, %rd2;",
+        "cp.async.bulk.global.shared::cta.bulk_group.L2::cache_hint [%rd1], [smem], 16;",
+        "cp.async.bulk.global.shared::cta.bulk_group [%rd1], [smem], %rd2;",
+        "cp.async.bulk.global.shared::cta.bulk_group.L2::cache_hint [%rd1], [smem], 16, %r1;",
+    ] {
+        assert!(
+            matches!(
+                lower_body(body),
+                Err(LowerError::InvalidOperand { .. } | LowerError::TypeMismatch { .. })
+            ),
+            "{body}"
+        );
+    }
 }
 
 /// An `.im2col` load lowers for the ISA's 3-D to 5-D tensors with one 16-bit offset per

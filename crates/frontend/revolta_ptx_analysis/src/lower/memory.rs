@@ -439,9 +439,7 @@ pub(super) fn lower_reduction(
                 src: src.operand,
             }
         }
-        _ => LoweredInstr::UnmodeledAtomic {
-            instruction: format!("Red({red:?})"),
-        },
+        _ => return super::atomic::lower_red(ctx, red, predicate),
     };
 
     ctx.emit(instr, predicate)

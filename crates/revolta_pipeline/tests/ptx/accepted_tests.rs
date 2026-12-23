@@ -805,7 +805,7 @@ fn test_cvt_integer_rounding_bmsk_and_set() {
     analyze!("success/cvt_integer_rounding_bmsk_and_set", config);
 }
 
-/// `atom` lowers though atomics are not modeled: only executing one stops the run, so a
+/// `atom` lowers though this one's acquire is not modeled: only executing it stops the run, so a
 /// kernel whose launch skips it (EfficientNMS outside its ONNX output) is analyzed in full.
 #[test]
 fn test_unreached_atomic_lowers() {
@@ -820,6 +820,16 @@ fn test_unreached_atomic_lowers() {
         ParamValue::Int(0),
     ];
     analyze!("success/unreached_atomic_lowers", config);
+}
+
+/// Unordered adds whose returned values are dropped leave the same sum in every order; an
+/// atomic after the barrier returns that sum.
+#[test]
+fn test_atomics_whose_order_does_not_matter() {
+    analyze!(
+        "success/atomics_whose_order_does_not_matter",
+        in_out_config(3, 3)
+    );
 }
 
 /// `call vprintf` is lowered as a no-op returning 0: device printf's output is not modeled.
