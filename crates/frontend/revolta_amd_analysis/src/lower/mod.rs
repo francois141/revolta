@@ -570,9 +570,10 @@ fn lower_as_written(
             }
             Ok(Nop)
         }
-        // Wave priority changes only the hardware's scheduling, which no result depends on.
+        // Wave priority changes only the hardware's scheduling, which no result depends on. The
+        // priority is the immediate's low two bits, so compilers may pass any 16-bit value.
         ("s_setprio", [priority]) => {
-            immediate(priority, 3).ok_or("expected a priority from 0 to 3")?;
+            immediate(priority, 0xffff).ok_or("expected a 16-bit priority immediate")?;
             Ok(Nop)
         }
         ("v_add_f32_e32", operands) => lower_bin_op(ir::BinOp::AddF32, operands),
@@ -1265,13 +1266,13 @@ fn lower_as_written(
         ("buffer_load_dword", [vaddr, rsrc, soffset, modifiers @ .., Operand::Lds]) => {
             Ok(BufferLoadLds {
                 width: ir::BufferLdsWidth::Dword,
-                address: buffer_lds_address(vaddr, rsrc, soffset, modifiers)?,
+                address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
             })
         }
         ("buffer_load_dwordx4", [vaddr, rsrc, soffset, modifiers @ .., Operand::Lds]) => {
             Ok(BufferLoadLds {
                 width: ir::BufferLdsWidth::Dwordx4,
-                address: buffer_lds_address(vaddr, rsrc, soffset, modifiers)?,
+                address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
             })
         }
         ("scratch_load_dword", [dst, vaddr, saddr, offset @ ..]) => Ok(ScratchLoad {
@@ -2513,21 +2514,6 @@ fn buffer_address(
         soffset,
         imm_offset,
     })
-}
-
-/// A load to LDS whose immediate offset is zero: whether the hardware also adds it to the LDS
-/// address is not modeled.
-fn buffer_lds_address(
-    vaddr: &Operand,
-    rsrc: &Operand,
-    soffset: &Operand,
-    modifiers: &[Operand],
-) -> Result<BufferAddress, &'static str> {
-    let address = buffer_address(vaddr, rsrc, soffset, modifiers)?;
-    if address.imm_offset != BufferImmOffset::ZERO {
-        return Err("expected no immediate offset on a load to LDS");
-    }
-    Ok(address)
 }
 
 #[derive(Debug, Clone, Copy)]

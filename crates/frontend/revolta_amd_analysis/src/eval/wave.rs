@@ -237,6 +237,12 @@ enum VmLoad {
     Store,
 }
 
+impl VmLoad {
+    fn writes(&self, reg: LaneReg) -> bool {
+        matches!(self, Self::Registers(dst) if dst.contains(&reg))
+    }
+}
+
 // Initialize the wave with all registers unwritten.
 impl Default for WaveRegisters {
     fn default() -> Self {
@@ -1437,7 +1443,10 @@ impl WaveRegisters {
     ) -> Result<(), EvalError> {
         // Check every destination before changing any register.
         for &reg in dst {
-            self.check_vector_destination(lane, reg)?;
+            match counter {
+                LoadCounter::Vm => self.check_vm_load_destination(lane, reg)?,
+                LoadCounter::Lgkm => self.check_vector_destination(lane, reg)?,
+            }
         }
 
         for (&reg, &value) in dst.iter().zip(values) {
@@ -1493,6 +1502,17 @@ impl WaveRegisters {
         }
     }
 
+    /// `check_vector_destination` for a `vmcnt` load, which may also overwrite a register an
+    /// earlier `vmcnt` load of the lane is writing: these loads write their registers in issue
+    /// order (CDNA4 ISA §4.4), so the later value stays.
+    fn check_vm_load_destination(&self, lane: usize, reg: LaneReg) -> Result<(), EvalError> {
+        let registers = self.vector.get(lane).ok_or(EvalError::InvalidLane(lane))?;
+        if registers.pending_loads.iter().any(|load| load.writes(reg)) {
+            return Ok(());
+        }
+        self.check_vector_destination(lane, reg)
+    }
+
     /// Write `reg` in a lane that `check_vector_destination` accepted.
     fn set_vector(&mut self, lane: usize, reg: LaneReg, value: VectorValue) {
         let slot = vector_slot(lane, reg);
@@ -1507,18 +1527,23 @@ impl WaveRegisters {
     pub(super) fn finish_vm_loads(&mut self, outstanding: usize) -> Vec<AsyncOpId> {
         let mut lds_loads = Vec::new();
         for lane in 0..self.vector.len() {
-            let completed: Vec<VmLoad> = match self.vector.get_mut(lane) {
-                Some(registers) => {
-                    let count = registers.pending_loads.len().saturating_sub(outstanding);
-                    registers.pending_loads.drain(..count).collect()
-                }
-                None => Vec::new(),
-            };
+            let (completed, still_pending): (Vec<VmLoad>, Vec<VmLoad>) =
+                match self.vector.get_mut(lane) {
+                    Some(registers) => {
+                        let count = registers.pending_loads.len().saturating_sub(outstanding);
+                        let completed = registers.pending_loads.drain(..count).collect();
+                        (completed, registers.pending_loads.iter().cloned().collect())
+                    }
+                    None => (Vec::new(), Vec::new()),
+                };
             for load in completed {
                 match load {
                     VmLoad::Registers(dst) => {
+                        // A later load still writing the register leaves it pending.
                         for reg in dst {
-                            self.finish_slot(vector_slot(lane, reg));
+                            if !still_pending.iter().any(|later| later.writes(reg)) {
+                                self.finish_slot(vector_slot(lane, reg));
+                            }
                         }
                     }
                     VmLoad::Lds(op) => {

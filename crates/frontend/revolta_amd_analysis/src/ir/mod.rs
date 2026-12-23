@@ -1567,7 +1567,7 @@ pub enum LoweredInstr {
         address: BufferAddress,
     },
     /// Each active lane loads `width` words as `BufferLoad` does and writes them to LDS at
-    /// `M0 + 4 * words * lane` instead of to VGPRs; `vmcnt` counts it.
+    /// `M0 + imm_offset + 4 * words * lane` instead of to VGPRs; `vmcnt` counts it.
     BufferLoadLds {
         width: BufferLdsWidth,
         address: BufferAddress,

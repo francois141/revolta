@@ -1,7 +1,7 @@
 //! Raw buffer loads and stores for a single lane.
 //! A buffer resource defines the base address and bounds of each access to global memory.
 
-use crate::ir::{BufferAddress, BufferLdsWidth, LaneReg, ScalarSrc, Sgpr};
+use crate::ir::{BufferAddress, BufferImmOffset, BufferLdsWidth, LaneReg, ScalarSrc, Sgpr};
 
 use revolta_expr::symbolic_full::{ExprArena, Real};
 
@@ -188,13 +188,14 @@ impl Interpreter<'_> {
         }
     }
 
-    /// The LDS byte address of `lane`'s words in a load to LDS: `M0[17:0]` plus the lane's share
-    /// (CDNA4 ISA §9.1.9).
+    /// The LDS byte address of `lane`'s words in a load to LDS: `M0[17:0]` plus the immediate
+    /// offset, which the memory address also adds, plus the lane's share (CDNA4 ISA §9.1.9).
     pub(super) fn lds_load_address(
         &self,
         wave: WaveId,
         lane: usize,
         width: BufferLdsWidth,
+        imm_offset: BufferImmOffset,
     ) -> Result<u64, EvalError> {
         let m0 = self.waves[wave]
             .registers
@@ -203,7 +204,7 @@ impl Interpreter<'_> {
             BufferLdsWidth::Dword => 4,
             BufferLdsWidth::Dwordx4 => 16,
         };
-        Ok(u64::from(m0 & 0x3ffff) + lane_bytes * lane as u64)
+        Ok(u64::from(m0 & 0x3ffff) + imm_offset.bytes() + lane_bytes * lane as u64)
     }
 
     /// Write `lane`'s words of a load to LDS, which lands at issue; the event graph orders its
@@ -216,7 +217,7 @@ impl Interpreter<'_> {
         address: BufferAddress,
     ) -> Result<(), EvalError> {
         let words = self.buffer_words(wave, lane, address, u64::from(width.words()))?;
-        let lds_address = self.lds_load_address(wave, lane, width)?;
+        let lds_address = self.lds_load_address(wave, lane, width, address.imm_offset)?;
         self.lds.write(lds_address, &words)
     }
 
