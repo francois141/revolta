@@ -135,7 +135,11 @@ fn write_witnesses(
 ) -> fmt::Result {
     let mut seen = HashSet::new();
 
-    for witness in witnesses.iter().take(MAX_WITNESSES_SHOWN) {
+    let shown: usize = std::env::var("REVOLTA_DIAG_WITNESSES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(MAX_WITNESSES_SHOWN);
+    for witness in witnesses.iter().take(shown) {
         write!(out, "\n      {witness}")?;
 
         seen.clear();
@@ -146,7 +150,7 @@ fn write_witnesses(
         }
     }
 
-    let hidden = witnesses.len().saturating_sub(MAX_WITNESSES_SHOWN);
+    let hidden = witnesses.len().saturating_sub(shown);
     if hidden > 0 {
         write!(out, "\n      ... ({hidden} more)")?;
     }
