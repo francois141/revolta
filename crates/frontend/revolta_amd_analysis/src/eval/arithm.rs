@@ -848,6 +848,14 @@ pub(super) fn evaluate_unary_op(
             let floor = arena.floor(F32, a);
             arena.sub(F32, a, floor)
         }
+        UnaryOp::FfbhU32 => {
+            let zeros = zeros_above_highest_bit(non_symbolic_word(arena)?);
+            arena.int(i64::from(zeros))
+        }
+        UnaryOp::FfblB32 => {
+            let bit = lowest_set_bit(non_symbolic_word(arena)?.into());
+            arena.int(i64::from(bit))
+        }
         UnaryOp::FrexpMantF32 => match arena.as_f64(a) {
             Some(value) => {
                 let (mantissa, _) = exponent::frexp(value);
@@ -984,6 +992,8 @@ fn unary_operand_type(op: UnaryOp) -> OperandType {
         | UnaryOp::CvtF32I32
         | UnaryOp::CvtF32U32
         | UnaryOp::CvtOffF32I4
+        | UnaryOp::FfbhU32
+        | UnaryOp::FfblB32
         | UnaryOp::CvtF32Ubyte(_) => OperandType::Word,
         UnaryOp::CvtI32F32
         | UnaryOp::CvtU32F32

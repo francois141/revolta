@@ -785,6 +785,10 @@ pub enum UnaryOp {
     CeilF32,
     /// `src - floor(src)`.
     FractF32,
+    /// The number of zero bits above the highest set bit, or -1 for zero.
+    FfbhU32,
+    /// The index of the lowest set bit, or -1 for zero.
+    FfblB32,
     /// The mantissa `m` of `src = m * 2^e`, `|m|` in [1/2, 1), and `e` as an i32: LLVM's
     /// denormal-safe f32 division and reciprocal scale through them.
     FrexpMantF32,

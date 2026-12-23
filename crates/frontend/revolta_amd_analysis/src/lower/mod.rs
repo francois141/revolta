@@ -654,6 +654,8 @@ fn lower_as_written(
         }
         ("v_cvt_i32_f32_e64", operands) => lower_unary_op_e64(ir::UnaryOp::CvtI32F32, operands),
         ("v_cvt_u32_f32_e64", operands) => lower_unary_op_e64(ir::UnaryOp::CvtU32F32, operands),
+        ("v_ffbh_u32_e32", operands) => lower_unary_op(ir::UnaryOp::FfbhU32, operands),
+        ("v_ffbl_b32_e32", operands) => lower_unary_op(ir::UnaryOp::FfblB32, operands),
         ("v_floor_f32_e32", operands) => lower_unary_op(ir::UnaryOp::FloorF32, operands),
         ("v_floor_f32_e64", operands) => lower_unary_op_e64(ir::UnaryOp::FloorF32, operands),
         ("v_ceil_f32_e32", operands) => lower_unary_op(ir::UnaryOp::CeilF32, operands),
