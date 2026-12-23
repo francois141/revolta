@@ -117,7 +117,7 @@ impl Interpreter<'_> {
         let exec = self.waves[wave].exec;
         let mut writes = Vec::new();
         for lane in active_lanes(exec) {
-            let start = self.lds_load_address(wave, lane, width)?;
+            let start = self.lds_load_address(wave, lane, width, address.imm_offset)?;
             let addresses = self.lds.word_addresses(start, width.words())?;
             let words = self.lds.read(start, width.words())?;
             writes.extend(

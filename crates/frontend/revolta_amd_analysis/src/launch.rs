@@ -6,6 +6,7 @@
 //! {
 //!   "block": 64,
 //!   "grid": [2, 1, 1],
+//!   "workgroup": [1, 0, 0],
 //!   "dynamic_shared_bytes": 0,
 //!   "arrays": [
 //!     {"name": "a",   "kind": "in",  "dtype": "f32",  "shape": [64]},
@@ -16,9 +17,9 @@
 //! }
 //! ```
 //!
-//! Only `block`, the workgroup, is required; workgroup (0, 0, 0) of `grid` is analyzed. An
-//! array holds 32-bit words or pairs of 16-bit reals. Symbolic inputs may also hold four
-//! E4M3 values per word. Outputs are read as reals.
+//! Only `block`, the workgroup, is required; `workgroup` picks the analyzed workgroup of
+//! `grid`, (0, 0, 0) by default. An array holds 32-bit words or pairs of 16-bit reals.
+//! Symbolic inputs may also hold four E4M3 values per word. Outputs are read as reals.
 //! The parameters fill the argument buffer at `0x1000`
 //! as clang lays out kernel arguments, each at the next offset aligned to its size: a 64-bit
 //! array base (`ptr`), a 32-bit integer (`int`) or an f32 (`float`).
@@ -38,6 +39,7 @@ const KERNARG_ADDRESS: u64 = 0x1000;
 struct RawLaunch {
     block: Dims,
     grid: Option<Dims>,
+    workgroup: Option<Dims>,
     #[serde(default)]
     dynamic_shared_bytes: u64,
     #[serde(default)]
@@ -57,6 +59,9 @@ impl AmdAnalysisConfig {
         let grid_size = raw
             .grid
             .map_or(Ok((1, 1, 1)), |grid| grid.resolve("grid"))?;
+        let workgroup_id = raw
+            .workgroup
+            .map_or(Ok((0, 0, 0)), |workgroup| workgroup_in(workgroup, grid_size))?;
         let dynamic_lds_bytes = u32::try_from(raw.dynamic_shared_bytes)
             .map_err(|_| "`dynamic_shared_bytes` does not fit 32 bits".to_string())?;
 
@@ -87,7 +92,7 @@ impl AmdAnalysisConfig {
         let launch = WorkgroupLaunch {
             kernarg_address: KERNARG_ADDRESS,
             workgroup_size,
-            workgroup_id: (0, 0, 0),
+            workgroup_id,
             grid_size,
             dynamic_lds_bytes,
         };
@@ -98,6 +103,18 @@ impl AmdAnalysisConfig {
             arrays,
         })
     }
+}
+
+/// The coordinates `workgroup` names, which must lie inside `grid`.
+fn workgroup_in(workgroup: Dims, grid: (u32, u32, u32)) -> Result<(u32, u32, u32), String> {
+    let (x, y, z) = workgroup.resolve_from_zero("workgroup")?;
+    let (gx, gy, gz) = grid;
+    if x >= gx || y >= gy || z >= gz {
+        return Err(format!(
+            "`workgroup` [{x}, {y}, {z}] lies outside the grid [{gx}, {gy}, {gz}]"
+        ));
+    }
+    Ok((x, y, z))
 }
 
 fn array(array: PlacedArray) -> Result<ArrayDef, String> {
@@ -173,7 +190,7 @@ mod tests {
     #[test]
     fn reads_the_documented_example() {
         let config = config(
-            r#"{"kernel": "k", "block": 64, "grid": [2],
+            r#"{"kernel": "k", "block": 64, "grid": [2], "workgroup": 1,
                 "arrays": [
                     {"name": "a", "kind": "in", "dtype": "f32", "shape": [64]},
                     {"name": "idx", "kind": "in", "dtype": "i32", "shape": [2], "contents": [0, 1]},
@@ -185,6 +202,7 @@ mod tests {
 
         assert_eq!(config.launch.workgroup_size, (64, 1, 1));
         assert_eq!(config.launch.grid_size, (2, 1, 1));
+        assert_eq!(config.launch.workgroup_id, (1, 0, 0));
         assert!(matches!(config.arrays[1].kind, ArrayKind::Integers(_)));
         assert_eq!(config.arrays[2].element, Element::Bf16);
 
@@ -198,6 +216,7 @@ mod tests {
         let error = |text: &str| super::tests::config(text).unwrap_err();
 
         assert!(error(r#"{"block": 64, "globals": {"G": 1}}"#).contains("unknown field `globals`"));
+        assert!(error(r#"{"block": 64, "grid": 2, "workgroup": 2}"#).contains("outside the grid"));
         assert!(
             error(r#"{"block": 64, "arrays": [{"name": "a", "kind": "inout", "dtype": "f32", "len": 1}]}"#)
                 .contains("array 'a' must be `in` or `out`")
