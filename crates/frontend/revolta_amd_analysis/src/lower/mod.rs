@@ -199,6 +199,13 @@ fn lower_as_written(
         return Err("unsupported EXEC write: only scalar instructions may write exec");
     }
 
+    if let Some(op) = opcode.strip_suffix("_e32").and_then(word_bin_op) {
+        return lower_bin_op(op, &instruction.operands);
+    }
+    if let Some(op) = opcode.strip_suffix("_e64").and_then(word_bin_op) {
+        return lower_word_bin_op_e64(op, &instruction.operands);
+    }
+
     match (opcode, instruction.operands.as_slice()) {
         ("s_movk_i32", [dst, src]) => Ok(MovScalar32 {
             dst: sgpr(dst).ok_or("expected one destination SGPR")?,
@@ -520,28 +527,6 @@ fn lower_as_written(
             immediate(priority, 3).ok_or("expected a priority from 0 to 3")?;
             Ok(Nop)
         }
-        ("v_and_b32_e32", operands) => lower_bin_op(ir::BinOp::And32, operands),
-        ("v_or_b32_e32", operands) => lower_bin_op(ir::BinOp::Or32, operands),
-        ("v_xor_b32_e32", operands) => lower_bin_op(ir::BinOp::Xor32, operands),
-        ("v_lshlrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShlRev32, operands),
-        ("v_lshrrev_b32_e32", operands) => lower_bin_op(ir::BinOp::LShrRev32, operands),
-        ("v_add_u32_e32", operands) => lower_bin_op(ir::BinOp::AddU32, operands),
-        ("v_sub_u32_e32", operands) => lower_bin_op(ir::BinOp::SubU32, operands),
-        ("v_subrev_u32_e32", operands) => lower_bin_op(ir::BinOp::SubRevU32, operands),
-        ("v_ashrrev_i32_e32", operands) => lower_bin_op(ir::BinOp::AShrRevI32, operands),
-        ("v_add_u16_e32", operands) => lower_bin_op(ir::BinOp::AddU16, operands),
-        ("v_sub_u16_e32", operands) => lower_bin_op(ir::BinOp::SubU16, operands),
-        ("v_lshrrev_b16_e32", operands) => lower_bin_op(ir::BinOp::LShrRevB16, operands),
-        ("v_ashrrev_i16_e32", operands) => lower_bin_op(ir::BinOp::AShrRevI16, operands),
-        ("v_xnor_b32_e32", operands) => lower_bin_op(ir::BinOp::Xnor32, operands),
-        ("v_min_i32_e32", operands) => lower_bin_op(ir::BinOp::MinI32, operands),
-        ("v_max_i32_e32", operands) => lower_bin_op(ir::BinOp::MaxI32, operands),
-        ("v_min_u32_e32", operands) => lower_bin_op(ir::BinOp::MinU32, operands),
-        ("v_max_u32_e32", operands) => lower_bin_op(ir::BinOp::MaxU32, operands),
-        ("v_mul_u32_u24_e32", operands) => lower_bin_op(ir::BinOp::MulU32U24, operands),
-        ("v_mul_hi_u32_u24_e32", operands) => lower_bin_op(ir::BinOp::MulHiU32U24, operands),
-        ("v_mul_i32_i24_e32", operands) => lower_bin_op(ir::BinOp::MulI32I24, operands),
-        ("v_mul_hi_i32_i24_e32", operands) => lower_bin_op(ir::BinOp::MulHiI32I24, operands),
         ("v_add_f32_e32", operands) => lower_bin_op(ir::BinOp::AddF32, operands),
         ("v_sub_f32_e32", operands) => lower_bin_op(ir::BinOp::SubF32, operands),
         ("v_subrev_f32_e32", operands) => lower_bin_op(ir::BinOp::SubRevF32, operands),
@@ -1514,6 +1499,59 @@ fn lower_carry_op(opcode: &str, operands: &[Operand]) -> Result<LoweredInstr, &'
         src1: vop3_src(src1)
             .ok_or("expected a VGPR, an SGPR or an inline constant second source")?,
         carry_in: carry_in.map(mask).transpose()?,
+    })
+}
+
+/// The VOP2 integer operations, whose `_e32` and `_e64` encodings compute the same.
+fn word_bin_op(name: &str) -> Option<ir::BinOp> {
+    Some(match name {
+        "v_and_b32" => ir::BinOp::And32,
+        "v_or_b32" => ir::BinOp::Or32,
+        "v_xor_b32" => ir::BinOp::Xor32,
+        "v_lshlrev_b32" => ir::BinOp::LShlRev32,
+        "v_lshrrev_b32" => ir::BinOp::LShrRev32,
+        "v_add_u32" => ir::BinOp::AddU32,
+        "v_sub_u32" => ir::BinOp::SubU32,
+        "v_subrev_u32" => ir::BinOp::SubRevU32,
+        "v_ashrrev_i32" => ir::BinOp::AShrRevI32,
+        "v_add_u16" => ir::BinOp::AddU16,
+        "v_sub_u16" => ir::BinOp::SubU16,
+        "v_lshrrev_b16" => ir::BinOp::LShrRevB16,
+        "v_ashrrev_i16" => ir::BinOp::AShrRevI16,
+        "v_xnor_b32" => ir::BinOp::Xnor32,
+        "v_min_i32" => ir::BinOp::MinI32,
+        "v_max_i32" => ir::BinOp::MaxI32,
+        "v_min_u32" => ir::BinOp::MinU32,
+        "v_max_u32" => ir::BinOp::MaxU32,
+        "v_mul_u32_u24" => ir::BinOp::MulU32U24,
+        "v_mul_hi_u32_u24" => ir::BinOp::MulHiU32U24,
+        "v_mul_i32_i24" => ir::BinOp::MulI32I24,
+        "v_mul_hi_i32_i24" => ir::BinOp::MulHiI32I24,
+        _ => return None,
+    })
+}
+
+/// The 64-bit encoding of an integer operation, which holds no literal; `clamp` saturates the
+/// two operations that carry.
+fn lower_word_bin_op_e64(
+    op: ir::BinOp,
+    operands: &[Operand],
+) -> Result<LoweredInstr, &'static str> {
+    let (op, dst, src0, src1) = match (op, operands) {
+        (_, [dst, src0, src1]) => (op, dst, src0, src1),
+        _ => return Err("unsupported operand count"),
+    };
+
+    let source = |operand| {
+        vop3_src(operand)
+            .map(unmodified)
+            .ok_or("expected a VGPR, an SGPR or an inline constant source")
+    };
+    Ok(LoweredInstr::BinOp {
+        op,
+        dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+        src0: source(src0)?,
+        src1: source(src1)?,
     })
 }
 
