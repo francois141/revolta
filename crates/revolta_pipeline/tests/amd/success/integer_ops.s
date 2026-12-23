@@ -1,0 +1,68 @@
+	.amdgcn_target "amdgcn-amd-amdhsa--gfx950:xnack-"
+	.text
+	.globl	integer_ops
+	.p2align	8
+	.type	integer_ops,@function
+integer_ops:
+	s_load_dwordx2 s[0:1], s[0:1], 0x0
+	v_mul_u32_u24_e32 v1, 0x12345, v0
+	v_mul_i32_i24_e32 v2, -7, v0
+	s_waitcnt lgkmcnt(0)
+	v_mbcnt_lo_u32_b32 v3, exec_lo, 0
+	v_mbcnt_hi_u32_b32 v3, exec_hi, v3
+	v_lshlrev_b32_e32 v4, 2, v3
+	v_mul_lo_u16_e64 v5, v1, v2
+	global_store_dword v4, v5, s[0:1] offset:0
+	v_mul_lo_u16_e32 v5, v1, v2
+	global_store_dword v4, v5, s[0:1] offset:256
+	v_lshlrev_b16_e32 v5, 3, v1
+	global_store_dword v4, v5, s[0:1] offset:512
+	v_min_i16_e32 v5, v1, v2
+	global_store_dword v4, v5, s[0:1] offset:768
+	v_max_u16_e32 v5, v1, v2
+	global_store_dword v4, v5, s[0:1] offset:1024
+	s_endpgm
+	.section	.rodata,"a",@progbits
+	.p2align	6, 0x0
+	.amdhsa_kernel integer_ops
+		.amdhsa_group_segment_fixed_size 0
+		.amdhsa_private_segment_fixed_size 0
+		.amdhsa_kernarg_size 8
+		.amdhsa_user_sgpr_count 2
+		.amdhsa_user_sgpr_dispatch_ptr 0
+		.amdhsa_user_sgpr_queue_ptr 0
+		.amdhsa_user_sgpr_kernarg_segment_ptr 1
+		.amdhsa_user_sgpr_dispatch_id 0
+		.amdhsa_user_sgpr_kernarg_preload_length 0
+		.amdhsa_user_sgpr_kernarg_preload_offset 0
+		.amdhsa_user_sgpr_private_segment_size 0
+		.amdhsa_uses_dynamic_stack 0
+		.amdhsa_enable_private_segment 0
+		.amdhsa_system_sgpr_workgroup_id_x 1
+		.amdhsa_system_sgpr_workgroup_id_y 0
+		.amdhsa_system_sgpr_workgroup_id_z 0
+		.amdhsa_system_sgpr_workgroup_info 0
+		.amdhsa_system_vgpr_workitem_id 0
+		.amdhsa_next_free_vgpr 64
+		.amdhsa_next_free_sgpr 40
+		.amdhsa_accum_offset 32
+		.amdhsa_reserve_vcc 1
+		.amdhsa_float_round_mode_32 0
+		.amdhsa_float_round_mode_16_64 0
+		.amdhsa_float_denorm_mode_32 3
+		.amdhsa_float_denorm_mode_16_64 3
+		.amdhsa_dx10_clamp 1
+		.amdhsa_ieee_mode 1
+		.amdhsa_fp16_overflow 0
+		.amdhsa_tg_split 0
+		.amdhsa_exception_fp_ieee_invalid_op 0
+		.amdhsa_exception_fp_denorm_src 0
+		.amdhsa_exception_fp_ieee_div_zero 0
+		.amdhsa_exception_fp_ieee_overflow 0
+		.amdhsa_exception_fp_ieee_underflow 0
+		.amdhsa_exception_fp_ieee_inexact 0
+		.amdhsa_exception_int_div_zero 0
+	.end_amdhsa_kernel
+	.text
+.Lfunc_end0:
+	.size	integer_ops, .Lfunc_end0-integer_ops
