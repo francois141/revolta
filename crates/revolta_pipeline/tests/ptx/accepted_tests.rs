@@ -1055,6 +1055,45 @@ fn test_tma_load_with_l2_cache_hint() {
     analyze!("success/tma_load_with_l2_cache_hint", tma_1d_config());
 }
 
+#[test]
+fn test_cp_async_bulk_store_copies_offsets_and_waits_for_both_groups() {
+    analyze!("success/cp_async_bulk_store", in_out_config(1, 8));
+}
+
+#[test]
+fn test_cp_async_bulk_store_read_wait_allows_source_reuse() {
+    let source = ptx!("success/cp_async_bulk_store")
+        .replace("wait_group 0", "wait_group.read 0")
+        .replace("ld.global.f32 %f9, [%rd2];", "");
+    analyze_case("success/cp_async_bulk_store", &source, in_out_config(1, 8));
+}
+
+#[test]
+fn test_cp_async_bulk_store_full_wait_after_read_wait_completes_writes() {
+    let source = ptx!("success/cp_async_bulk_store").replace(
+        "wait_group 0;",
+        "wait_group.read 0; cp.async.bulk.wait_group 0;",
+    );
+    analyze_case("success/cp_async_bulk_store", &source, in_out_config(1, 8));
+}
+
+#[test]
+fn test_cp_async_bulk_store_cache_hint_preserves_outputs() {
+    let source = ptx!("success/cp_async_bulk_store")
+        .replace(".bulk_group [", ".bulk_group.L2::cache_hint [")
+        .replace(", %r1;", ", %r1, 1152921504606846976;");
+    analyze_case("success/cp_async_bulk_store", &source, in_out_config(1, 8));
+}
+
+#[test]
+fn test_cp_async_bulk_store_wait_one_completes_only_the_older_group() {
+    let source = ptx!("success/cp_async_bulk_store")
+        .replace("wait_group 0", "wait_group.read 1")
+        .replace("st.shared.f32 [tile+16], 0f00000000;", "")
+        .replace("ld.global.f32 %f9, [%rd2];", "");
+    analyze_case("success/cp_async_bulk_store", &source, in_out_config(1, 8));
+}
+
 /// The four f16 lanes of a `.b64` register, unpacked by shifts and truncations
 /// or split into f16x2 words and repacked: out = in[3, 2, 1, 0, 6, 7, 4, 5].
 #[test]

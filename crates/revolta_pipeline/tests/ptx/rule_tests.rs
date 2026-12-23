@@ -42,6 +42,19 @@ fn thread(checked: &Checked, e: EventId) -> u32 {
 }
 
 #[test]
+fn test_cp_async_bulk_store_requires_a_proxy_fence_for_source_writes() {
+    let source = ptx!("success/cp_async_bulk_store").replace("fence.proxy.async.shared::cta;", "");
+    let (checked, vs) = violations(&parse(&source), in_out_config(1, 8), "proxy fence");
+    assert!(vs.iter().any(|v| {
+        side(&checked.analysis.graph, v.first) == Side::plain(0, AccessMode::Write)
+            && v.second.is_some_and(|read| {
+                side(&checked.analysis.graph, read)
+                    == Side::effect(0, AccessMode::Read, "cp.async.bulk (store, shared reads)")
+            })
+    }));
+}
+
+#[test]
 fn test_proxy_fence_on_third_thread_requires_both_synchronizations() {
     let source = ptx!("success/proxy_fence_on_third_thread");
     for barrier in ["bar.sync 0;", "bar.sync 1;"] {

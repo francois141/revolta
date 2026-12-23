@@ -1,5 +1,5 @@
 //! `cp.async.bulk{.tensor}` evaluation: TMA loads and bulk copies (global to shared,
-//! completed on an mbarrier) and TMA stores (shared to global, completed by bulk
+//! completed on an mbarrier) and stores (shared to global, completed by bulk
 //! async-group waits). The data lands eagerly at issue; the graph orders it (9.7.9.25.2).
 
 use std::collections::{HashMap, VecDeque};
@@ -83,7 +83,7 @@ impl MappedTensor {
     }
 }
 
-/// One TMA store's two async ops, each `None` once a bulk wait completed it.
+/// One bulk store's two async ops, each `None` once a bulk wait completed it.
 #[derive(Debug)]
 pub(in crate::eval) struct BulkStore {
     pub reads: Option<AsyncOpId>,
@@ -379,6 +379,53 @@ impl<'p> Interpreter<'p> {
         }
 
         self.mbarrier_complete_tx(t, pc, mbar_addr, size, op.id)
+    }
+
+    pub(in crate::eval) fn exec_cp_async_bulk_store(
+        &mut self,
+        t: ThreadId,
+        pc: InstrId,
+        dst_addr: u64,
+        src_addr: u64,
+        size: &Operand,
+    ) -> EvalResult<BulkStore> {
+        const WORD_BYTES: u64 = 4;
+        let size = self.non_negative_operand(t, pc, size, "cp.async.bulk size")?;
+        if size > u32::MAX as u64 || !size.is_multiple_of(16) {
+            return Err(EvalError::Unsupported {
+                pc,
+                what: format!("cp.async.bulk size {size} must be a 32-bit multiple of 16 bytes"),
+            });
+        }
+
+        self.check_bounds(t, pc, MemSpace::Shared, src_addr, size)?;
+        self.check_bounds(t, pc, MemSpace::Global, dst_addr, size)?;
+        self.check_alignment(t, pc, MemSpace::Shared, src_addr, 16)?;
+        self.check_alignment(t, pc, MemSpace::Global, dst_addr, 16)?;
+
+        let reads = self.record_async_issue(t, pc, AsyncOpKind::BulkStoreRead);
+        let writes = self.record_async_issue(t, pc, AsyncOpKind::BulkStoreWrite);
+        let (source, _) = copy_origins(reads);
+        let (_, destination) = copy_origins(writes);
+
+        for byte in (0..size).step_by(WORD_BYTES as usize) {
+            let value =
+                self.mem_read_from(t, pc, MemSpace::Shared, src_addr + byte, WORD_BYTES, source)?;
+            self.mem_write_from(
+                t,
+                pc,
+                MemSpace::Global,
+                dst_addr + byte,
+                WORD_BYTES,
+                value,
+                destination,
+            )?;
+        }
+
+        Ok(BulkStore {
+            reads: Some(reads.id),
+            writes: Some(writes.id),
+        })
     }
 
     /// Resolve the mbarrier object living at shared address `addr`.

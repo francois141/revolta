@@ -14,6 +14,54 @@ use revolta_ptx_analysis::{
 
 use common::*;
 
+#[test]
+fn test_cp_async_bulk_store_checks_source_and_destination_alignment() {
+    let source = ptx!("success/cp_async_bulk_store");
+    for (operand, misaligned) in [
+        ("[%rd2+16], [tile]", "[%rd2+4], [tile]"),
+        ("[%rd2+16], [tile]", "[%rd2+16], [tile+4]"),
+    ] {
+        let kernel = parse(&source.replace(operand, misaligned));
+        let err = run_kernel(&kernel, None, in_out_config(1, 8)).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AnalysisError::Eval(EvalError::Misaligned { required: 16, .. })
+            ),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn test_cp_async_bulk_store_checks_the_entire_source_and_destination() {
+    let source = ptx!("success/cp_async_bulk_store");
+    for (operand, past_end) in [
+        ("[%rd2+16], [tile]", "[%rd2+32], [tile]"),
+        ("[%rd2+16], [tile]", "[%rd2+16], [tile+32]"),
+        ("mov.u32 %r1, 16;", "mov.u32 %r1, 48;"),
+    ] {
+        let kernel = parse(&source.replace(operand, past_end));
+        let err = run_kernel(&kernel, None, in_out_config(1, 8)).unwrap_err();
+        assert!(
+            matches!(err, AnalysisError::Eval(EvalError::OutOfBounds { .. })),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn test_cp_async_bulk_store_rejects_a_non_multiple_of_16_size() {
+    let source =
+        ptx!("success/cp_async_bulk_store").replace("mov.u32 %r1, 16;", "mov.u32 %r1, 12;");
+    let err = run_kernel(&parse(&source), None, in_out_config(1, 8)).unwrap_err();
+    assert!(
+        matches!(err, AnalysisError::Eval(EvalError::Unsupported { ref what, .. })
+        if what == "cp.async.bulk size 12 must be a 32-bit multiple of 16 bytes"),
+        "{err}"
+    );
+}
+
 /// Run a one-`tcgen05.mma` kernel from `tests/ptx/execution_error/tcgen05_mma_encoding_*`
 /// (thread 0 issues it, D in a fresh 512-column allocation). The variants
 /// differ only in the `idesc`, the descriptors, `.ws`, and D's offset.
