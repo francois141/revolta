@@ -61,9 +61,9 @@ impl AmdAnalysisConfig {
         let grid_size = raw
             .grid
             .map_or(Ok((1, 1, 1)), |grid| grid.resolve("grid"))?;
-        let workgroup_id = raw
-            .workgroup
-            .map_or(Ok((0, 0, 0)), |workgroup| workgroup_in(workgroup, grid_size))?;
+        let workgroup_id = raw.workgroup.map_or(Ok((0, 0, 0)), |workgroup| {
+            workgroup_in(workgroup, grid_size)
+        })?;
         let dynamic_lds_bytes = u32::try_from(raw.dynamic_shared_bytes)
             .map_err(|_| "`dynamic_shared_bytes` does not fit 32 bits".to_string())?;
 
@@ -136,7 +136,10 @@ fn array(array: PlacedArray) -> Result<ArrayDef, String> {
             ));
         }
         (LaunchKind::Index, _) => {
-            return Err(format!("array '{}' must be `in`, `out` or `inout`", array.name));
+            return Err(format!(
+                "array '{}' must be `in`, `out` or `inout`",
+                array.name
+            ));
         }
     };
 
@@ -230,7 +233,7 @@ mod tests {
         assert!(error(r#"{"block": 64, "grid": 2, "workgroup": 2}"#).contains("outside the grid"));
         assert!(
             error(r#"{"block": 64, "arrays": [{"name": "a", "kind": "inout", "dtype": "f32", "len": 1}]}"#)
-                .contains("array 'a' must be `in` or `out`")
+                .contains("array 'a' is `inout`, which needs its initial integer `contents`")
         );
         assert!(
             error(r#"{"block": 64, "params": [{"sym": "alpha"}]}"#)

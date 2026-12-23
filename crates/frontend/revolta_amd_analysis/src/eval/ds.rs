@@ -62,7 +62,10 @@ impl Interpreter<'_> {
         let mut selected = Vec::with_capacity(64);
         for lane in active_lanes(exec) {
             let address = registers.read_concrete_address_vgpr(&self.arena, lane, addr)?;
-            selected.push((lane, ((address.wrapping_add(u32::from(offset)) >> 2) & 63) as usize));
+            selected.push((
+                lane,
+                ((address.wrapping_add(u32::from(offset)) >> 2) & 63) as usize,
+            ));
         }
 
         // Read every source before changing destinations, which may overlap `addr` or `src`.

@@ -11,11 +11,10 @@ use crate::frontend::ast::{
 };
 use crate::ir::{
     self, Agpr, BranchCondition, BufferAddress, BufferAtomicAddData, BufferImmOffset,
-    BufferLoadDst, BufferStoreSrc,
-    DsReadDst, DsWriteData, F64Op, F64Src, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId,
-    LaneMask, LaneReg, LaneRegs, LdsAccesses, LoweredInstr, LoweredKernel, MfmaSrcC, ModifiedSrc,
-    PackedF32Op, ScalarCmpOp, ScalarDst64, ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Src0, Vgpr,
-    Vop3Src,
+    BufferLoadDst, BufferStoreSrc, DsReadDst, DsWriteData, F64Op, F64Src, GlobalAddress,
+    GlobalLoadDst, GlobalStoreSrc, InstrId, LaneMask, LaneReg, LaneRegs, LdsAccesses, LoweredInstr,
+    LoweredKernel, MfmaSrcC, ModifiedSrc, PackedF32Op, ScalarCmpOp, ScalarDst64, ScalarLoadDst,
+    ScalarSrc, ScalarSrc64, Sgpr, Src0, Vgpr, Vop3Src,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -559,7 +558,11 @@ fn lower_as_written(
             })
         }
         ("buffer_atomic_add_f32", [src, vaddr, rsrc, soffset, modifiers @ ..]) => {
-            lower_buffer_atomic_add(BufferAtomicAddData::F32, [src, vaddr, rsrc, soffset], modifiers)
+            lower_buffer_atomic_add(
+                BufferAtomicAddData::F32,
+                [src, vaddr, rsrc, soffset],
+                modifiers,
+            )
         }
         ("buffer_atomic_pk_add_bf16", [src, vaddr, rsrc, soffset, modifiers @ ..]) => {
             lower_buffer_atomic_add(
@@ -835,12 +838,11 @@ fn lower_as_written(
         ("v_cmp_ne_u32_e32", operands) => lower_cmp(ir::CmpOp::NeU32, operands),
         ("v_cmp_ge_u32_e32", operands) => lower_cmp(ir::CmpOp::GeU32, operands),
         (mnemonic, operands) if cmp64_opcode(mnemonic).is_some() => lower_cmp64(mnemonic, operands),
-        (mnemonic, operands) if let Some((op, encoding)) = cmp16_opcode(mnemonic) => {
-            match encoding {
-                Encoding::E32 => lower_cmp(op, operands),
-                Encoding::E64 => lower_cmp_e64(op, operands),
-            }
-        }
+        (mnemonic, operands) if let Some((op, encoding)) = cmp16_opcode(mnemonic) => match encoding
+        {
+            Encoding::E32 => lower_cmp(op, operands),
+            Encoding::E64 => lower_cmp_e64(op, operands),
+        },
         (mnemonic, operands) if let Some(op) = sdwa_cmp16_opcode(mnemonic) => {
             lower_sdwa_cmp(op, operands)
         }
@@ -1913,8 +1915,15 @@ fn lower_sdwa(op: ir::SdwaOp, operands: &[Operand]) -> Result<LoweredInstr, &'st
 
 /// A VOP2 integer operation in SDWA form: every selector written out, as LLVM prints them.
 fn lower_sdwa_int(op: ir::BinOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
-    let [dst, src0, src1, dst_sel, unused, Operand::Src0Sel(sel0), Operand::Src1Sel(sel1)] =
-        operands
+    let [
+        dst,
+        src0,
+        src1,
+        dst_sel,
+        unused,
+        Operand::Src0Sel(sel0),
+        Operand::Src1Sel(sel1),
+    ] = operands
     else {
         return Err("expected a destination, two sources, dst_sel, dst_unused and both src_sel");
     };
@@ -1941,7 +1950,14 @@ fn lower_sdwa_int(op: ir::BinOp, operands: &[Operand]) -> Result<LoweredInstr, &
 }
 
 fn lower_sdwa_cmp(op: ir::CmpOp, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
-    let [dst, src0, src1, Operand::Src0Sel(sel0), Operand::Src1Sel(sel1)] = operands else {
+    let [
+        dst,
+        src0,
+        src1,
+        Operand::Src0Sel(sel0),
+        Operand::Src1Sel(sel1),
+    ] = operands
+    else {
         return Err("expected a lane mask, two sources and both src_sel");
     };
     Ok(LoweredInstr::SdwaCmp {

@@ -396,7 +396,6 @@ fn read_fp8_wave<const R: usize, const E: usize>(
         .collect()
 }
 
-
 fn mfma_16x16<const PER_LANE: usize>(
     arena: &mut ExprArena,
     registers: &mut WaveRegisters,

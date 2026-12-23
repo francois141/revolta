@@ -73,10 +73,18 @@ impl Interpreter<'_> {
                 let offset = self.read_scalar_word(wave, *soffset)?;
                 let offset = u64::from(offset) + u64::from(*imm_offset);
                 match *dst {
-                    ScalarLoadDst::Dword(reg) => self.scalar_buffer_load(wave, [reg], *rsrc, offset),
-                    ScalarLoadDst::Dwordx2(regs) => self.scalar_buffer_load(wave, regs, *rsrc, offset),
-                    ScalarLoadDst::Dwordx4(regs) => self.scalar_buffer_load(wave, regs, *rsrc, offset),
-                    ScalarLoadDst::Dwordx8(regs) => self.scalar_buffer_load(wave, regs, *rsrc, offset),
+                    ScalarLoadDst::Dword(reg) => {
+                        self.scalar_buffer_load(wave, [reg], *rsrc, offset)
+                    }
+                    ScalarLoadDst::Dwordx2(regs) => {
+                        self.scalar_buffer_load(wave, regs, *rsrc, offset)
+                    }
+                    ScalarLoadDst::Dwordx4(regs) => {
+                        self.scalar_buffer_load(wave, regs, *rsrc, offset)
+                    }
+                    ScalarLoadDst::Dwordx8(regs) => {
+                        self.scalar_buffer_load(wave, regs, *rsrc, offset)
+                    }
                     ScalarLoadDst::Dwordx16(regs) => {
                         self.scalar_buffer_load(wave, regs, *rsrc, offset)
                     }

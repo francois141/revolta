@@ -112,7 +112,10 @@ fn fma_sums<const L: usize>(
     for i in 0..N {
         for j in 0..N {
             let (lane, reg) = accumulator_location(i, j);
-            let products = a[i].iter().chain(&a[i + N]).zip(b[j].iter().chain(&b[j + N]));
+            let products = a[i]
+                .iter()
+                .chain(&a[i + N])
+                .zip(b[j].iter().chain(&b[j + N]));
             let sum = products.fold(c[reg][lane], |sum, (&x, &y)| {
                 arena.fma(Type::Float(Width(32)), x, y, sum)
             });

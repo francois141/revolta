@@ -621,7 +621,8 @@ fn plain_vgpr(src: ModifiedSrc) -> Option<Vgpr> {
 
 /// Whether a source is a plain VGPR holding E4M3 bytes.
 fn holds_e4m3(registers: &WaveRegisters, lane: usize, src: ModifiedSrc) -> bool {
-    plain_vgpr(src).is_some_and(|reg| matches!(registers.read_vgpr_word(lane, reg), Ok(Word::E4m3(_))))
+    plain_vgpr(src)
+        .is_some_and(|reg| matches!(registers.read_vgpr_word(lane, reg), Ok(Word::E4m3(_))))
 }
 
 /// Whether a source is the inline constant `bits`, with no modifiers.

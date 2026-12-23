@@ -18,11 +18,11 @@ use crate::ir::{
 
 use super::EvalError;
 use super::arithm::{
-    evaluate_bin_op, evaluate_cmp, evaluate_cmp_e64, evaluate_cmp_f64, evaluate_cmp64, evaluate_sdwa_cmp,
+    evaluate_bin_op, evaluate_cmp, evaluate_cmp_e64, evaluate_cmp_f64, evaluate_cmp64,
     evaluate_cndmask, evaluate_cndmask_e64, evaluate_cvt_from_f64, evaluate_cvt_pk_f8_f32,
     evaluate_cvt_to_f64, evaluate_dpp_lane, evaluate_f64_op, evaluate_ldexp_f32,
-    evaluate_packed_f32, evaluate_ternary_op, evaluate_unary_op, evaluate_vop3_bin_op,
-    execute_sdwa_int32_lane,
+    evaluate_packed_f32, evaluate_sdwa_cmp, evaluate_ternary_op, evaluate_unary_op,
+    evaluate_vop3_bin_op, execute_sdwa_int32_lane,
 };
 use super::bf16::{execute_bf16_pair_lane, execute_sdwa_lane};
 use super::buffer::load_ushort;
@@ -30,7 +30,10 @@ use super::global::{ArrayDef, GlobalMemory, OutputArrays, OutputConflict};
 use super::launch::{WorkgroupLaunch, grid_workgroups, initialize_waves, vary_workgroup_ids};
 use super::lds::{Lds, LdsLaneAccess, LdsRace};
 use super::mfma::{
-    execute_mfma_16x16x128_fp8, execute_mfma_16x16x16_bf16, execute_mfma_16x16x32_bf16, execute_mfma_16x16x32_fp8, execute_mfma_16x16x4_f32, execute_mfma_32x32x16_bf16, execute_mfma_32x32x16_f16, execute_mfma_32x32x64_fp8, execute_mfma_scale_16x16x128_fp8, execute_mfma_scale_32x32x64_fp8,
+    execute_mfma_16x16x4_f32, execute_mfma_16x16x16_bf16, execute_mfma_16x16x32_bf16,
+    execute_mfma_16x16x32_fp8, execute_mfma_16x16x128_fp8, execute_mfma_32x32x16_bf16,
+    execute_mfma_32x32x16_f16, execute_mfma_32x32x64_fp8, execute_mfma_scale_16x16x128_fp8,
+    execute_mfma_scale_32x32x64_fp8,
 };
 use super::scalar::KernargBuffer;
 use super::wave::{
@@ -1062,7 +1065,8 @@ impl<'a> Interpreter<'a> {
                 registers.write_vgpr(lane, dst[0], a)?;
                 registers.write_vgpr(lane, dst[1], b)
             }
-            LoweredInstr::CvtPkRtzF16F32 { dst, srcs } | LoweredInstr::CvtPkF16F32 { dst, srcs } => {
+            LoweredInstr::CvtPkRtzF16F32 { dst, srcs }
+            | LoweredInstr::CvtPkF16F32 { dst, srcs } => {
                 let low = registers.read_f32(&mut self.arena, lane, srcs[0])?;
                 let high = registers.read_f32(&mut self.arena, lane, srcs[1])?;
                 registers.write_vgpr_word(lane, *dst, Word::pack_f16(&mut self.arena, low, high))
@@ -1311,7 +1315,12 @@ impl<'a> Interpreter<'a> {
                     concrete_word(&self.arena, addend).ok_or(EvalError::SymbolicWord { lane })?;
                 let previous = self.global.atomic_add_u32(start, addend)?;
                 let previous = Word::Value(self.arena.int(i64::from(previous)));
-                registers.start_vector_load(lane, &[LaneReg::Vgpr(*dst)], &[previous], LoadCounter::Vm)
+                registers.start_vector_load(
+                    lane,
+                    &[LaneReg::Vgpr(*dst)],
+                    &[previous],
+                    LoadCounter::Vm,
+                )
             }
             LoweredInstr::BufferAtomicAdd { data, address } => {
                 self.buffer_atomic_add(wave, lane, *address, *data)?;
@@ -1515,9 +1524,8 @@ impl<'a> Interpreter<'a> {
                     for (e, byte) in bytes.iter_mut().enumerate() {
                         *byte = self.lds.read_e4m3(&mut self.arena, address(e), lane)?;
                     }
-                    let [low, high] = [0, 4].map(|first| {
-                        Word::E4m3(std::array::from_fn(|i| bytes[first + i]))
-                    });
+                    let [low, high] =
+                        [0, 4].map(|first| Word::E4m3(std::array::from_fn(|i| bytes[first + i])));
                     [low, high]
                 }
                 TransposeElement::B16 => {

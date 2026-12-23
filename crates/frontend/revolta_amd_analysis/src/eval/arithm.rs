@@ -297,7 +297,11 @@ pub(super) fn execute_sdwa_int32_lane(
     else {
         return Err(EvalError::UnsupportedInstruction);
     };
-    let mut read = |SdwaSrc { src, sel, extension }| {
+    let mut read = |SdwaSrc {
+                        src,
+                        sel,
+                        extension,
+                    }| {
         let word = registers.read_src(arena, lane, src)?;
         let word = concrete_word(arena, word).ok_or(EvalError::SymbolicWord { lane })?;
         Ok::<_, EvalError>(arena.int(i64::from(sdwa_source_field(word, sel, extension))))
@@ -315,7 +319,8 @@ pub(super) fn execute_sdwa_int32_lane(
         SdwaUnused::Sext => 0,
         SdwaUnused::Preserve => {
             let previous = registers.read_vgpr(arena, lane, dst)?;
-            let previous = concrete_word(arena, previous).ok_or(EvalError::SymbolicWord { lane })?;
+            let previous =
+                concrete_word(arena, previous).ok_or(EvalError::SymbolicWord { lane })?;
             previous & !field_mask
         }
     };
@@ -331,7 +336,11 @@ pub(super) fn evaluate_sdwa_cmp(
     op: CmpOp,
     srcs: [SdwaSrc; 2],
 ) -> Result<ExprId, EvalError> {
-    let mut read = |SdwaSrc { src, sel, extension }| {
+    let mut read = |SdwaSrc {
+                        src,
+                        sel,
+                        extension,
+                    }| {
         let word = registers.read_src(arena, lane, src)?;
         let word = concrete_word(arena, word).ok_or(EvalError::SymbolicWord { lane })?;
         Ok::<_, EvalError>(arena.int(i64::from(sdwa_source_field(word, sel, extension))))
