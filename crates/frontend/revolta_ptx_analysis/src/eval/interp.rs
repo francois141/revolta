@@ -2876,9 +2876,8 @@ impl<'p> Interpreter<'p> {
             let first = (addr.max(array.base) - array.base) / array.elem_width;
             let last = ((addr + width - 1).min(end - 1) - array.base) / array.elem_width;
             let mut array_sid: Option<StringId> = None;
-            // A 4-byte index array's `contents` give its elements; without them element i is i.
-            let contents = (array.kind == crate::config::ArrayKind::IndexInput
-                && array.elem_width == 4)
+            // An index array's `contents` give its elements; without them element i is i.
+            let contents = (array.kind == crate::config::ArrayKind::IndexInput)
                 .then(|| {
                     self.config
                         .array_contents
@@ -2890,8 +2889,8 @@ impl<'p> Interpreter<'p> {
                 let elem_addr = array.base + i * array.elem_width;
                 if !self.global.has_cell_at(elem_addr) {
                     let value = match (array.kind, contents) {
-                        (crate::config::ArrayKind::IndexInput, Some((_, words))) => {
-                            Element::Given(words.get(i as usize).copied().unwrap_or(0) as i64)
+                        (crate::config::ArrayKind::IndexInput, Some((_, elements))) => {
+                            Element::Given(elements.get(i as usize).copied().unwrap_or(0) as i64)
                         }
                         (crate::config::ArrayKind::IndexInput, None) => Element::Given(i as i64),
                         _ => Element::Symbol(

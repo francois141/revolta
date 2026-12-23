@@ -169,9 +169,8 @@ pub struct PtxAnalysisConfig {
     pub zeroed_f32_outputs: Vec<String>,
     /// Abort analysis after this many executed instructions
     pub max_instructions: u64,
-    /// Concrete 32-bit words of input arrays, by name: the AMD frontend reads them, and the PTX
-    /// frontend those of 4-byte index arrays
-    pub array_contents: Vec<(String, Vec<u32>)>,
+    /// The bits of each element of an index array, by name
+    pub array_contents: Vec<(String, Vec<u64>)>,
     /// The float element type of arrays declared with a float dtype, by name: a concrete bit
     /// pattern stored to such an output (a masked logit's `0xff800000`) reads back as that float
     pub float_arrays: Vec<(String, crate::frontend::ast::ScalarType)>,
