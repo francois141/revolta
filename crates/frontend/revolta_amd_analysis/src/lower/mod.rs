@@ -1543,6 +1543,12 @@ fn word_bin_op(name: &str) -> Option<ir::BinOp> {
         "v_mul_hi_u32_u24" => ir::BinOp::MulHiU32U24,
         "v_mul_i32_i24" => ir::BinOp::MulI32I24,
         "v_mul_hi_i32_i24" => ir::BinOp::MulHiI32I24,
+        "v_lshlrev_b16" => ir::BinOp::LShlRevB16,
+        "v_mul_lo_u16" => ir::BinOp::MulLoU16,
+        "v_min_i16" => ir::BinOp::MinI16,
+        "v_max_i16" => ir::BinOp::MaxI16,
+        "v_min_u16" => ir::BinOp::MinU16,
+        "v_max_u16" => ir::BinOp::MaxU16,
         _ => return None,
     })
 }

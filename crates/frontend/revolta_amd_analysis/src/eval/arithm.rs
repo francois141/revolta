@@ -56,7 +56,13 @@ fn operand_type(op: BinOp) -> OperandType {
         | BinOp::AddU16
         | BinOp::SubU16
         | BinOp::LShrRevB16
-        | BinOp::AShrRevI16 => OperandType::Word,
+        | BinOp::AShrRevI16
+        | BinOp::LShlRevB16
+        | BinOp::MulLoU16
+        | BinOp::MinI16
+        | BinOp::MaxI16
+        | BinOp::MinU16
+        | BinOp::MaxU16 => OperandType::Word,
         BinOp::AddF32
         | BinOp::SubF32
         | BinOp::SubRevF32
@@ -241,6 +247,24 @@ fn bin_op_values(
         })?,
         BinOp::AShrRevI16 => fold_concrete_words(arena, lane, [a, b], |[a, b]| {
             u32::from(((b as u16 as i16) >> (a & 15)) as u16)
+        })?,
+        BinOp::LShlRevB16 => fold_concrete_words(arena, lane, [a, b], |[a, b]| {
+            u32::from((b as u16) << (a & 15))
+        })?,
+        BinOp::MulLoU16 => fold_concrete_words(arena, lane, [a, b], |[a, b]| {
+            u32::from((a as u16).wrapping_mul(b as u16))
+        })?,
+        BinOp::MinI16 => fold_concrete_words(arena, lane, [a, b], |[a, b]| {
+            u32::from((a as i16).min(b as i16) as u16)
+        })?,
+        BinOp::MaxI16 => fold_concrete_words(arena, lane, [a, b], |[a, b]| {
+            u32::from((a as i16).max(b as i16) as u16)
+        })?,
+        BinOp::MinU16 => fold_concrete_words(arena, lane, [a, b], |[a, b]| {
+            u32::from((a as u16).min(b as u16))
+        })?,
+        BinOp::MaxU16 => fold_concrete_words(arena, lane, [a, b], |[a, b]| {
+            u32::from((a as u16).max(b as u16))
         })?,
         BinOp::AddF32 => arena.add(F32, a, b),
         BinOp::SubF32 => arena.sub(F32, a, b),

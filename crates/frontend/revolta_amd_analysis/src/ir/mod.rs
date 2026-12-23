@@ -622,6 +622,14 @@ pub enum BinOp {
     LShrRevB16,
     /// The arithmetic `src1 >> src0` of the low halves, the count's low four bits.
     AShrRevI16,
+    /// `src1 << src0` of the low halves, the count's low four bits.
+    LShlRevB16,
+    /// The low half of the product.
+    MulLoU16,
+    MinI16,
+    MaxI16,
+    MinU16,
+    MaxU16,
     AddF32,
     /// `src0 - src1`.
     SubF32,
