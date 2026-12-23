@@ -1297,7 +1297,7 @@ fn lower_as_written(
                     .ok_or("expected a VGPR, an SGPR or an inline constant second source")?,
             ],
         }),
-        // `bound_ctrl` only affects inactive lanes, and execution requires every lane active.
+        // `bound_ctrl` only affects reads of inactive lanes, which evaluation rejects.
         (
             "v_permlane16_swap_b32_e32" | "v_permlane16_swap_b32_e64",
             [dst, src] | [dst, src, Operand::BoundCtrl],

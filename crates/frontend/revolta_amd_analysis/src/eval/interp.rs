@@ -1625,6 +1625,8 @@ impl<'a> Interpreter<'a> {
     }
 
     /// Swap each odd group of `width` lanes of `dst` with the even group of `src` before it.
+    /// Only active lanes write. What an active lane reads from an inactive partner depends on
+    /// the fetch-inactive and bound-control bits, so that exchange is rejected.
     fn permlane_swap(
         &mut self,
         wave: WaveId,
@@ -1632,12 +1634,17 @@ impl<'a> Interpreter<'a> {
         src: Vgpr,
         width: usize,
     ) -> Result<(), EvalError> {
-        if self.waves[wave].exec != u64::MAX {
-            return Err(EvalError::InactiveLanes);
+        let exec = self.waves[wave].exec;
+        if let Some(lane) = active_lanes(exec).find(|&lane| !lane_bit(exec, lane ^ width)) {
+            return Err(EvalError::InactiveSwapPartner {
+                lane,
+                partner: lane ^ width,
+            });
         }
+
         let registers = &mut self.waves[wave].registers;
         let mut moves = Vec::with_capacity(64);
-        for lane in 0..64 {
+        for lane in active_lanes(exec) {
             if (lane / width).is_multiple_of(2) {
                 moves.push((lane, src, registers.read_vgpr_word(lane + width, dst)?));
             } else {
