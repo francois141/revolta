@@ -57,7 +57,10 @@ pub fn pointed_at<'a>(source: &'a str, error: &SpecError) -> &'a str {
 
 /// The equivalence checker's verdict on two specs' outputs.
 pub fn outcome(a: &FullOutputs, b: &FullOutputs) -> EquivOutcome {
-    let (a, b) = (a.lower(Lowering::Folded).unwrap(), b.lower(Lowering::Folded).unwrap());
+    let (a, b) = (
+        a.lower(Lowering::Folded).unwrap(),
+        b.lower(Lowering::Folded).unwrap(),
+    );
     let arrays: Vec<String> = a.outputs.iter().map(|(name, _)| name.clone()).collect();
     check_output_equivalence(&a, &b, &arrays, &EquivCheckOptions::default())
         .expect("the check runs")
