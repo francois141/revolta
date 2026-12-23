@@ -5,6 +5,8 @@ use crate::{
     Space,
 };
 
+pub(crate) const ATOMIC_ORDERING: &str = "atomic";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Key(&'static str);
 
@@ -227,6 +229,7 @@ impl EventGraph {
             "ordering" => text(match access?.ordering {
                 OrderingKind::Ordinary => "ordinary",
                 OrderingKind::Commuting(group) => self.commuting_groups[group].ordering,
+                OrderingKind::Atomic(_) => ATOMIC_ORDERING,
             }),
             "space" => text(access?.space.name()),
             "address" => match access?.footprint {

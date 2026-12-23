@@ -5,7 +5,7 @@ use id_collections::IdVec;
 
 use crate::ids::*;
 use crate::model::*;
-use crate::properties::is_builtin_kind;
+use crate::properties::{ATOMIC_ORDERING, is_builtin_kind};
 use crate::{
     Check, CustomCheck, Delta, EventGraph, Grid, InOrder, Key, Label, Region, Scope, Update,
     UpdateLabel, Value, ViaLabel,
@@ -24,6 +24,7 @@ pub enum Effect {
     Read,
     Write(StoredValue),
     CommutingWrite(CommutingGroupId),
+    Atomic(AtomicUpdate),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,8 +102,8 @@ impl GraphBuilder {
         dump_name: &'static str,
     ) -> CommutingGroupId {
         assert!(
-            !ordering.is_empty() && ordering != "ordinary",
-            "a commuting group needs a distinct ordering name from ordinary writes"
+            !["", "ordinary", ATOMIC_ORDERING].contains(&ordering),
+            "a commuting group needs a distinct ordering name from other writes"
         );
         assert!(!dump_name.is_empty(), "empty commuting group name");
 
@@ -262,6 +263,11 @@ impl GraphBuilder {
             Effect::CommutingWrite(group) => (
                 AccessMode::Write,
                 OrderingKind::Commuting(group),
+                Some(self.value(StoredValue::Opaque)),
+            ),
+            Effect::Atomic(update) => (
+                AccessMode::Write,
+                OrderingKind::Atomic(update),
                 Some(self.value(StoredValue::Opaque)),
             ),
         };

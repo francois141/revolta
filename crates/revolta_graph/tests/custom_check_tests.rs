@@ -1,8 +1,8 @@
 use revolta_graph::{
-    ArrivalOrdering, BarrierArrivals, Before, CellLocation, Column, ConflictKind, ContributionKind,
-    Delta, Effect, EventGraph, EventKind, Footprint, GenerationCounter, GenerationEvidence,
-    GenerationKind, GraphBuilder, GraphConclusion, Grid, InstructionInfo, Key, Location,
-    OrdinaryAccess, Placement, Prefix, ProgramPoint, Provenance, Rectangle, Region, Row,
+    ArrivalOrdering, AtomicUpdate, BarrierArrivals, Before, CellLocation, Column, ConflictKind,
+    ContributionKind, Delta, Effect, EventGraph, EventKind, Footprint, GenerationCounter,
+    GenerationEvidence, GenerationKind, GraphBuilder, GraphConclusion, Grid, InstructionInfo, Key,
+    Location, OrdinaryAccess, Placement, Prefix, ProgramPoint, Provenance, Rectangle, Region, Row,
     RuleViolation, Scope, Space, StoredValue, SyncObjectKind, Terminal, ThreadIdx, Through,
     Unseparated, Value, check_graph,
 };
@@ -78,6 +78,34 @@ fn separate_groups_with_identical_names_still_conflict() {
 
     assert_eq!(race.kind, ConflictKind::WriteWrite);
     assert_eq!((race.earlier, race.later), (a, c));
+}
+
+#[test]
+fn unordered_atomics_never_race_but_pass_only_if_their_order_decides_nothing() {
+    let add = AtomicUpdate::Commutative("add");
+    let conclusion = |first: Effect, second: Effect| {
+        let mut b = two_threads();
+        b.ordinary_thread_access(ThreadIdx(0), PC, word(first));
+        b.ordinary_thread_access(ThreadIdx(1), PC, word(second));
+        b.exit(ThreadIdx(0), PC);
+        b.exit(ThreadIdx(1), PC);
+        check_graph(&b.finish(Terminal::Completed)).conclusion()
+    };
+
+    for (second, expected) in [
+        (Effect::Atomic(add), GraphConclusion::Verified),
+        (
+            Effect::Atomic(AtomicUpdate::Commutative("max")),
+            GraphConclusion::Unknown,
+        ),
+        (
+            Effect::Atomic(AtomicUpdate::OrderSensitive),
+            GraphConclusion::Unknown,
+        ),
+        (Effect::Read, GraphConclusion::Rejected),
+    ] {
+        assert_eq!(conclusion(Effect::Atomic(add), second), expected);
+    }
 }
 
 #[test]

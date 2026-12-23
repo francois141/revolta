@@ -69,6 +69,18 @@ pub enum AccessMode {
 pub enum OrderingKind {
     Ordinary,
     Commuting(CommutingGroupId),
+    /// A read-modify-write that is atomic with every other one of its location.
+    Atomic(AtomicUpdate),
+}
+
+/// What the order of two atomics on one location decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AtomicUpdate {
+    /// Nothing between updates of the same name: their results are unused and their operation
+    /// is commutative and associative.
+    Commutative(&'static str),
+    /// The value it returns or leaves behind.
+    OrderSensitive,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
