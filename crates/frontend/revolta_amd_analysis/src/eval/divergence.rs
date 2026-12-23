@@ -123,6 +123,7 @@ fn guard_kind(instruction: &LoweredInstr) -> GuardKind {
         | LoweredInstr::MovScalar64 { .. }
         | LoweredInstr::ScalarUnary32 { .. }
         | LoweredInstr::ScalarBitCount64 { .. }
+        | LoweredInstr::ScalarFindBit64 { .. }
         | LoweredInstr::ScalarBitSet32 { .. }
         | LoweredInstr::ScalarOp32 { .. }
         | LoweredInstr::ScalarOp64 { .. }

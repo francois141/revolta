@@ -9,6 +9,7 @@ use crate::ir::{
 
 use revolta_expr::symbolic_full::{ExprArena, ExprId};
 
+use super::arithm::{lowest_set_bit, zeros_above_highest_bit};
 use super::simplify;
 use super::wave::{LgkmInFlight, WaveId, WaveRegisters};
 use super::word::Word;
@@ -94,12 +95,18 @@ impl Interpreter<'_> {
                 let (value, scc) = match op {
                     ScalarUnaryOp32::AbsI32 => ((word as i32).unsigned_abs(), Some(word != 0)),
                     ScalarUnaryOp32::BRevB32 => (word.reverse_bits(), None),
+                    ScalarUnaryOp32::Ff1B32 => (lowest_set_bit(word.into()), None),
+                    ScalarUnaryOp32::FlbitB32 => (zeros_above_highest_bit(word), None),
                 };
                 self.write_scalar_word(wave, *dst, value, scc)
             }
             LoweredInstr::ScalarBitCount64 { dst, src } => {
                 let count = self.read_scalar64(wave, *src)?.count_ones();
                 self.write_scalar_word(wave, *dst, count, Some(count != 0))
+            }
+            LoweredInstr::ScalarFindBit64 { dst, src } => {
+                let bit = lowest_set_bit(self.read_scalar64(wave, *src)?);
+                self.write_scalar_word(wave, *dst, bit, None)
             }
             LoweredInstr::ScalarBitSet32 { dst, bit, value } => {
                 let bit = self.read_scalar_word(wave, *bit)? & 31;
