@@ -5,11 +5,12 @@
 use std::collections::HashMap;
 
 use revolta_graph::{
-    AccessMode, Annotations, ArrivalOrdering, AsyncOpId, BarrierArrivals as GraphArrivals,
-    BarrierWait, BlockedOn, BlockedThread, CollectiveSide, Column, ContributionKind, Delta, Effect,
-    EventId, Footprint, GenerationCounter, GenerationEvidence, GenerationId, GenerationKind,
-    GroupWait, MemberOrdering, OrdinaryAccess, ProgramPoint, Rectangle, Row, Space, StoredValue,
-    SyncObjectId, SyncObjectKind, ThreadIdx, Value as Property,
+    AccessMode, Annotations, ArrivalOrdering, AsyncOpId, AtomicUpdate,
+    BarrierArrivals as GraphArrivals, BarrierWait, BlockedOn, BlockedThread, CollectiveSide,
+    Column, ContributionKind, Delta, Effect, EventId, Footprint, GenerationCounter,
+    GenerationEvidence, GenerationId, GenerationKind, GroupWait, MemberOrdering, OrdinaryAccess,
+    ProgramPoint, Rectangle, Row, Space, StoredValue, SyncObjectId, SyncObjectKind, ThreadIdx,
+    Value as Property,
 };
 
 use crate::annotations::{
@@ -243,6 +244,26 @@ impl Interpreter<'_> {
             None => Effect::Read,
         };
         self.record_access(t, pc, space, addr, width, effect, origin);
+    }
+
+    /// Record `t`'s atomic read-modify-write as one event, labeled as a read and as a write.
+    pub(in crate::eval) fn record_atomic(
+        &mut self,
+        t: ThreadId,
+        pc: InstrId,
+        space: MemSpace,
+        addr: u64,
+        width: u64,
+        update: AtomicUpdate,
+    ) {
+        let effect = Effect::Atomic(update);
+        let origin = AccessOrigin::Thread;
+        if let Some(event) = self.record_access(t, pc, space, addr, width, effect, origin)
+            && let Some(space) = graph_space(space)
+        {
+            let read = (space, Proxy::Generic, AccessMode::Read);
+            self.rules.byte_access(&mut self.graph, event, read, false);
+        }
     }
 
     /// Record `t`'s operation on mbarrier `id`, the 8-byte object at shared address `addr`.

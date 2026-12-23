@@ -3,6 +3,7 @@
 //! converts instruction variants to a uniform representation.
 
 mod arith;
+mod atomic;
 mod clc;
 mod context;
 mod control;
@@ -93,6 +94,7 @@ pub fn lower_function(func: &Function, module_vars: &[VarDecl]) -> LowerResult<L
     ctx.symbols.finalize_shared_layout()?;
 
     // Third: lower instructions
+    ctx.mentions = atomic::Mentions::of(body);
     lower_body(&mut ctx, body)?;
 
     // Resolve forward references
@@ -473,12 +475,8 @@ fn lower_parsed_instruction(
                 predicate,
             )
         }
-        ParsedInstruction::Atom(_) | ParsedInstruction::Red(_) => ctx.emit(
-            LoweredInstr::UnmodeledAtomic {
-                instruction: format!("{instr:?}"),
-            },
-            predicate,
-        ),
+        ParsedInstruction::Atom(atom) => atomic::lower_atom(ctx, atom, predicate),
+        ParsedInstruction::Red(red) => atomic::lower_red(ctx, red, predicate),
         ParsedInstruction::Other {
             kind: InstrKind::LdGlobalNc,
             modifiers,

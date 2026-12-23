@@ -1,0 +1,39 @@
+.version 8.6
+.target sm_100a
+.address_size 64
+
+// Each thread adds in[tid] to `sum` and drops the old value. After the barrier thread 0
+// doubles the sum with an atomic whose old value it stores: out = {sum, 2*sum, 0}.
+.visible .entry k(.param .u64 k_param_0, .param .u64 k_param_1)
+{
+    .shared .align 4 .b8 sum[4];
+    .reg .pred %p<3>;
+    .reg .b32 %r<8>;
+    .reg .f32 %f<8>;
+    .reg .b64 %rd<8>;
+
+    ld.param.u64 %rd1, [k_param_0];
+    ld.param.u64 %rd2, [k_param_1];
+    mov.u32 %r1, %tid.x;
+    mul.wide.u32 %rd3, %r1, 4;
+    add.s64 %rd4, %rd1, %rd3;
+    add.s64 %rd5, %rd2, %rd3;
+    ld.global.f32 %f1, [%rd4];
+    setp.ne.s32 %p1, %r1, 0;
+    mov.f32 %f2, 0f00000000;
+    @%p1 bra $L_add;
+    st.shared.f32 [sum], %f2;
+$L_add:
+    bar.sync 0;
+    atom.shared.cta.add.f32 %f3, [sum], %f1;
+    bar.sync 0;
+    @%p1 bra $L_end;
+    ld.shared.f32 %f4, [sum];
+    atom.shared.add.f32 %f5, [sum], %f4;
+    ld.shared.f32 %f6, [sum];
+    st.global.f32 [%rd2], %f5;
+    st.global.f32 [%rd2+4], %f6;
+    st.global.f32 [%rd2+8], %f2;
+$L_end:
+    ret;
+}

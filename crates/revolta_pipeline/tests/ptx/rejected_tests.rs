@@ -1258,6 +1258,20 @@ fn test_pair_sub_width_store_rejected() {
     );
 }
 
+/// The value an atomic returns to unordered threads depends on their interleaving: only one was
+/// executed, so the check stays unknown and nothing is claimed of the outputs.
+#[test]
+fn test_atomic_result_depends_on_the_interleaving() {
+    let module = ptx!(parse "execution_error/atomic_result_depends_on_the_interleaving");
+    let report = check(&module, None, in_out_config(3, 3)).report;
+
+    let [unresolved, ..] = report.conflicts.unresolved() else {
+        panic!("expected the atomics' order to be unresolved, got {report:?}");
+    };
+    assert!(unresolved.reason.contains("depends on their order"));
+    assert_eq!(report.conclusion(), GraphConclusion::Unknown);
+}
+
 /// A branch on input data if-converts only when its arms compute into registers: one around a
 /// store is rejected, since the path not taken would record an access.
 #[test]

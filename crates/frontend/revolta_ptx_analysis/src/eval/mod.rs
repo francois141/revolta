@@ -5,6 +5,7 @@
 mod arithm;
 mod async_bulk;
 mod async_op;
+mod atomic;
 mod branch;
 mod cluster_barrier;
 mod cluster_launch_control;

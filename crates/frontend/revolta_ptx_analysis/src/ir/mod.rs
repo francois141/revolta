@@ -12,7 +12,7 @@ pub mod types;
 use std::fmt;
 use std::ops::RangeInclusive;
 
-use crate::frontend::ast::{ClampWrapMode, ScalarType, ShiftDir};
+use crate::frontend::ast::{AtomOp, ClampWrapMode, ScalarType, ShiftDir};
 use id_collections::{IdVec, id_type};
 
 use crate::ir::source_map::SourceMap;
@@ -1115,7 +1115,21 @@ pub enum LoweredInstr {
         src: Operand,
     },
 
-    /// Unsupported atomics stop the run only if executed.
+    /// A relaxed scalar `atom` or `red` (PTX ISA 9.7.13.5, 9.7.13.6). `result` is `None` when
+    /// no instruction reads the value it returns.
+    Atomic {
+        op: AtomOp,
+        result: Option<RegId>,
+        space: AddressSpace,
+        base: Operand,
+        offset: i64,
+        src: Operand,
+        swap: Option<Operand>,
+        ty: ScalarType,
+    },
+
+    /// An `atom` or `red` whose ordering or type is not modeled. Executing one stops the run as
+    /// unsupported; a kernel whose launch never reaches one is analyzed in full.
     UnmodeledAtomic { instruction: String },
 
     /// No operation (placeholder)
@@ -1282,6 +1296,7 @@ define_instr_kinds!(
     MbarrierWaitOnce,
     Trap,
     ReduceAddF32,
+    Atomic,
     UnmodeledAtomic,
     Nop,
 );

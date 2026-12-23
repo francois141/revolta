@@ -13,6 +13,7 @@ use crate::config::{ParamValue, PtxAnalysisConfig};
 use crate::eval::arithm::{expr_type, wide_type};
 use crate::eval::async_bulk::{BulkStore, complete_bulk_groups};
 use crate::eval::async_op::AsyncOpKind;
+use crate::eval::atomic::{AtomicAccess, Atomics};
 use crate::eval::cluster_barrier::ClusterBarrier;
 use crate::eval::cluster_launch_control::ObservedDecline;
 use crate::eval::cp_async::PendingCopy;
@@ -282,6 +283,7 @@ pub struct Interpreter<'p> {
     pub(in crate::eval) op_counts: [u64; crate::ir::KIND_COUNT],
     /// Each instruction's immediate post-dominator, computed at the first symbolic branch.
     pub(in crate::eval) joins: std::cell::OnceCell<crate::eval::branch::Joins>,
+    pub(in crate::eval) atomics: Atomics,
 }
 
 impl<'p> Interpreter<'p> {
@@ -512,6 +514,7 @@ impl<'p> Interpreter<'p> {
             stats: Stats::default(),
             op_counts: [0; crate::ir::KIND_COUNT],
             joins: std::cell::OnceCell::new(),
+            atomics: Atomics::default(),
         })
     }
 
@@ -624,6 +627,15 @@ impl<'p> Interpreter<'p> {
                 // `Region::contains`): no overflowing sums for any cell.
                 if addr < array.base || width > size || addr - array.base > size - width {
                     continue;
+                }
+                if self.updated_by_other_ctas(addr, width) {
+                    return Err(EvalError::Config {
+                        message: format!(
+                            "output array '{}' holds the atomics of this CTA only: the grid's \
+                             other CTAs may update it too",
+                            array.name
+                        ),
+                    });
                 }
                 let offset = addr - array.base;
                 if offset % array.elem_width != 0 {
@@ -1746,8 +1758,16 @@ impl<'p> Interpreter<'p> {
             }
 
             LoweredInstr::Nop => {}
-            LoweredInstr::Membar => self.note_release_fence(t, FenceRelease::Everything),
-            LoweredInstr::Fence { release } => self.note_release_fence(t, *release),
+            LoweredInstr::Membar => {
+                self.note_memory_fence(pc)?;
+                self.note_release_fence(t, FenceRelease::Everything);
+            }
+            LoweredInstr::Fence { release } => {
+                if *release != FenceRelease::MbarrierInits {
+                    self.note_memory_fence(pc)?;
+                }
+                self.note_release_fence(t, *release);
+            }
             LoweredInstr::ClusterBarrierArrive { ordering } => {
                 self.cluster_barrier_arrive(t, pc, *ordering)?;
             }
@@ -2264,10 +2284,35 @@ impl<'p> Interpreter<'p> {
                 self.reduce_add_f32(t, pc, addr, value)?;
             }
 
+            LoweredInstr::Atomic {
+                op,
+                result,
+                space,
+                base,
+                offset,
+                src,
+                swap,
+                ty,
+            } => {
+                let access = AtomicAccess {
+                    op: *op,
+                    result: *result,
+                    space: *space,
+                    base,
+                    offset: *offset,
+                    src,
+                    swap: swap.as_ref(),
+                    ty: *ty,
+                };
+                self.atomic(t, pc, access)?;
+            }
+
             LoweredInstr::UnmodeledAtomic { instruction } => {
                 return Err(EvalError::Unsupported {
                     pc,
-                    what: format!("an atomic ({instruction}): atomics are not modeled"),
+                    what: format!(
+                        "an atomic whose ordering or type is not modeled ({instruction})"
+                    ),
                 });
             }
         }
@@ -2387,20 +2432,32 @@ impl<'p> Interpreter<'p> {
         pc: InstrId,
         op: &Operand,
     ) -> EvalResult<ExprId> {
-        match self.operand_value(t, pc, op)? {
+        let value = self.operand_value(t, pc, op)?;
+        let half_bits = match op {
+            Operand::Reg(reg) => match reg.class {
+                RegClass::Bits64 => Some(32u32),
+                RegClass::Bits32 => Some(16u32),
+                _ => None,
+            },
+            _ => None,
+        };
+        self.scalar_value(t, pc, value, half_bits)
+    }
+
+    /// `value` as one scalar, the halves of a packed pair being `half_bits` wide.
+    pub(in crate::eval) fn scalar_value(
+        &mut self,
+        t: ThreadId,
+        pc: InstrId,
+        value: Value,
+        half_bits: Option<u32>,
+    ) -> EvalResult<ExprId> {
+        match value {
             Value::Scalar(e) => Ok(e),
             Value::Pair(lo, hi) => {
                 // A `mov.bN dst, {lo, hi}` pack of two concrete integer halves
                 // read as one wide scalar: recombine the bits exactly. A pair
                 // of real lanes has no scalar reading.
-                let half_bits = match op {
-                    Operand::Reg(reg) => match reg.class {
-                        RegClass::Bits64 => Some(32u32),
-                        RegClass::Bits32 => Some(16u32),
-                        _ => None,
-                    },
-                    _ => None,
-                };
                 if let (Some(w), Some(l), Some(h)) = (
                     half_bits,
                     self.arena.as_int_const(lo),
@@ -2608,6 +2665,10 @@ impl<'p> Interpreter<'p> {
         })
     }
 
+    pub(in crate::eval) fn is_only_cta(&self) -> bool {
+        self.config.grid_dim == (1, 1, 1)
+    }
+
     /// The (x, y, z) thread indices of a linear thread id.
     fn thread_coords(&self, t: ThreadId) -> (u32, u32, u32) {
         let (bx, by, _) = self.config.block_dim;
@@ -2775,6 +2836,21 @@ impl<'p> Interpreter<'p> {
         self.check_bounds(t, pc, space, addr, width)?;
         self.check_alignment(t, pc, space, addr, width)?;
         self.record_mem_access(t, pc, space, addr, width, None, origin);
+        if space == MemSpace::Global {
+            self.note_global_read(pc, addr, width);
+        }
+        self.mem_value(t, pc, space, addr, width)
+    }
+
+    /// The value of checked, already recorded bytes.
+    pub(in crate::eval) fn mem_value(
+        &mut self,
+        t: ThreadId,
+        pc: InstrId,
+        space: MemSpace,
+        addr: u64,
+        width: u64,
+    ) -> EvalResult<Value> {
         let memory = match space {
             MemSpace::Global => &self.global,
             MemSpace::Shared => &self.shared,
@@ -3006,6 +3082,19 @@ impl<'p> Interpreter<'p> {
             publication.write(addr, width);
         }
         self.record_mem_access(t, pc, space, addr, width, Some(value), origin);
+        self.put_mem_value(t, pc, space, addr, width, value)
+    }
+
+    /// Store `value` over checked, already recorded bytes.
+    pub(in crate::eval) fn put_mem_value(
+        &mut self,
+        t: ThreadId,
+        pc: InstrId,
+        space: MemSpace,
+        addr: u64,
+        width: u64,
+        value: Value,
+    ) -> EvalResult<()> {
         let memory = self.memory_mut(space, t);
         match memory.write(addr, width, value) {
             Err(MemAccessError::Reinterpret {
@@ -3100,7 +3189,7 @@ enum Element {
 
 /// The space and address an access names: a generic one through the windows of
 /// `symbols::resolve_generic`, a named one as given.
-fn resolve_space(space: AddressSpace, addr: u64) -> (MemSpace, u64) {
+pub(in crate::eval) fn resolve_space(space: AddressSpace, addr: u64) -> (MemSpace, u64) {
     match space {
         AddressSpace::Space(space) => (space, addr),
         AddressSpace::Generic => resolve_generic(addr),
