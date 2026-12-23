@@ -41,6 +41,18 @@ integer_ops:
 	global_store_dword v4, v5, s[0:1] offset:2816
 	v_ffbl_b32_e32 v5, v0
 	global_store_dword v4, v5, s[0:1] offset:3072
+	v_mov_b32_e32 v8, v1
+	v_mov_b32_e32 v9, v2
+	v_lshrrev_b64 v[6:7], 5, v[8:9]
+	global_store_dword v4, v6, s[0:1] offset:3328
+	v_ashrrev_i64 v[6:7], 37, v[8:9]
+	v_add_u32_e32 v4, 0xe00, v4
+	global_store_dword v4, v6, s[0:1] offset:0
+	global_store_dword v4, v7, s[0:1] offset:256
+	v_mov_b32_e32 v5, s4
+	global_store_dword v4, v5, s[0:1] offset:512
+	v_mov_b32_e32 v5, s5
+	global_store_dword v4, v5, s[0:1] offset:768
 	s_endpgm
 	.section	.rodata,"a",@progbits
 	.p2align	6, 0x0
