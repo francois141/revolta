@@ -315,7 +315,7 @@ fn render_footprints(kernel: &LoweredKernel) -> String {
     out
 }
 
-fn tracer() -> Tracer {
+pub fn tracer() -> Tracer {
     static PYTHON: OnceLock<PathBuf> = OnceLock::new();
     Tracer::new(PYTHON.get_or_init(|| {
         let venv =

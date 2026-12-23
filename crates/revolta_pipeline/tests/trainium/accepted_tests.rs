@@ -10,6 +10,43 @@ use revolta_trainium_analysis::frontend::parse::KernelCall;
 use revolta_trainium_analysis::{EvalError, evaluate, evaluate_sharing_aliases};
 
 #[test]
+fn tensor_annotations_and_type_checks_accept_tensors_and_views() {
+    let path = common::trainium::fixtures_dir().join("success/tensor_annotations.py");
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &KernelCall::new(&[("x", &[2, 3])]))
+        .unwrap();
+
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let result = evaluate(&lowered);
+    let graph = revolta_trainium_analysis::record_graph(
+        &lowered,
+        revolta_trainium_analysis::OrderingPolicy::BASELINE,
+        &revolta_trainium_analysis::Execution::of(&result),
+    );
+    assert_eq!(
+        revolta_graph::check_graph(&graph).conclusion(),
+        revolta_graph::GraphConclusion::Verified
+    );
+
+    let outputs = result.unwrap();
+    let [(name, elements)] = outputs.outputs.as_slice() else {
+        panic!("expected one output");
+    };
+    assert_eq!(name, "out");
+
+    let actual: Vec<_> = elements
+        .iter()
+        .map(|&(index, value)| (index, outputs.arena.display_expr(value).to_string()))
+        .collect();
+    let expected: Vec<_> = [1, 2, 4, 5]
+        .into_iter()
+        .enumerate()
+        .map(|(index, source)| (index as u64, format!("x[{source}]")))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn the_add_kernel_parses_lowers_and_runs_as_expected() {
     common::trainium::fixture_check(
         "success/add",
