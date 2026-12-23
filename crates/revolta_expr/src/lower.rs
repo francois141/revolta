@@ -53,12 +53,10 @@ pub enum Lowering {
 /// `outputs` in the simplified language: the nodes reachable from an output, lowered
 /// children first, each node the full arena already evaluated taking its value's lowering.
 /// Each machine symbol becomes a fresh simplified one and each input array keeps one string.
-pub fn lower(outputs: &FullOutputs) -> Result<SymbolicOutputs, LowerError> {
-    lower_as(outputs, Lowering::Folded)
-}
-
-/// [`lower`] under `lowering`.
-pub fn lower_as(outputs: &FullOutputs, lowering: Lowering) -> Result<SymbolicOutputs, LowerError> {
+pub(crate) fn lower(
+    outputs: &FullOutputs,
+    lowering: Lowering,
+) -> Result<SymbolicOutputs, LowerError> {
     let source = &outputs.arena;
     let reachable = reachable(outputs);
     let mut target = simplified::ExprArena::new();

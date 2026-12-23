@@ -1,5 +1,5 @@
-use revolta_expr::FullOutputs;
 use revolta_expr::symbolic_full::{ExprArena, ExprNode, PrmtSelector, Type, Width};
+use revolta_expr::{FullOutputs, Lowering};
 
 /// A full arena keeps `(1 < 2) ? a[0] * 1.0 : a[1]` as built while its values follow the
 /// simplified folds (the condition is `true`, the select is `a[0]`), and lowering applies them.
@@ -25,7 +25,7 @@ fn full_operations_stay_as_built_and_lower_to_their_folds() {
         arena,
         outputs: vec![("o".to_string(), vec![(0, chosen)])],
     }
-    .lower()
+    .lower(Lowering::Folded)
     .unwrap();
     let root = lowered.element("o", 0).unwrap();
     assert_eq!(lowered.arena.display_expr(root), "a[0]");
@@ -53,7 +53,7 @@ fn sign_masks_of_floats_lower_to_negation_and_absolute_value() {
         arena,
         outputs: vec![("o".to_string(), (0..).zip(roots).collect())],
     }
-    .lower()
+    .lower(Lowering::Folded)
     .unwrap();
     let text = |index| {
         lowered
@@ -79,7 +79,7 @@ fn a_prmt_lowers_to_its_bytes_moved_into_place() {
         arena,
         outputs: vec![("o".to_string(), vec![(0, permuted)])],
     }
-    .lower()
+    .lower(Lowering::Folded)
     .unwrap();
     let root = lowered.element("o", 0).unwrap();
     assert_eq!(
@@ -122,7 +122,7 @@ fn triton_scaled_sign_bits_lower_to_the_original_bit() {
                     arena,
                     outputs: vec![("o".into(), vec![(0, masked)])],
                 }
-                .lower()
+                .lower(Lowering::Folded)
                 .unwrap();
                 let actual = lowered.arena.display_expr(lowered.element("o", 0).unwrap());
                 let mut expected = revolta_expr::symbolic_simplified::ExprArena::new();
@@ -158,7 +158,7 @@ fn sign_bit_and_multibit_masks_stay_opaque() {
             arena,
             outputs: vec![("o".into(), vec![(0, masked)])],
         }
-        .lower()
+        .lower(Lowering::Folded)
         .unwrap();
         assert_eq!(
             lowered.arena.display_expr(lowered.element("o", 0).unwrap()),

@@ -263,13 +263,25 @@ fn unsupported_operand(piece: &str, line: &str) -> String {
     }
 }
 
-pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
+fn code_lines(source: &str) -> impl Iterator<Item = &str> {
     // Clang uses `;` for assembly comments.
-    let lines: Vec<&str> = source
+    source
         .lines()
         .map(|line| line.split_once(';').map_or(line, |(code, _)| code).trim())
         .filter(|line| !line.is_empty())
-        .collect();
+}
+
+pub fn kernel_names(source: &str) -> Vec<String> {
+    code_lines(source)
+        .filter_map(|line| match word(line) {
+            (".amdhsa_kernel", name) if !name.is_empty() => Some(name.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
+    let lines: Vec<&str> = code_lines(source).collect();
 
     // Read the GPU target declared for this assembly file.
     let target = lines
@@ -600,8 +612,15 @@ mod tests {
 
     #[test]
     fn ignores_comments() {
-        let verbose = COPY.replacen("\ncopy:\n", "\ncopy: ; @copy\n; %bb.0:\n", 1);
+        let verbose = COPY
+            .replacen("\ncopy:\n", "\ncopy: ; @copy\n; %bb.0:\n", 1)
+            .replacen(
+                ".amdhsa_kernel copy",
+                "; .amdhsa_kernel ignored\n.amdhsa_kernel copy; descriptor",
+                1,
+            );
         assert_ne!(verbose, COPY, "the copy: label was not found");
+        assert_eq!(kernel_names(&verbose), ["copy"]);
         let plain = parse_kernel(COPY, "copy").unwrap();
         let kernel = parse_kernel(&verbose, "copy").unwrap();
         assert_eq!(kernel.instructions, plain.instructions);

@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 
-use revolta_equivalence::{EquivCheckOptions, EquivOutcome, check_output_equivalence_with};
-use revolta_expr::{ExprArena, SymbolicOutputs};
+use revolta_equivalence::{EquivCheckOptions, EquivOutcome, check_output_equivalence};
+use revolta_expr::{ExprArena, Lowering, SymbolicOutputs};
 use revolta_spec::unfold;
 
 const MATMUL_SPEC: &str = "
@@ -35,7 +35,7 @@ fn parsed_matmul_spec_matches_a_hand_built_reference() {
         revolta_spec::instantiate(&parsed, &dims(2, 2, 3)).expect("should instantiate");
     let spec_output = unfold(&specs, &env, 0)
         .expect("should unfold")
-        .lower()
+        .lower(Lowering::Folded)
         .unwrap();
 
     let mut arena = ExprArena::new();
@@ -59,7 +59,7 @@ fn parsed_matmul_spec_matches_a_hand_built_reference() {
         outputs: vec![("C".to_string(), elems)],
     };
 
-    let report = check_output_equivalence_with(
+    let report = check_output_equivalence(
         &spec_output,
         &hand_built,
         &["C".to_string()],

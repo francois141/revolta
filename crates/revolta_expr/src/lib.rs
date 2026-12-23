@@ -11,6 +11,7 @@ pub mod outputs;
 pub mod symbolic_full;
 pub mod symbolic_simplified;
 
+pub use lower::Lowering;
 pub use outputs::{FullOutputs, SymbolicOutputs};
 pub use symbolic_simplified as symbolic;
 pub use symbolic_simplified::text;

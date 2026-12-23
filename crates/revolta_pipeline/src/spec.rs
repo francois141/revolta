@@ -1,6 +1,7 @@
 //! Parse, instantiate, unfold, and check output footprints for specifications.
 
-use std::collections::{BTreeSet, HashMap};
+use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::fmt;
 
 use revolta_expr::SymbolicOutputs;
@@ -63,27 +64,31 @@ impl Spec {
         let footprint =
             revolta_spec::footprint(&self.outputs, &self.env).map_err(IndexCheckError::Spec)?;
 
-        for array_name in &self.arrays {
-            let expected: BTreeSet<u64> = footprint
-                .iter()
-                .find(|(array, _)| array == array_name)
-                .into_iter()
-                .flat_map(|(_, indices)| indices.iter().copied())
-                .collect();
-
-            let written: BTreeSet<u64> = kernel_outputs
-                .outputs
-                .iter()
-                .find(|(array, _)| array == array_name)
-                .into_iter()
-                .flat_map(|(_, elements)| elements.iter().map(|&(index, _)| index))
-                .collect();
-
-            let unwritten: Vec<u64> = expected.difference(&written).copied().collect();
-            let unexpected: Vec<u64> = written.difference(&expected).copied().collect();
+        for (array, expected) in footprint {
+            let written = kernel_outputs.array(&array).unwrap_or(&[]);
+            let (mut unwritten, mut unexpected) = (Vec::new(), Vec::new());
+            let (mut exp, mut act) = (expected.as_slice(), written);
+            while let ([e, er @ ..], [(a, _), ar @ ..]) = (exp, act) {
+                match e.cmp(a) {
+                    Ordering::Equal => {
+                        exp = er;
+                        act = ar;
+                    }
+                    Ordering::Less => {
+                        unwritten.push(*e);
+                        exp = er;
+                    }
+                    Ordering::Greater => {
+                        unexpected.push(*a);
+                        act = ar;
+                    }
+                }
+            }
+            unwritten.extend_from_slice(exp);
+            unexpected.extend(act.iter().map(|&(a, _)| a));
             if !unwritten.is_empty() || !unexpected.is_empty() {
                 return Err(IndexCheckError::Mismatch {
-                    array: array_name.clone(),
+                    array,
                     unwritten,
                     unexpected,
                 });
@@ -98,7 +103,7 @@ impl Spec {
         sample: u64,
         lowering: Lowering,
     ) -> Result<SymbolicOutputs, SpecError> {
-        Ok(revolta_spec::unfold(&self.outputs, &self.env, sample)?.lower_as(lowering)?)
+        Ok(revolta_spec::unfold(&self.outputs, &self.env, sample)?.lower(lowering)?)
     }
 }
 

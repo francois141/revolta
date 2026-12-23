@@ -11,8 +11,9 @@ mod shape;
 pub mod vc_dump;
 
 pub use check::{
-    EquivCheckError, EquivCheckOptions, EquivCheckReport, EquivOutcome, check_output_equivalence,
-    check_output_equivalence_with,
+    Element, EquivCheckError, EquivCheckOptions, EquivCheckReport, EquivCoverage, EquivOutcome,
+    Inequivalence, check_output_equivalence, check_presampled_output_equivalence,
+    format_first_element,
 };
 pub use equiv::EquivSession;
 pub use vc_dump::VcDump;

@@ -48,10 +48,10 @@ where
 
     // Load the spec first so an invalid spec fails before running the kernel.
     let spec = spec_input.load(&launch)?;
-    let mut analyzed_kernel = execute_and_check_graph(kernel_input, &launch, B::LOWERING)?;
+    let analyzed_kernel = execute_and_check_graph(kernel_input, &launch, B::LOWERING)?;
 
     let (solve_result, solve_time) =
-        timed(|| solve_against_spec(&mut analyzed_kernel.outputs, &spec, backend));
+        timed(|| solve_against_spec(&analyzed_kernel.outputs, &spec, backend));
 
     match solve_result {
         Ok(solution) => Ok(KernelVerification {
@@ -94,9 +94,7 @@ fn execute_and_check_graph(
     info!("[graph] checks done in {:.3}s", graph_time.as_secs_f64());
 
     let (outputs, lift_time) = timed(|| match execution.outputs {
-        Ok(full_outputs) => full_outputs
-            .lower_as(lowering)
-            .map_err(|err| err.to_string()),
+        Ok(full_outputs) => full_outputs.lower(lowering).map_err(|err| err.to_string()),
         Err(reason) => Err(reason),
     });
 
@@ -123,7 +121,7 @@ fn execute_and_check_graph(
 }
 
 fn solve_against_spec<B>(
-    outputs: &mut Result<SymbolicOutputs, String>,
+    outputs: &Result<SymbolicOutputs, String>,
     spec: &Spec,
     backend: &B,
 ) -> Result<B::Solution, EquivalenceFailure>
@@ -132,7 +130,7 @@ where
     B::Error: Into<EquivalenceFailure>,
 {
     let kernel_outputs = outputs
-        .as_mut()
+        .as_ref()
         .map_err(|reason| EquivalenceFailure::OutputsUnavailable(reason.clone()))?;
 
     // Check the full output-index footprint first so sampling cannot hide missing writes.

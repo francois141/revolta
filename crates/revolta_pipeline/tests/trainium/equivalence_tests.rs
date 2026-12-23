@@ -3,21 +3,22 @@
 use std::collections::HashMap;
 
 use crate::common::trainium::{
-    eval_attention, eval_call, eval_fixture, eval_mamba, fixture_input, fixtures, reduced_tiles,
-    sample, tileable_attention_kernels, tileable_mamba_kernels,
+    eval_kernel, fixture_input, fixture_source, fixtures_dir, lower_attention, lower_mamba,
+    lower_sample, nki_sample_source, reduced_tiles, tileable_attention_kernels,
+    tileable_mamba_kernels,
 };
 use revolta_equivalence::check::EquivCheckOptions;
 use revolta_expr::SymbolicOutputs;
 use revolta_graph::GraphConclusion;
 use revolta_pipeline::{
-    CanonicalBackend, CanonicalCheckError, CanonicalCoverage, EquivalenceFailure, PipelineError,
-    SpecInput, SpecSource, check_equivalence, verify_kernel_canonical, verify_race,
+    CanonicalBackend, CanonicalCheckError, CanonicalCoverage, EquivalenceFailure, Inequivalence,
+    PipelineError, SpecInput, SpecSource, check_equivalence, verify_kernel_canonical, verify_race,
 };
 use revolta_trainium_analysis::frontend::parse::{Constant, KernelCall, TileSizes};
 
 #[test]
 fn nki_kernel_equal_to_its_spec_and_race_free_is_accepted() {
-    let spec_path = fixtures().join("success/matmul.spec");
+    let spec_path = fixtures_dir().join("success/matmul.spec");
     let verified = verify_kernel_canonical(
         &fixture_input("success/matmul.py"),
         &matmul_spec(&spec_path.display().to_string()),
@@ -25,7 +26,7 @@ fn nki_kernel_equal_to_its_spec_and_race_free_is_accepted() {
     )
     .unwrap();
     assert_eq!(
-        verified.solution.coverage(),
+        verified.solution.equiv_report.coverage(),
         CanonicalCoverage::Full { total: 6 }
     );
 }
@@ -40,11 +41,15 @@ fn nki_sampled_verification_reports_sampled_coverage_while_full_refutes_tail() {
     let kernel = fixture_input("success/matmul.py");
     let spec = matmul_spec(first_row_only);
 
-    let sampled =
-        verify_kernel_canonical(&kernel, &spec, &CanonicalBackend::default().with_sample(3))
-            .unwrap();
+    let sampled_backend = CanonicalBackend {
+        options: EquivCheckOptions {
+            sample: 3,
+            ..EquivCheckOptions::default()
+        },
+    };
+    let sampled = verify_kernel_canonical(&kernel, &spec, &sampled_backend).unwrap();
     assert_eq!(
-        sampled.solution.coverage(),
+        sampled.solution.equiv_report.coverage(),
         CanonicalCoverage::Sampled {
             checked: 3,
             total: 6,
@@ -53,13 +58,19 @@ fn nki_sampled_verification_reports_sampled_coverage_while_full_refutes_tail() {
 
     let err = verify_kernel_canonical(&kernel, &spec, &CanonicalBackend::default()).unwrap_err();
     let PipelineError::EquivalenceFailed {
-        cause: EquivalenceFailure::Canonical(CanonicalCheckError::Refuted { refuted, .. }),
+        cause: EquivalenceFailure::Canonical(CanonicalCheckError::NotEquivalent(ineq)),
         ..
     } = err
     else {
         panic!("expected canonical refutation on unchecked second row, got {err}");
     };
-    assert_eq!(refuted, [3, 4, 5].map(|i| ("out".to_string(), i)));
+    assert_eq!(
+        ineq,
+        Inequivalence::Refuted {
+            refuted: [3, 4, 5].map(|i| ("out".to_string(), i)).to_vec(),
+            unproven: vec![],
+        }
+    );
 }
 
 #[test]
@@ -77,7 +88,12 @@ fn nki_kernel_with_a_race_is_rejected() {
 fn nki_gemm_relu_matches_specification_and_refutes_unclamped_product() {
     let shapes: [(&str, &[u64]); 3] = [("a_t", &[8, 4]), ("b", &[8, 4]), ("out", &[4, 4])];
     let dims = [("M", 4), ("N", 4), ("K", 8)];
-    let actual = eval_fixture("gemm_relu", &shapes);
+    let actual = eval_kernel(&lower_sample(
+        &fixture_source("success/gemm_relu"),
+        &[],
+        "kernel",
+        &KernelCall::new(&shapes),
+    ));
     let clamped = spec_outputs("gemm_relu", &dims);
     let unclamped = spec_outputs("matmul", &dims);
     assert_equivalent(&clamped, &actual, "out", 16);
@@ -86,22 +102,32 @@ fn nki_gemm_relu_matches_specification_and_refutes_unclamped_product() {
 
 #[test]
 fn nki_softmax_and_fused_softmax_match_specification() {
-    let plain = eval_fixture("softmax", &[("x", &[2, 3])]);
+    let plain = eval_kernel(&lower_sample(
+        &fixture_source("success/softmax"),
+        &[],
+        "kernel",
+        &KernelCall::new(&[("x", &[2, 3])]),
+    ));
     let plain_spec = spec_outputs("softmax", &[("P", 2), ("F", 3)]);
     assert_equivalent(&plain_spec, &plain, "kernel_out", 6);
 
-    let fused = eval_fixture("fused_softmax", &[("x", &[2, 4])]);
+    let fused = eval_kernel(&lower_sample(
+        &fixture_source("success/fused_softmax"),
+        &[],
+        "kernel",
+        &KernelCall::new(&[("x", &[2, 4])]),
+    ));
     let fused_spec = spec_outputs("softmax", &[("P", 2), ("F", 4)]);
     assert_equivalent(&fused_spec, &fused, "kernel_out", 8);
 }
 
 #[test]
 fn nki_attention_v1_and_v2_match_on_first_row() {
-    let kernels = sample("attention_kernels");
+    let kernels = nki_sample_source("attention_kernels");
     let hw = TileSizes::HARDWARE;
     let shape = [128, 128];
-    let v1 = eval_attention(&kernels, "attn_fwd_v1", hw, &shape);
-    let v2 = eval_attention(&kernels, "attn_fwd_v2", hw, &shape);
+    let v1 = eval_kernel(&lower_attention(&kernels, "attn_fwd_v1", hw, &shape));
+    let v2 = eval_kernel(&lower_attention(&kernels, "attn_fwd_v2", hw, &shape));
     let reference = spec_outputs("attention", &[("D", 128), ("N", 128)]);
     // v1 and v2 require 128x128 inputs; check only the first 128-element row for speed.
     let first_row = EquivCheckOptions {
@@ -141,11 +167,16 @@ fn nki_tiled_attention_versions_match_specification() {
         "attn_fwd_v10",
     ];
     assert_versions_match_spec(&versions, &reference, "kernel_out", 96, |kernel| {
-        eval_attention(&tileable, kernel, tiles, &shape)
+        eval_kernel(&lower_attention(&tileable, kernel, tiles, &shape))
     });
 
     // With 4-column key tiles at seqlen 32, eight key tiles wrap across v10's seven PSUM banks.
-    let wrapped = eval_attention(&tileable, "attn_fwd_v10", reduced_tiles(4, 4), &[4, 32]);
+    let wrapped = eval_kernel(&lower_attention(
+        &tileable,
+        "attn_fwd_v10",
+        reduced_tiles(4, 4),
+        &[4, 32],
+    ));
     let wrapped_spec = spec_outputs("attention", &[("D", 4), ("N", 32)]);
     assert_equivalent(&wrapped_spec, &wrapped, "kernel_out", 128);
 }
@@ -159,8 +190,8 @@ fn nki_tensor_addition_matches_its_specification() {
         dtypes: &dtypes,
         ..KernelCall::new(&shapes)
     };
-    let kernels = sample("tensor_addition_nki_kernels");
-    let actual = eval_call(&kernels, &[], "nki_tensor_add", &call);
+    let kernels = nki_sample_source("tensor_addition_nki_kernels");
+    let actual = eval_kernel(&lower_sample(&kernels, &[], "nki_tensor_add", &call));
     let reference = spec_outputs("tensor_addition", &[("M", 256), ("N", 1024)]);
     assert_equivalent(&reference, &actual, "c_output", 256 * 1024);
 }
@@ -217,15 +248,20 @@ fn nki_transpose2d_matches_its_specification() {
         constants: &constants,
         ..KernelCall::new(&[("in_tensor", &[5, 12])])
     };
-    let kernels = sample("transpose2d_nki_kernels");
-    let actual = eval_call(&kernels, &[], "tensor_transpose2D_kernel_", &call);
+    let kernels = nki_sample_source("transpose2d_nki_kernels");
+    let actual = eval_kernel(&lower_sample(
+        &kernels,
+        &[],
+        "tensor_transpose2D_kernel_",
+        &call,
+    ));
     let reference = spec_outputs("transpose2d", &[("P", 5), ("X", 3), ("Y", 4)]);
     assert_equivalent(&reference, &actual, "out_tensor", 60);
 }
 
 #[test]
 fn nki_average_pool2d_matches_its_specification() {
-    let kernels = sample("average_pool2d_nki_kernels");
+    let kernels = nki_sample_source("average_pool2d_nki_kernels");
     for [c, h, w, s] in [[2, 6, 6, 2], [3, 8, 12, 4]] {
         let shape: &[u64] = &[c, h, w];
         let shapes = [("in_tensor", shape)];
@@ -235,7 +271,7 @@ fn nki_average_pool2d_matches_its_specification() {
             constants: &constants,
             ..KernelCall::new(&shapes)
         };
-        let actual = eval_call(&kernels, &[], "tensor_avgpool_kernel", &call);
+        let actual = eval_kernel(&lower_sample(&kernels, &[], "tensor_avgpool_kernel", &call));
         let dims = [
             ("C", c),
             ("H", h),
@@ -258,13 +294,13 @@ fn nki_mambas_match_specification_and_refute_dropped_carry() {
     let reference = spec_outputs("mamba", &spec_dims);
     let versions = ["mamba_v1", "mamba_v2", "mamba_v3"];
     assert_versions_match_spec(&versions, &reference, "output", 2 * 128 * 8, |kernel| {
-        eval_mamba(&tileable, kernel, tiles, dims)
+        eval_kernel(&lower_mamba(&tileable, kernel, tiles, dims))
     });
 
     // Resetting each sequence tile's initial scan state to zero breaks cross-tile carry.
     let dropped_carry = tileable.replace("initial=scan_init,", "initial=0.0,");
     assert_ne!(dropped_carry, tileable);
-    let broken = eval_mamba(&dropped_carry, "mamba_v3", tiles, dims);
+    let broken = eval_kernel(&lower_mamba(&dropped_carry, "mamba_v3", tiles, dims));
     assert_refuted(check_full(&reference, &broken, "output"));
 }
 
@@ -277,9 +313,14 @@ fn nki_tensor_indirection_matches_specification_and_refutes_changed_offset() {
         contents: &[("index_tensor", &offsets)],
         ..KernelCall::new(&shapes)
     };
-    let kernels = sample("tensor_indirection_nki_kernels");
-    let actual = eval_call(&kernels, &[], "tensor_indirection_kernel", &call);
-    let spec_path = fixtures().join("success/tensor_indirection.spec");
+    let kernels = nki_sample_source("tensor_indirection_nki_kernels");
+    let actual = eval_kernel(&lower_sample(
+        &kernels,
+        &[],
+        "tensor_indirection_kernel",
+        &call,
+    ));
+    let spec_path = fixtures_dir().join("success/tensor_indirection.spec");
     let spec = std::fs::read_to_string(spec_path).unwrap();
 
     let indirection_spec = |offsets: &[u64]| {
@@ -293,7 +334,7 @@ fn nki_tensor_indirection_matches_specification_and_refutes_changed_offset() {
         let indices = HashMap::from([("index_tensor".to_string(), values)]);
         revolta_spec::extract_expressions_from_spec_with_indices(&spec, &dims, &indices)
             .unwrap()
-            .lower()
+            .lower(revolta_expr::Lowering::Folded)
             .unwrap()
     };
 
@@ -330,12 +371,12 @@ fn eval_matmul(
         constants,
         ..KernelCall::new(&shapes)
     };
-    let kernels = sample("matrix_multiplication_nki_kernels");
-    eval_call(&kernels, &[], kernel, &call)
+    let kernels = nki_sample_source("matrix_multiplication_nki_kernels");
+    eval_kernel(&lower_sample(&kernels, &[], kernel, &call))
 }
 
 fn spec_outputs(name: &str, dims: &[(&str, u64)]) -> SymbolicOutputs {
-    let path = fixtures().join(format!("success/{name}.spec"));
+    let path = fixtures_dir().join(format!("success/{name}.spec"));
     let spec = std::fs::read_to_string(path).unwrap();
     let dims = dims
         .iter()
@@ -343,7 +384,7 @@ fn spec_outputs(name: &str, dims: &[(&str, u64)]) -> SymbolicOutputs {
         .collect::<HashMap<_, _>>();
     revolta_spec::extract_expressions_from_spec(&spec, &dims)
         .unwrap()
-        .lower()
+        .lower(revolta_expr::Lowering::Folded)
         .unwrap()
 }
 
@@ -395,7 +436,9 @@ fn assert_refuted(verdict: Result<CanonicalCoverage, CanonicalCheckError>) {
     assert!(
         matches!(
             &verdict,
-            Err(CanonicalCheckError::Refuted { refuted, .. }) if !refuted.is_empty()
+            Err(CanonicalCheckError::NotEquivalent(
+                Inequivalence::Refuted { refuted, .. },
+            )) if !refuted.is_empty()
         ),
         "expected a confirmed difference, got {verdict:?}"
     );

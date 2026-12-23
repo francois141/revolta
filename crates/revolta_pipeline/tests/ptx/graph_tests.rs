@@ -9,8 +9,7 @@ use std::collections::HashSet;
 
 use crate::common;
 
-use revolta_equivalence::EquivOutcome;
-use revolta_equivalence::check::check_output_equivalence;
+use revolta_equivalence::{EquivCheckOptions, EquivOutcome, check_output_equivalence};
 use revolta_graph::{
     AccessMode, ArrivalOrdering, AsyncOpId, BlockedOn, CollectiveSide, Column, ContributionKind,
     Delta, EventGraph, EventId, EventKind, ExecContext, Footprint, GenerationCounter,
@@ -160,13 +159,20 @@ fn symbolic_outputs_are_consumed_without_graph_verification() {
     let module = ptx!(parse "success/shared_exchange_with_barrier");
     let a = run(&module, in_out_config(2, 2));
     let b = run(&module, in_out_config(2, 2));
-    let outcome = check_output_equivalence(
-        &a.symbolic_outputs().unwrap().lower().unwrap(),
-        &b.symbolic_outputs().unwrap().lower().unwrap(),
+    let report = check_output_equivalence(
+        &a.symbolic_outputs()
+            .unwrap()
+            .lower(revolta_expr::Lowering::Folded)
+            .unwrap(),
+        &b.symbolic_outputs()
+            .unwrap()
+            .lower(revolta_expr::Lowering::Folded)
+            .unwrap(),
         &["out".to_string()],
+        &EquivCheckOptions::default(),
     )
     .unwrap();
-    assert!(matches!(outcome, EquivOutcome::Equivalent));
+    assert!(matches!(report.outcome, EquivOutcome::Equivalent));
 }
 
 #[test]

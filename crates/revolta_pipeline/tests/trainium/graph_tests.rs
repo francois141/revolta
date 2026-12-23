@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use crate::common::trainium::{
-    lower_attention, lower_mamba, lower_sample, reduced_tiles, sample, source,
+    fixture_source, lower_attention, lower_mamba, lower_sample, nki_sample_source, reduced_tiles,
     tileable_attention_kernels, tileable_mamba_kernels,
 };
 use revolta_graph::ConflictKind::{self, ReadWrite, WriteRead, WriteWrite};
@@ -45,7 +45,12 @@ const NO_REORDER: OrderingPolicy = OrderingPolicy {
 /// Kernel `kernel` of fixture `<name>.py`, called with `shapes`, recorded under `policy`
 /// and checked.
 fn check_under(policy: OrderingPolicy, name: &str, shapes: Shapes) -> (EventGraph, GraphReport) {
-    let lowered = lower_sample(&source(name), &[], "kernel", &KernelCall::new(shapes));
+    let lowered = lower_sample(
+        &fixture_source(name),
+        &[],
+        "kernel",
+        &KernelCall::new(shapes),
+    );
     let graph = record(&lowered, policy);
     let report = check_graph(&graph);
     (graph, report)
@@ -311,7 +316,7 @@ fn tiled_attention(kernel: &str) -> LoweredKernel {
 // `qk_psum` share PSUM bytes, and tracked per tensor only they race.
 #[test]
 fn nki_attention_samples_verify_v10_only_when_hazards_are_tracked_by_address() {
-    let kernels = sample("attention_kernels");
+    let kernels = nki_sample_source("attention_kernels");
     for kernel in ["attn_fwd_v1", "attn_fwd_v2"] {
         let lowered = lower_attention(&kernels, kernel, TileSizes::HARDWARE, &[128, 128]);
         let report = check_graph(&record(&lowered, OrderingPolicy::BASELINE));
@@ -383,10 +388,10 @@ fn nki_tutorials_accumulating_across_affine_range_iterations_verify_where_exempt
         tile_sizes: reduced_tiles(2, 4),
         ..KernelCall::new(&shapes)
     };
-    let source = sample("matrix_multiplication_nki_kernels");
+    let source = nki_sample_source("matrix_multiplication_nki_kernels");
     let matmul = lower_sample(&source, &[], "nki_matmul_tiled_", &call);
 
-    let source = sample("mamba_nki_kernels");
+    let source = nki_sample_source("mamba_nki_kernels");
     let mamba = lower_mamba(&source, "mamba_v1", reduced_tiles(64, 4), [2, 128, 8, 2]);
 
     let (matmul_run, mamba_run) = (
@@ -457,7 +462,7 @@ fn nki_no_reorder_blocks_order_their_own_instructions_when_the_policy_keeps_them
 fn nki_graphs_of_aborted_runs_end_at_the_failing_instruction() {
     let shapes: [(&str, &[u64]); 3] = [("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[2, 3])];
     let lowered = lower_sample(
-        &source("execution_error/placement_errors"),
+        &fixture_source("execution_error/placement_errors"),
         &[],
         "accumulate_uninitialized",
         &KernelCall::new(&shapes),
@@ -505,7 +510,7 @@ impl Probe {
 }
 
 fn probe_fixture(name: &str, call: &KernelCall) -> Probe {
-    let lowered = lower_sample(&source(name), &[], "kernel", call);
+    let lowered = lower_sample(&fixture_source(name), &[], "kernel", call);
     Probe::new(name.to_string(), lowered)
 }
 
@@ -628,7 +633,7 @@ fn probes() -> Vec<Probe> {
         &KernelCall::new(&[("a", &[2, 3]), ("b", &[1, 3]), ("c", &[2, 1])]),
     ));
 
-    let kernels = sample("attention_kernels");
+    let kernels = nki_sample_source("attention_kernels");
     for kernel in ["attn_fwd_v1", "attn_fwd_v2"] {
         let lowered = lower_attention(&kernels, kernel, TileSizes::HARDWARE, &[128, 128]);
         probes.push(Probe::new(format!("attention::{kernel}"), lowered));
@@ -655,7 +660,7 @@ fn probes() -> Vec<Probe> {
         dtypes: &[("a_input", "float32"), ("b_input", "float32")],
         ..KernelCall::new(&shapes)
     };
-    let source = sample("tensor_addition_nki_kernels");
+    let source = nki_sample_source("tensor_addition_nki_kernels");
     probes.push(probe_sample(
         "tensor_addition",
         &source,
@@ -664,7 +669,7 @@ fn probes() -> Vec<Probe> {
         &call,
     ));
 
-    let source = sample("matrix_multiplication_nki_kernels");
+    let source = nki_sample_source("matrix_multiplication_nki_kernels");
     let basic = KernelCall::new(&[("lhsT", &[128, 64]), ("rhs", &[128, 512])]);
     probes.push(probe_sample(
         "matrix_multiplication",
@@ -692,7 +697,7 @@ fn probes() -> Vec<Probe> {
         ));
     }
 
-    let source = sample("transpose2d_nki_kernels");
+    let source = nki_sample_source("transpose2d_nki_kernels");
     let shape_2d = [3, 4];
     let constants = [("shape2D", Constant::Ints(&shape_2d))];
     let call = KernelCall {
@@ -708,7 +713,7 @@ fn probes() -> Vec<Probe> {
         &call,
     ));
 
-    let source = sample("average_pool2d_nki_kernels");
+    let source = nki_sample_source("average_pool2d_nki_kernels");
     let constants = [("pool_size", Constant::Int(2))];
     let call = KernelCall {
         dtypes: &[("in_tensor", "float32")],
@@ -729,7 +734,7 @@ fn probes() -> Vec<Probe> {
         probes.push(Probe::new(format!("mamba::{kernel}"), lowered));
     }
 
-    let source = sample("tensor_indirection_nki_kernels");
+    let source = nki_sample_source("tensor_indirection_nki_kernels");
     let offsets: Vec<u64> = (0..32).map(|i| (i * 7) % 64).collect();
     let call = KernelCall {
         contents: &[("index_tensor", &offsets)],
@@ -807,8 +812,8 @@ fn nki_verdicts_under_each_ordering_policy_match_the_table() {
         }
         writeln!(table).unwrap();
     }
-    crate::common::trainium::compare(
-        crate::common::trainium::fixtures().join("ordering_policies.txt"),
+    crate::common::trainium::compare_snapshot(
+        crate::common::trainium::fixtures_dir().join("ordering_policies.txt"),
         table,
     );
 }

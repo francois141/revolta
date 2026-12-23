@@ -1,43 +1,123 @@
-//! Output equivalence checking: pairs two analysis runs' written elements
-//! and decides each pair with the canonicalizer (plus the optional f64 oracle).
+//! Compare symbolic outputs with the canonicalizer and numeric oracle.
 
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
-use revolta_expr::{ExprId, SymbolicOutputs};
+use revolta_common::logging::info;
+use revolta_expr::outputs::sample_prefix;
+use revolta_expr::symbolic_simplified::rewrite::rewrite_activations;
+use revolta_expr::{ExprArena, ExprId, SymbolicOutputs};
 
 use crate::equiv::{DEFAULT_RECYCLE_TERMS, EquivError, EquivSession};
 use crate::numeric;
 use crate::shape::representatives;
 
-/// A single output element where the two kernels disagree.
-#[derive(Debug, Clone)]
-pub struct Mismatch {
-    pub array: String,
-    pub index: u64,
+/// An output element, identified by array name and flat index.
+pub type Element = (String, u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EquivCoverage {
+    Full { total: u64 },
+    Sampled { checked: u64, total: u64 },
 }
 
-/// Result of comparing two analysis outputs.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Inequivalence {
+    Refuted {
+        refuted: Vec<Element>,
+        unproven: Vec<Element>,
+    },
+    Inconclusive {
+        elements: Vec<Element>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EquivOutcome {
     Equivalent,
-    NotEquivalent { mismatches: Vec<Mismatch> },
+    NotEquivalent(Inequivalence),
 }
 
-/// Errors from output comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Footprint {
+    Full,
+    // Right-hand outputs are already sampled; caller verified the full footprint beforehand.
+    PreSampled,
+}
+
 #[derive(Debug)]
 pub enum EquivCheckError {
-    /// The two outputs have different arrays or element counts.
     ShapeMismatch { message: String },
-    /// The underlying symbolic check failed.
     Equiv(EquivError),
-    /// The f64 oracle contradicted (or could not confirm) a verdict.
     Numeric { message: String },
-    /// A later solve iteration disagreed with iteration 1 on an element's
-    /// verdict. The decision procedure is deterministic, so this can only
-    /// mean a bug (or memory corruption) - a hard error, never papered over.
     IterationDisagreement { message: String },
+}
+
+impl Inequivalence {
+    pub fn into_elements(self) -> Vec<Element> {
+        match self {
+            Self::Refuted {
+                mut refuted,
+                unproven,
+            } => {
+                refuted.extend(unproven);
+                refuted
+            }
+            Self::Inconclusive { elements } => elements,
+        }
+    }
+}
+
+impl fmt::Display for EquivCoverage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Full { total } => write!(f, "all {total} elements compared"),
+            Self::Sampled { checked, total } => {
+                write!(f, "{checked} of {total} elements compared (sampled)")
+            }
+        }
+    }
+}
+
+impl fmt::Display for Inequivalence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let first =
+            |elems: &[Element]| format_first_element(elems.first().map(|(a, i)| (a.as_str(), *i)));
+        match self {
+            Self::Refuted { refuted, unproven } => {
+                write!(
+                    f,
+                    "{} element(s) refuted by a numeric counterexample{}",
+                    refuted.len(),
+                    first(refuted)
+                )?;
+                if !unproven.is_empty() {
+                    write!(
+                        f,
+                        "; {} additional element(s) not proved and not refuted{}",
+                        unproven.len(),
+                        first(unproven)
+                    )?;
+                }
+                Ok(())
+            }
+            Self::Inconclusive { elements } => write!(
+                f,
+                "{} element(s) not proved equivalent and not refuted{}",
+                elements.len(),
+                first(elements)
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Inequivalence {}
+
+pub fn format_first_element(element: Option<(&str, u64)>) -> String {
+    element.map_or(String::new(), |(array_name, index)| {
+        format!(", first {array_name}[{index}]")
+    })
 }
 
 impl fmt::Display for EquivCheckError {
@@ -61,21 +141,14 @@ impl From<EquivError> for EquivCheckError {
     }
 }
 
-/// Options for [`check_output_equivalence_with`].
 #[derive(Debug, Clone)]
 pub struct EquivCheckOptions {
-    /// Check at most this many common elements per array (0 = all).
+    /// Maximum elements checked per array (`0` checks all).
     pub sample: u64,
-    /// Confirm every verdict with the f64 numeric oracle.
     pub verify_numeric: bool,
-    /// Recycle the VC intern tables past this many interned terms
-    /// (0 = never); see `EquivSession::with_recycle_terms`.
+    /// Interned-term limit before clearing canonicalizer tables (`0` disables recycling).
     pub recycle_terms: usize,
-    /// Solve iterations (default 1), each re-solving the same elements from a *fresh* session
-    /// (cold-start timings, bounded memory). The verdict is iteration 1's; later ones must agree,
-    /// else [`EquivCheckError::IterationDisagreement`]. `verify_numeric` runs on iteration 1 only.
     pub iterations: NonZeroUsize,
-    /// Request activation rewrites on both sides in `revolta_pipeline`.
     pub rewrite: bool,
 }
 
@@ -91,137 +164,127 @@ impl Default for EquivCheckOptions {
     }
 }
 
-/// One checked element's iteration-1 decision-procedure check duration.
 #[derive(Debug, Clone)]
 pub struct ElementCheckTime {
     pub array: String,
     pub index: u64,
-    /// The element's `EquivSession::check` duration in solve iteration 1.
     pub check: Duration,
 }
 
-/// The outcome of a comparison plus how much of the footprint it covered.
 #[derive(Debug)]
 pub struct EquivCheckReport {
     pub outcome: EquivOutcome,
-    /// Elements actually compared (less than total when sampling).
     pub elements_checked: u64,
-    /// Equivalences the decision procedure solved: one per group of checked elements equal up
-    /// to a renaming of their atoms, whose verdict every element of the group takes.
+    /// Distinct element groups solved after deduplicating expressions with the same shape.
     pub elements_solved: u64,
-    /// Comparable elements in the reference footprints.
     pub elements_total: u64,
-    /// Per-iteration summed `EquivSession::check` time and nothing else (pairing and the oracle
-    /// excluded), the figure to put beside another backend's solver time. One entry per
-    /// `EquivCheckOptions::iterations`, in order; never empty.
     pub check_iters: Vec<Duration>,
-    /// Iteration 1's check durations of the solved elements in `sampled_elements` order: the
-    /// same measurements `check_iters[0]` sums, recorded outside the timed spans.
     pub element_checks: Vec<ElementCheckTime>,
-    /// Time spent pairing the two footprints (`paired_elements`). Callers
-    /// that account "VC generation" as symbolic execution plus pairing
-    /// add this to their execution time.
+    pub rewrite_time: Duration,
     pub pair_time: Duration,
-    /// Time spent grouping the checked elements equal up to a renaming of their atoms
-    /// (`elements_solved` groups), so the decision procedure solves one element per group.
     pub group_time: Duration,
-    /// Total f64-oracle time (`verify_verdict`, iteration 1 only). `Some` exactly when
-    /// `EquivCheckOptions::verify_numeric` was set (`None` = oracle off, not free); kept out of
-    /// `check_iters` so solve timings don't move when the oracle is toggled.
     pub verify_time: Option<Duration>,
 }
 
 impl EquivCheckReport {
-    /// Iteration 1's decision-procedure time - the verdict-producing run,
-    /// and the historical meaning of this report's single timing field.
     pub fn check_time(&self) -> Duration {
         self.check_iters[0]
     }
+
+    pub fn coverage(&self) -> EquivCoverage {
+        if self.elements_checked == self.elements_total {
+            EquivCoverage::Full {
+                total: self.elements_total,
+            }
+        } else {
+            EquivCoverage::Sampled {
+                checked: self.elements_checked,
+                total: self.elements_total,
+            }
+        }
+    }
 }
 
-/// One array's paired footprint: its name and the common `(index,
-/// reference expr, optimized expr)` triples for the elements both runs
-/// wrote.
-pub type PairedFootprint = (String, Vec<(u64, ExprId, ExprId)>);
-/// Per-array paired footprints, in `paired_elements` order.
-pub type PairedFootprints = Vec<PairedFootprint>;
+struct PairedOutputs {
+    elements: Vec<(usize, u64)>,
+    ref_exprs: Vec<ExprId>,
+    opt_exprs: Vec<ExprId>,
+    total: u64,
+}
 
-/// Pair up the two runs' written elements for each named array (identical index sets required;
-/// unnamed arrays, e.g. FlashAttention's optimized-only `l`/`m`, are not compared). An empty list
-/// is an error, not a vacuous pass. Shared by every backend so they check the same elements.
-pub fn paired_elements(
+fn pair_elements(
     reference: &SymbolicOutputs,
     optimized: &SymbolicOutputs,
     arrays: &[String],
-) -> Result<PairedFootprints, EquivCheckError> {
+    sample: u64,
+    footprint: Footprint,
+) -> Result<PairedOutputs, EquivCheckError> {
     if arrays.is_empty() {
         return Err(EquivCheckError::ShapeMismatch {
             message: "no arrays specified to check".to_string(),
         });
     }
-    let mut result = Vec::with_capacity(arrays.len());
-    for name in arrays {
-        let Some((_, ref_elems)) = reference.outputs.iter().find(|(n, _)| n == name) else {
+
+    let mut elements = Vec::new();
+    let mut ref_exprs = Vec::new();
+    let mut opt_exprs = Vec::new();
+    let mut total = 0u64;
+    for (array_idx, name) in arrays.iter().enumerate() {
+        let Some(ref_elems) = reference.array(name) else {
             return Err(EquivCheckError::ShapeMismatch {
-                message: format!("reference run has no output array '{}'", name),
+                message: format!("reference run has no output array '{name}'"),
             });
         };
-        let Some((_, opt_elems)) = optimized.outputs.iter().find(|(n, _)| n == name) else {
+        let Some(opt_elems) = optimized.array(name) else {
             return Err(EquivCheckError::ShapeMismatch {
-                message: format!("optimized run has no output array '{}'", name),
+                message: format!("optimized run has no output array '{name}'"),
             });
         };
 
-        if ref_elems.len() != opt_elems.len() {
+        total += ref_elems.len() as u64;
+        let expected = match footprint {
+            Footprint::Full => ref_elems,
+            Footprint::PreSampled => sample_prefix(ref_elems, sample),
+        };
+        if expected.len() != opt_elems.len() {
             return Err(EquivCheckError::ShapeMismatch {
                 message: format!(
-                    "array '{}': {} elements written vs {}",
-                    name,
-                    ref_elems.len(),
+                    "array '{name}': {} elements written vs {}",
+                    expected.len(),
                     opt_elems.len()
                 ),
             });
         }
-        let mut common = Vec::with_capacity(ref_elems.len());
-        for (&(ri, r), &(oi, o)) in ref_elems.iter().zip(opt_elems.iter()) {
-            if ri != oi {
-                return Err(EquivCheckError::ShapeMismatch {
-                    message: format!(
-                        "array '{}': written footprints differ (element {} vs {})",
-                        name, ri, oi
-                    ),
-                });
-            }
-            common.push((ri, r, o));
+        if let Some((&(ri, _), &(oi, _))) = expected
+            .iter()
+            .zip(opt_elems)
+            .find(|&(&(ri, _), &(oi, _))| ri != oi)
+        {
+            return Err(EquivCheckError::ShapeMismatch {
+                message: format!(
+                    "array '{name}': written footprints differ (element {ri} vs {oi})"
+                ),
+            });
         }
-        result.push((name.clone(), common));
-    }
-    Ok(result)
-}
 
-/// Flatten paired footprints into the check list: each array's element prefix, capped at
-/// `sample` per array (0 = all), in `paired` order. The one definition of *which* elements are
-/// checked.
-pub fn sampled_elements(
-    paired: &[PairedFootprint],
-    sample: u64,
-) -> Vec<(&str, u64, ExprId, ExprId)> {
-    let mut sampled = Vec::new();
-    for (name, common) in paired {
-        let limit = match sample {
-            0 => common.len(),
-            n => common.len().min(n as usize),
-        };
-        for &(index, r, o) in common.iter().take(limit) {
-            sampled.push((name.as_str(), index, r, o));
+        for (&(idx, r), &(_, o)) in sample_prefix(ref_elems, sample)
+            .iter()
+            .zip(sample_prefix(opt_elems, sample))
+        {
+            elements.push((array_idx, idx));
+            ref_exprs.push(r);
+            opt_exprs.push(o);
         }
     }
-    sampled
+
+    Ok(PairedOutputs {
+        elements,
+        ref_exprs,
+        opt_exprs,
+        total,
+    })
 }
 
-/// Verify that a later solve iteration reproduced iteration 1's verdict
-/// for one element. `iteration` is 1-based (so always >= 2 here). The
-/// decision procedure is deterministic; a disagreement is a hard error.
 fn check_iteration_agreement(
     first: bool,
     later: bool,
@@ -232,90 +295,138 @@ fn check_iteration_agreement(
     if first == later {
         return Ok(());
     }
+    let label = |eq| if eq { "equivalent" } else { "not equivalent" };
     Err(EquivCheckError::IterationDisagreement {
         message: format!(
-            "array '{}' element {}: iteration {} returned {} but iteration 1 returned {}",
-            array,
-            index,
-            iteration,
-            if later {
-                "equivalent"
-            } else {
-                "not equivalent"
-            },
-            if first {
-                "equivalent"
-            } else {
-                "not equivalent"
-            },
+            "array '{array}' element {index}: iteration {iteration} returned {} \
+             but iteration 1 returned {}",
+            label(later),
+            label(first),
         ),
     })
 }
 
-/// Check two analysis outputs element by element under `options`. Elements equal up to a
-/// renaming of their atoms are solved once, the first of them standing for the rest. Each solve
-/// iteration shares one `EquivSession` across the solved elements, so shared structure
-/// canonicalizes once; each further iteration re-solves them from a fresh session.
-pub fn check_output_equivalence_with(
+fn classify_outcome(
+    ref_arena: &ExprArena,
+    opt_arena: &ExprArena,
+    arrays: &[String],
+    paired: &PairedOutputs,
+    reps: &[usize],
+    group_eq: &[bool],
+    verify_numeric: bool,
+) -> EquivOutcome {
+    let mismatched: Vec<usize> = (0..paired.elements.len())
+        .filter(|&slot| !group_eq[reps[slot]])
+        .collect();
+    if mismatched.is_empty() {
+        return EquivOutcome::Equivalent;
+    }
+
+    info!(
+        "[equivalence] numeric oracle: confirming {} claimed difference(s)",
+        mismatched.len()
+    );
+
+    let (mut refuted, mut unproven) = (Vec::new(), Vec::new());
+    for slot in mismatched {
+        let (array_idx, index) = paired.elements[slot];
+        // Skip re-running the oracle on representatives already confirmed in iteration 1.
+        let is_refuted = (verify_numeric && reps[slot] == slot)
+            || numeric::verify_verdict(
+                ref_arena,
+                paired.ref_exprs[slot],
+                opt_arena,
+                paired.opt_exprs[slot],
+                false,
+            )
+            .is_ok();
+        let entry = (arrays[array_idx].clone(), index);
+        if is_refuted {
+            refuted.push(entry);
+        } else {
+            unproven.push(entry);
+        }
+    }
+
+    EquivOutcome::NotEquivalent(if refuted.is_empty() {
+        Inequivalence::Inconclusive { elements: unproven }
+    } else {
+        Inequivalence::Refuted { refuted, unproven }
+    })
+}
+
+fn run_equivalence_check(
     reference: &SymbolicOutputs,
     optimized: &SymbolicOutputs,
     arrays: &[String],
     options: &EquivCheckOptions,
+    footprint: Footprint,
 ) -> Result<EquivCheckReport, EquivCheckError> {
     let pair_start = Instant::now();
-    let paired = paired_elements(reference, optimized, arrays)?;
+    let mut paired = pair_elements(reference, optimized, arrays, options.sample, footprint)?;
     let pair_time = pair_start.elapsed();
 
-    // Flatten the sampled elements once: every iteration solves exactly
-    // this list, in this order (`sampled_elements` takes each array's
-    // prefix, so "the same sampled elements" holds by construction).
-    let elements_total: u64 = paired.iter().map(|(_, common)| common.len() as u64).sum();
-    let checked = sampled_elements(&paired, options.sample);
-    let roots: Vec<(ExprId, ExprId)> = checked.iter().map(|&(_, _, r, o)| (r, o)).collect();
+    let (rewritten_ref, rewritten_opt, rewrite_time) = if options.rewrite {
+        let start = Instant::now();
+        let r = rewrite_activations(&reference.arena, &mut paired.ref_exprs);
+        let o = rewrite_activations(&optimized.arena, &mut paired.opt_exprs);
+        (r, o, start.elapsed())
+    } else {
+        (None, None, Duration::ZERO)
+    };
+    let ref_arena = rewritten_ref.as_ref().unwrap_or(&reference.arena);
+    let opt_arena = rewritten_opt.as_ref().unwrap_or(&optimized.arena);
+
+    let expr_pairs: Vec<(ExprId, ExprId)> = paired
+        .ref_exprs
+        .iter()
+        .copied()
+        .zip(paired.opt_exprs.iter().copied())
+        .collect();
     let group_start = Instant::now();
-    let representative = representatives(&reference.arena, &optimized.arena, &roots);
+    let reps = representatives(ref_arena, opt_arena, &expr_pairs);
     let group_time = group_start.elapsed();
-    let solved: Vec<usize> = (0..checked.len())
-        .filter(|&slot| representative[slot] == slot)
+    let rep_slots: Vec<usize> = (0..paired.elements.len())
+        .filter(|&slot| reps[slot] == slot)
         .collect();
 
     let mut verify_time = options.verify_numeric.then_some(Duration::ZERO);
     let mut check_iters = Vec::with_capacity(options.iterations.get());
-    let mut element_checks = Vec::with_capacity(solved.len());
-    let mut first_verdicts: Vec<bool> = Vec::with_capacity(solved.len());
+    let mut element_checks = Vec::with_capacity(rep_slots.len());
+    let mut first_verdicts = Vec::with_capacity(rep_slots.len());
     for iteration in 1..=options.iterations.get() {
-        let mut session = EquivSession::with_recycle_terms(
-            &reference.arena,
-            &optimized.arena,
-            options.recycle_terms,
-        );
+        let mut session =
+            EquivSession::with_recycle_terms(ref_arena, opt_arena, options.recycle_terms);
         let mut iter_time = Duration::ZERO;
-        for (position, &slot) in solved.iter().enumerate() {
-            let (name, index, r, o) = checked[slot];
+        for (pos, &slot) in rep_slots.iter().enumerate() {
+            let (array_idx, index) = paired.elements[slot];
+            let array = &arrays[array_idx];
+            let (r, o) = (paired.ref_exprs[slot], paired.opt_exprs[slot]);
             let check_start = Instant::now();
             let equivalent = session.check(r, o)?;
             let check = check_start.elapsed();
             iter_time += check;
             if iteration == 1 {
                 element_checks.push(ElementCheckTime {
-                    array: name.to_string(),
+                    array: array.clone(),
                     index,
                     check,
                 });
                 if let Some(verify_time) = verify_time.as_mut() {
-                    let verify_start = Instant::now();
-                    numeric::verify_verdict(&reference.arena, r, &optimized.arena, o, equivalent)
-                        .map_err(|message| EquivCheckError::Numeric {
-                        message: format!("array '{}' element {}: {}", name, index, message),
-                    })?;
-                    *verify_time += verify_start.elapsed();
+                    let start = Instant::now();
+                    numeric::verify_verdict(ref_arena, r, opt_arena, o, equivalent).map_err(
+                        |message| EquivCheckError::Numeric {
+                            message: format!("array '{array}' element {index}: {message}"),
+                        },
+                    )?;
+                    *verify_time += start.elapsed();
                 }
                 first_verdicts.push(equivalent);
             } else {
                 check_iteration_agreement(
-                    first_verdicts[position],
+                    first_verdicts[pos],
                     equivalent,
-                    name,
+                    array,
                     index,
                     iteration,
                 )?;
@@ -324,47 +435,86 @@ pub fn check_output_equivalence_with(
         check_iters.push(iter_time);
     }
 
-    let mut verdicts = vec![false; checked.len()];
-    for (&slot, &equivalent) in solved.iter().zip(&first_verdicts) {
-        verdicts[slot] = equivalent;
+    let mut group_eq = vec![false; paired.elements.len()];
+    for (&slot, &eq) in rep_slots.iter().zip(&first_verdicts) {
+        group_eq[slot] = eq;
     }
-    let mismatches: Vec<Mismatch> = checked
-        .iter()
-        .zip(&representative)
-        .filter(|&(_, &representative)| !verdicts[representative])
-        .map(|(&(name, index, _, _), _)| Mismatch {
-            array: name.to_string(),
-            index,
-        })
-        .collect();
-    let outcome = if mismatches.is_empty() {
-        EquivOutcome::Equivalent
-    } else {
-        EquivOutcome::NotEquivalent { mismatches }
-    };
+    let outcome = classify_outcome(
+        ref_arena,
+        opt_arena,
+        arrays,
+        &paired,
+        &reps,
+        &group_eq,
+        options.verify_numeric,
+    );
+
     Ok(EquivCheckReport {
         outcome,
-        elements_checked: checked.len() as u64,
-        elements_solved: solved.len() as u64,
-        elements_total,
+        elements_checked: paired.elements.len() as u64,
+        elements_solved: rep_slots.len() as u64,
+        elements_total: paired.total,
         check_iters,
         element_checks,
+        rewrite_time,
         pair_time,
         group_time,
         verify_time,
     })
 }
 
-/// Check that two analysis outputs agree on every element of every named
-/// array under the default options: all elements checked, no numeric
-/// oracle.
 pub fn check_output_equivalence(
     reference: &SymbolicOutputs,
     optimized: &SymbolicOutputs,
     arrays: &[String],
-) -> Result<EquivOutcome, EquivCheckError> {
-    check_output_equivalence_with(reference, optimized, arrays, &EquivCheckOptions::default())
-        .map(|report| report.outcome)
+    options: &EquivCheckOptions,
+) -> Result<EquivCheckReport, EquivCheckError> {
+    check_with_footprint(reference, optimized, arrays, options, Footprint::Full)
+}
+
+/// Compare `reference` against `sampled_baseline` when the caller already verified full footprints
+/// and unfolded only the sampled prefix of `sampled_baseline`.
+pub fn check_presampled_output_equivalence(
+    reference: &SymbolicOutputs,
+    sampled_baseline: &SymbolicOutputs,
+    arrays: &[String],
+    options: &EquivCheckOptions,
+) -> Result<EquivCheckReport, EquivCheckError> {
+    check_with_footprint(
+        reference,
+        sampled_baseline,
+        arrays,
+        options,
+        Footprint::PreSampled,
+    )
+}
+
+fn check_with_footprint(
+    reference: &SymbolicOutputs,
+    optimized: &SymbolicOutputs,
+    arrays: &[String],
+    options: &EquivCheckOptions,
+    footprint: Footprint,
+) -> Result<EquivCheckReport, EquivCheckError> {
+    info!("[equivalence] checking arrays {}", arrays.join(", "));
+    let start = Instant::now();
+    let result = run_equivalence_check(reference, optimized, arrays, options, footprint);
+    let elapsed = start.elapsed().as_secs_f64();
+    match &result {
+        Ok(report) => match &report.outcome {
+            EquivOutcome::Equivalent => {
+                info!(
+                    "[equivalence] {}, proved equivalent in {elapsed:.3}s",
+                    report.coverage()
+                );
+            }
+            EquivOutcome::NotEquivalent(ineq) => {
+                info!("[equivalence] {ineq} in {elapsed:.3}s");
+            }
+        },
+        Err(error) => info!("[equivalence] {error} in {elapsed:.3}s"),
+    }
+    result
 }
 
 #[cfg(test)]
@@ -372,19 +522,17 @@ mod tests {
     use super::*;
     use revolta_expr::ExprArena;
 
-    fn output_with(arrays: &[(&str, &[u64])]) -> SymbolicOutputs {
+    fn output_with(arrays: &[(&str, &str, &[u64])]) -> SymbolicOutputs {
         let mut arena = ExprArena::new();
         let outputs = arrays
             .iter()
-            .map(|(name, indices)| {
+            .map(|(out_name, src_name, indices)| {
+                let sid = arena.intern_string(*src_name);
                 let elems = indices
                     .iter()
-                    .map(|&i| {
-                        let sid = arena.intern_string(*name);
-                        (i, arena.input_element(sid, i))
-                    })
+                    .map(|&i| (i, arena.input_element(sid, i)))
                     .collect();
-                (name.to_string(), elems)
+                (out_name.to_string(), elems)
             })
             .collect();
         SymbolicOutputs { arena, outputs }
@@ -394,163 +542,118 @@ mod tests {
         names.iter().map(|n| n.to_string()).collect()
     }
 
-    /// The caller's array list is the spec: named arrays must exist on
-    /// BOTH sides, unnamed arrays on either side are ignored, and naming
-    /// nothing is an error rather than a vacuous pass.
     #[test]
-    fn paired_elements_follows_the_callers_list() {
-        let reference = output_with(&[("out", &[0, 1])]);
-        let optimized = output_with(&[("out", &[0, 1]), ("aux", &[0])]);
+    fn footprint_pairing_checks_selected_arrays_and_presampled_prefixes() {
+        let reference = output_with(&[("out", "out", &[0, 1])]);
+        let optimized = output_with(&[("out", "out", &[0, 1]), ("aux", "aux", &[0])]);
+        let default = EquivCheckOptions::default();
+        let check = |a, b, arr| check_output_equivalence(a, b, &names(arr), &default);
 
-        // Unnamed optimized-only "aux" is ignored.
-        let paired = paired_elements(&reference, &optimized, &names(&["out"])).unwrap();
-        assert_eq!(paired.len(), 1);
-        assert_eq!(paired[0].1.len(), 2);
-
-        // Naming an array absent from either side is an error.
-        assert!(paired_elements(&reference, &optimized, &names(&["aux"])).is_err());
-        assert!(paired_elements(&optimized, &reference, &names(&["out", "aux"])).is_err());
-        assert!(paired_elements(&reference, &optimized, &names(&["missing"])).is_err());
-
-        // An empty list is an error, not a vacuous pass.
-        assert!(paired_elements(&reference, &optimized, &[]).is_err());
-
-        // Differing footprints for a named array are an error.
-        let narrower = output_with(&[("out", &[0])]);
-        assert!(paired_elements(&reference, &narrower, &names(&["out"])).is_err());
-    }
-
-    /// `iterations = N` re-solves the same elements N times: the report
-    /// carries one timing per iteration, the verdict is iteration 1's, and
-    /// element counts don't multiply.
-    #[test]
-    fn iterations_time_every_solve_and_keep_one_verdict() {
-        let reference = output_with(&[("out", &[0, 1, 2])]);
-        let optimized = output_with(&[("out", &[0, 1, 2])]);
-        let options = EquivCheckOptions {
-            iterations: NonZeroUsize::new(3).unwrap(),
-            ..EquivCheckOptions::default()
-        };
-        let report =
-            check_output_equivalence_with(&reference, &optimized, &names(&["out"]), &options)
-                .unwrap();
-        assert_eq!(report.check_iters.len(), 3);
-        assert_eq!(report.check_time(), report.check_iters[0]);
-        assert_eq!(report.elements_checked, 3);
-        assert_eq!(report.elements_solved, 1);
-        assert_eq!(report.elements_total, 3);
-        assert!(matches!(report.outcome, EquivOutcome::Equivalent));
-        // Oracle off: no oracle-time bucket, rather than a zero one.
-        assert_eq!(report.verify_time, None);
-        // Per-element times: iteration 1's, of the one element solved for all three
-        // (they differ only in their inputs), summing to iteration 1's total.
         assert_eq!(
-            report
-                .element_checks
-                .iter()
-                .map(|e| (e.array.as_str(), e.index))
-                .collect::<Vec<_>>(),
-            vec![("out", 0)]
+            check(&reference, &optimized, &["out"]).unwrap().outcome,
+            EquivOutcome::Equivalent
         );
-        assert_eq!(
-            report
-                .element_checks
-                .iter()
-                .map(|e| e.check)
-                .sum::<Duration>(),
-            report.check_iters[0]
-        );
+        assert!(check(&reference, &optimized, &["aux"]).is_err());
+        assert!(check(&reference, &optimized, &[]).is_err());
 
-        // Sampling caps the per-array element count once, not per iteration, and a
-        // NotEquivalent verdict (one side reads a different input array) survives the
-        // later iterations' agreement check.
-        let mut arena = ExprArena::new();
-        let sid = arena.intern_string("other");
-        let elems: Vec<(u64, ExprId)> = (0..3).map(|i| (i, arena.input_element(sid, i))).collect();
-        let mismatched = SymbolicOutputs {
-            arena,
-            outputs: vec![("out".to_string(), elems)],
-        };
+        let shifted = output_with(&[("out", "out", &[0, 2])]);
+        assert!(check(&reference, &shifted, &["out"]).is_err());
+
+        let full = output_with(&[("a", "a", &[0, 1, 2]), ("b", "b", &[7])]);
+        let presampled = output_with(&[("a", "a", &[0, 1]), ("b", "b", &[7])]);
         let options = EquivCheckOptions {
             sample: 2,
-            iterations: NonZeroUsize::new(2).unwrap(),
-            ..EquivCheckOptions::default()
+            ..default
         };
         let report =
-            check_output_equivalence_with(&reference, &mismatched, &names(&["out"]), &options)
+            check_presampled_output_equivalence(&full, &presampled, &names(&["a", "b"]), &options)
                 .unwrap();
-        assert_eq!(report.elements_checked, 2);
-        assert_eq!(report.elements_total, 3);
-        assert_eq!(report.check_iters.len(), 2);
-        let EquivOutcome::NotEquivalent { mismatches } = report.outcome else {
-            panic!("input-element reads of different arrays must differ");
-        };
-        assert_eq!(mismatches.len(), 2);
+        assert_eq!(
+            report.coverage(),
+            EquivCoverage::Sampled {
+                checked: 3,
+                total: 4
+            }
+        );
+        assert_eq!(report.outcome, EquivOutcome::Equivalent);
     }
 
-    /// With `verify_numeric` on, the oracle's time is reported in its own
-    /// bucket (`Some` exactly when the flag is set), never folded into the
-    /// solve iterations.
     #[test]
-    fn verify_numeric_time_is_reported_separately() {
-        let reference = output_with(&[("out", &[0, 1])]);
-        let optimized = output_with(&[("out", &[0, 1])]);
+    fn multiple_iterations_and_numeric_verification_report_separately() {
+        let outputs = output_with(&[("out", "out", &[0, 1, 2])]);
         let options = EquivCheckOptions {
+            iterations: NonZeroUsize::new(3).unwrap(),
             verify_numeric: true,
             ..EquivCheckOptions::default()
         };
         let report =
-            check_output_equivalence_with(&reference, &optimized, &names(&["out"]), &options)
-                .unwrap();
-        assert!(matches!(report.outcome, EquivOutcome::Equivalent));
+            check_output_equivalence(&outputs, &outputs, &names(&["out"]), &options).unwrap();
+        assert_eq!(report.check_iters.len(), 3);
+        assert_eq!(report.elements_checked, 3);
+        assert_eq!(report.elements_solved, 1);
+        assert_eq!(report.outcome, EquivOutcome::Equivalent);
         assert!(report.verify_time.is_some());
+
+        assert!(matches!(
+            check_iteration_agreement(true, false, "out", 0, 2),
+            Err(EquivCheckError::IterationDisagreement { .. })
+        ));
     }
 
-    /// `sampled_elements` is the one definition of which elements get
-    /// checked: each array's prefix, capped per array, in `paired` order.
     #[test]
-    fn sampled_elements_takes_each_arrays_prefix() {
-        let reference = output_with(&[("a", &[0, 1, 2]), ("b", &[7])]);
-        let optimized = output_with(&[("a", &[0, 1, 2]), ("b", &[7])]);
-        let paired = paired_elements(&reference, &optimized, &names(&["a", "b"])).unwrap();
-
-        let all = sampled_elements(&paired, 0);
-        assert_eq!(
-            all.iter().map(|&(n, i, _, _)| (n, i)).collect::<Vec<_>>(),
-            vec![("a", 0), ("a", 1), ("a", 2), ("b", 7)]
-        );
-
-        let capped = sampled_elements(&paired, 2);
-        assert_eq!(
-            capped
-                .iter()
-                .map(|&(n, i, _, _)| (n, i))
-                .collect::<Vec<_>>(),
-            vec![("a", 0), ("a", 1), ("b", 7)]
-        );
-    }
-
-    /// The determinism guard: agreeing iterations pass, a flipped verdict is a hard error naming
-    /// the element and iteration. Exercised directly, since deterministic canon can't disagree.
-    #[test]
-    fn iteration_agreement_guard() {
-        assert!(check_iteration_agreement(true, true, "out", 7, 2).is_ok());
-        assert!(check_iteration_agreement(false, false, "out", 7, 3).is_ok());
-
-        let err = check_iteration_agreement(true, false, "out", 7, 2).unwrap_err();
-        let EquivCheckError::IterationDisagreement { message } = &err else {
-            panic!("disagreement must be IterationDisagreement, got {}", err);
+    fn sampling_deduplicates_shapes_and_reports_refuted_elements() {
+        let reference = output_with(&[("out", "out", &[0, 1, 2])]);
+        let mismatched = output_with(&[("out", "other", &[0, 1, 2])]);
+        let options = EquivCheckOptions {
+            sample: 2,
+            ..EquivCheckOptions::default()
         };
-        assert!(message.contains("'out'"), "names the array: {}", message);
-        assert!(
-            message.contains("element 7"),
-            "names the element: {}",
-            message
+        let report =
+            check_output_equivalence(&reference, &mismatched, &names(&["out"]), &options).unwrap();
+        assert_eq!(report.elements_solved, 1);
+        assert_eq!(
+            report.coverage(),
+            EquivCoverage::Sampled {
+                checked: 2,
+                total: 3
+            }
         );
-        assert!(
-            message.contains("iteration 2"),
-            "names the iteration: {}",
-            message
+        assert_eq!(
+            report.outcome,
+            EquivOutcome::NotEquivalent(Inequivalence::Refuted {
+                refuted: vec![("out".to_string(), 0), ("out".to_string(), 1)],
+                unproven: vec![],
+            })
+        );
+    }
+
+    // Two elements can share the same atom-renamed shape when one side uses `SymbolicRead` with a
+    // constant index while only one element actually differs numerically.
+    #[test]
+    fn structurally_grouped_elements_confirm_refutation_individually() {
+        let left = output_with(&[("out", "out", &[0, 1])]);
+        let right = revolta_expr::text::read_text(
+            "revolta-expr 2\n\
+             n0 = int 0\n\
+             n1 = read \"out\" n0\n\
+             out \"out\" 0 n1\n\
+             out \"out\" 1 n1\n",
+        )
+        .unwrap();
+
+        let report = check_output_equivalence(
+            &left,
+            &right,
+            &names(&["out"]),
+            &EquivCheckOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            report.outcome,
+            EquivOutcome::NotEquivalent(Inequivalence::Refuted {
+                refuted: vec![("out".to_string(), 1)],
+                unproven: vec![("out".to_string(), 0)],
+            })
         );
     }
 }

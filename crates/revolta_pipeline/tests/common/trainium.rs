@@ -1,10 +1,6 @@
-//! A fixture's kernel, checked against its expected renderings beside `tests/trainium/<name>.py`:
-//! `<name>.ast` and `<name>.ir` the parsed and lowered kernel as `Display` renders them,
-//! `<name>.out` its run's written elements, and for `FOOTPRINTS` fixtures `<name>.footprints`
-//! each instruction's accesses. `REVOLTA_BLESS=1` rewrites them, never `<name>.expected`:
-//! the written elements derived from the kernel's math, not from a run. Before its outputs
-//! are compared, a `success/` fixture's graph must be `Verified` under
-//! `OrderingPolicy::BASELINE`, and a `check_failure/` fixture's `Rejected`.
+//! Shared Trainium/NKI test helpers: fixture loading, CPython-trace parity checks,
+//! lowering/evaluation helpers, and snapshot comparisons (`REVOLTA_BLESS=1` rewrites `.ast`,
+//! `.ir`, `.out`, and `.footprints`, never `.expected`).
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -28,9 +24,6 @@ use revolta_trainium_analysis::{
     evaluate, footprints, lower_kernel, record_graph,
 };
 
-/// The fixtures whose footprints are snapshotted: every race fixture (`check_failure/`),
-/// the race-free `sequential_carried`, `affine_matmul_accumulate` and `affine_vector_sum`, and
-/// one per kind of location (placed tiles, access patterns, gathers, loops).
 const FOOTPRINTS: &[&str] = &[
     "success/affine_vector_sum",
     "success/sequential_carried",
@@ -41,28 +34,11 @@ const FOOTPRINTS: &[&str] = &[
     "success/loop_origins",
 ];
 
-fn snapshots_footprints(name: &str) -> bool {
-    name.starts_with("check_failure/") || FOOTPRINTS.contains(&name)
-}
-
-/// Parse, lower and run kernel `kernel` of `tests/trainium/<name>.py` for a call with
-/// parameter `shapes`, comparing each stage's result with its file; `.out` holds one
-/// `array[index] = expr` line per written element.
-pub fn check(name: &str, kernel: &str, shapes: &[(&str, &[u64])]) {
-    check_importing(name, kernel, &[], shapes);
-}
-
-/// `check` for a fixture that imports from `modules`, each a `<module>.py` beside it.
-pub fn check_importing(name: &str, kernel: &str, modules: &[&str], shapes: &[(&str, &[u64])]) {
-    check_call(name, kernel, modules, &KernelCall::new(shapes));
-}
-
-/// `check_importing` for `call`, which may give dtypes and tile sizes too.
-pub fn check_call(name: &str, kernel: &str, modules: &[&str], call: &KernelCall) {
-    let fixture = fixtures().join(name);
-    let (_, lowered) = lower_call(name, kernel, modules, call);
-    if snapshots_footprints(name) {
-        compare(
+pub fn fixture_check(name: &str, modules: &[&str], call: &KernelCall) {
+    let fixture = fixtures_dir().join(name);
+    let lowered = lowering_check(name, "kernel", modules, call);
+    if name.starts_with("check_failure/") || FOOTPRINTS.contains(&name) {
+        compare_snapshot(
             fixture.with_extension("footprints"),
             render_footprints(&lowered),
         );
@@ -71,116 +47,195 @@ pub fn check_call(name: &str, kernel: &str, modules: &[&str], call: &KernelCall)
     let run = evaluate(&lowered);
     let graph = record_graph(&lowered, OrderingPolicy::BASELINE, &Execution::of(&run));
     let report = check_graph(&graph);
-    match (Folder::of(name), report.conclusion()) {
-        (Folder::Success, GraphConclusion::Verified)
-        | (Folder::CheckFailure, GraphConclusion::Rejected) => {}
-        (folder, conclusion) => {
-            panic!("{name}: a {folder:?} fixture concluded {conclusion:?}: {report:#?}")
-        }
-    }
+    let expected = match name.split('/').next() {
+        Some("success") => GraphConclusion::Verified,
+        Some("check_failure") => GraphConclusion::Rejected,
+        _ => panic!("{name}: checked fixtures live in success/ or check_failure/"),
+    };
+    assert_eq!(
+        report.conclusion(),
+        expected,
+        "{name}: unexpected graph conclusion: {report:#?}"
+    );
 
     let outputs = run
         .unwrap_or_else(|e| panic!("{name}: {e}"))
-        .lower()
+        .lower(revolta_expr::Lowering::Folded)
         .unwrap();
     let mut rendered = String::new();
     for (array, elements) in &outputs.outputs {
         for &(index, value) in elements {
-            let expr = outputs.arena.display_expr(value);
-            writeln!(rendered, "{array}[{index}] = {expr}").unwrap();
+            writeln!(
+                rendered,
+                "{array}[{index}] = {}",
+                outputs.arena.display_expr(value)
+            )
+            .unwrap();
         }
     }
-    compare(fixture.with_extension("out"), rendered.clone());
-    compare_with_expected(fixture.with_extension("expected"), &rendered);
+    compare_snapshot(fixture.with_extension("out"), rendered.clone());
+    compare_file(&fixture.with_extension("expected"), &rendered, false);
 }
 
-/// The outcome folder a fixture is in, which fixes the graph conclusion `check_call` requires
-/// under `OrderingPolicy::BASELINE`.
-#[derive(Debug, Clone, Copy)]
-enum Folder {
-    Success,
-    CheckFailure,
-}
-
-impl Folder {
-    fn of(name: &str) -> Folder {
-        match name.split('/').next() {
-            Some("success") => Folder::Success,
-            Some("check_failure") => Folder::CheckFailure,
-            _ => panic!("{name}: checked fixtures live in success/ or check_failure/"),
-        }
-    }
-}
-
-/// Parse and lower kernel `kernel` of `tests/trainium/<name>.py`, which imports from
-/// `modules`, comparing the two stages' results with `<name>.ast` and `<name>.ir`.
-pub fn check_lowering(
-    name: &str,
-    kernel: &str,
-    modules: &[&str],
-    shapes: &[(&str, &[u64])],
-) -> (Kernel, LoweredKernel) {
-    lower_call(name, kernel, modules, &KernelCall::new(shapes))
-}
-
-fn lower_call(
+pub fn lowering_check(
     name: &str,
     kernel: &str,
     modules: &[&str],
     call: &KernelCall,
-) -> (Kernel, LoweredKernel) {
-    let fixture = fixtures().join(name);
+) -> LoweredKernel {
+    let fixture = fixtures_dir().join(name);
     let source = std::fs::read_to_string(fixture.with_extension("py")).unwrap();
-    let sources: Vec<(String, String)> = modules
+    let owned_modules: Vec<(String, String)> = modules
         .iter()
         .map(|module| {
             let path = fixture.with_file_name(format!("{module}.py"));
-            let source = std::fs::read_to_string(&path)
+            let text = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-            let name = path.file_stem().unwrap().to_str().unwrap().to_string();
-            (name, source)
+            let stem = path.file_stem().unwrap().to_str().unwrap().to_string();
+            (stem, text)
         })
         .collect();
-    let sources: Vec<(&str, &str)> = sources
+    let module_refs: Vec<(&str, &str)> = owned_modules
         .iter()
-        .map(|(name, source)| (name.as_str(), source.as_str()))
+        .map(|(n, s)| (n.as_str(), s.as_str()))
         .collect();
 
-    let parsed = parse::parse_kernel_for_call(&source, &sources, kernel, call)
+    let parsed = parse::parse_kernel_for_call(&source, &module_refs, kernel, call)
         .unwrap_or_else(|e| panic!("{name}: {e}"));
     assert_traced_matches(&fixture.with_extension("py"), kernel, call, &parsed);
     let lowered = lower_kernel(&parsed).unwrap_or_else(|e| panic!("{name}: {e}"));
     let base = fixture.with_file_name(match kernel {
-        "kernel" => name.rsplit('/').next().unwrap().to_string(),
-        kernel => kernel.to_string(),
+        "kernel" => name.rsplit('/').next().unwrap(),
+        kernel => kernel,
     });
-    compare(base.with_extension("ast"), parsed.to_string());
-    compare(base.with_extension("ir"), lowered.to_string());
-    (parsed, lowered)
+    compare_snapshot(base.with_extension("ast"), parsed.to_string());
+    compare_snapshot(base.with_extension("ir"), lowered.to_string());
+    lowered
 }
 
-/// `parse_kernel` that also requires the kernel traced under CPython to match.
-pub fn parse_kernel(
-    source: &str,
-    name: &str,
-    shapes: &[(&str, &[u64])],
-) -> Result<Kernel, ParseError> {
-    parse_kernel_for_call(source, &[], name, &KernelCall::new(shapes))
+pub fn compare_snapshot(expected_path: PathBuf, actual: String) {
+    print!("{actual}");
+    compare_file(&expected_path, &actual, true);
 }
 
-/// `parse_kernel_with_modules` that also requires the kernel traced under CPython to match.
-pub fn parse_kernel_with_modules(
+pub fn fixtures_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/trainium")
+}
+
+pub fn fixture_input(path: &str) -> KernelInput {
+    KernelInput {
+        kernel_path: fixtures_dir().join(path),
+        kernel_name: None,
+        launch_source: LaunchSource::None,
+    }
+}
+
+pub fn fixture_source(name: &str) -> String {
+    let path = fixtures_dir().join(name).with_extension("py");
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+pub fn nki_sample_source(name: &str) -> String {
+    fixture_source(&format!("success/nki_samples/{name}"))
+}
+
+pub const fn reduced_tiles(pmax: u64, gemm_moving_fmax: u64) -> TileSizes {
+    TileSizes {
+        pmax,
+        gemm_stationary_fmax: pmax,
+        gemm_moving_fmax,
+        sbuf_fmax_bytes: TileSizes::HARDWARE.sbuf_fmax_bytes,
+    }
+}
+
+// Replace hardcoded 512 sequence-length assertions so tiled attention runs with smaller tiles.
+pub fn tileable_attention_kernels() -> String {
+    nki_sample_source("attention_kernels")
+        .replace("assert seqlen_q >= 512", "assert seqlen_q >= FMAX_MOVING")
+}
+
+// Replace v3's hardcoded 512 sequence tile size so it splits across smaller tiles.
+pub fn tileable_mamba_kernels() -> String {
+    nki_sample_source("mamba_nki_kernels").replace(
+        "seq_len_fsize = 512\n",
+        "seq_len_fsize = nl.tile_size.gemm_moving_fmax\n",
+    )
+}
+
+pub fn lower_sample(
     source: &str,
     modules: &[(&str, &str)],
-    name: &str,
-    shapes: &[(&str, &[u64])],
-) -> Result<Kernel, ParseError> {
-    parse_kernel_for_call(source, modules, name, &KernelCall::new(shapes))
+    kernel: &str,
+    call: &KernelCall,
+) -> LoweredKernel {
+    let parsed = parse_and_trace_kernel(source, modules, kernel, call)
+        .unwrap_or_else(|e| panic!("{kernel}: {e}"));
+    lower_kernel(&parsed).unwrap_or_else(|e| panic!("{kernel}: {e}"))
 }
 
-/// `parse_kernel_for_call` that also requires the kernel traced under CPython to match:
-/// `source` and `modules` are written to a fresh directory, each module as `<name>.py`.
-pub fn parse_kernel_for_call(
+pub fn lower_attention(
+    source: &str,
+    kernel: &str,
+    tile_sizes: TileSizes,
+    shape: &[u64],
+) -> LoweredKernel {
+    // v10 sizes its manual SBUF allocations for bfloat16 inputs.
+    let dtype = if kernel == "attn_fwd_v10" {
+        "bfloat16"
+    } else {
+        "float32"
+    };
+    let shapes = [("q", shape), ("k", shape), ("v", shape)];
+    let dtypes = [("q", dtype), ("k", dtype), ("v", dtype)];
+    let call = KernelCall {
+        dtypes: &dtypes,
+        tile_sizes,
+        ..KernelCall::new(&shapes)
+    };
+    let utils = nki_sample_source("attention_kernel_utils");
+    lower_sample(
+        source,
+        &[("attention_kernel_utils", utils.as_str())],
+        kernel,
+        &call,
+    )
+}
+
+pub fn lower_mamba(
+    source: &str,
+    kernel: &str,
+    tile_sizes: TileSizes,
+    [batch, channels, seq_len, state]: [u64; 4],
+) -> LoweredKernel {
+    let (sequence, a, by_state): (&[u64], &[u64], &[u64]) = (
+        &[batch, channels, seq_len],
+        &[channels, state],
+        &[batch, state, seq_len],
+    );
+    let shapes = [
+        ("delta", sequence),
+        ("u", sequence),
+        ("A", a),
+        ("B", by_state),
+        ("C", by_state),
+    ];
+    let dtypes = ["delta", "u", "A", "B", "C"].map(|param| (param, "float32"));
+    let call = KernelCall {
+        dtypes: &dtypes,
+        tile_sizes,
+        ..KernelCall::new(&shapes)
+    };
+    lower_sample(source, &[], kernel, &call)
+}
+
+pub fn eval_kernel(lowered: &LoweredKernel) -> SymbolicOutputs {
+    evaluate(lowered)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap()
+}
+
+fn parse_and_trace_kernel(
     source: &str,
     modules: &[(&str, &str)],
     name: &str,
@@ -204,7 +259,63 @@ pub fn parse_kernel_for_call(
     Ok(parsed)
 }
 
-pub fn tracer() -> Tracer {
+fn compare_file(path: &Path, actual: &str, allow_bless: bool) {
+    if allow_bless && std::env::var_os("REVOLTA_BLESS").is_some_and(|v| v == "1") {
+        std::fs::write(path, actual).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+        return;
+    }
+
+    let hint = if allow_bless {
+        " (rerun with REVOLTA_BLESS=1 to accept)"
+    } else {
+        " (REVOLTA_BLESS does not rewrite .expected)"
+    };
+    let expected = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("read {}: {e}{hint}", path.display()));
+    assert!(
+        actual == expected,
+        "output differs from {}{hint}\n--- expected\n{expected}--- actual\n{actual}",
+        path.display()
+    );
+}
+
+fn render_footprints(kernel: &LoweredKernel) -> String {
+    let mut out = String::new();
+    for (instr, accesses) in footprints(kernel).iter() {
+        let rendered: Vec<String> = accesses
+            .iter()
+            .map(|access: &Access| {
+                let mode = match access.mode {
+                    Mode::Read => "read".to_string(),
+                    Mode::Write => "write".to_string(),
+                    Mode::Accumulate(Reducer::Matmul) => "accumulate(matmul)".to_string(),
+                    Mode::Accumulate(Reducer::Elementwise(op)) => {
+                        format!("accumulate({})", op.name())
+                    }
+                };
+                let runs: Vec<String> = access
+                    .runs
+                    .iter()
+                    .map(|run| match access.location {
+                        Location::Placed(_) => format!(
+                            "p{}:{}..{}",
+                            run.start / PARTITION_STRIDE,
+                            run.start % PARTITION_STRIDE,
+                            run.end - run.start / PARTITION_STRIDE * PARTITION_STRIDE
+                        ),
+                        Location::Elements(_) => format!("{}..{}", run.start, run.end),
+                    })
+                    .collect();
+                let name = &kernel.tensors[access.tensor].name;
+                format!("{mode} {name}[{}]", runs.join(", "))
+            })
+            .collect();
+        writeln!(out, "{}: {}", instr.0, rendered.join("; ")).unwrap();
+    }
+    out
+}
+
+fn tracer() -> Tracer {
     static PYTHON: OnceLock<PathBuf> = OnceLock::new();
     Tracer::new(PYTHON.get_or_init(|| {
         let venv =
@@ -227,10 +338,8 @@ pub fn tracer() -> Tracer {
     }))
 }
 
-/// Kernel `kernel` of `file` traced under CPython for `call` must be `parsed`, up to the
-/// names of the tensors it declares (all but the one it returns) and its plain Python
-/// loops, which the tracer cannot see and which order nothing (`LoopKind::Python`).
-pub fn assert_traced_matches(file: &Path, kernel: &str, call: &KernelCall, parsed: &Kernel) {
+// Traced AST must match parsed AST up to declared tensor names and Python loops.
+fn assert_traced_matches(file: &Path, kernel: &str, call: &KernelCall, parsed: &Kernel) {
     let traced = tracer()
         .trace(file, &[], kernel, call)
         .unwrap_or_else(|e| panic!("{}: tracing `{kernel}`: {e}", file.display()));
@@ -242,9 +351,6 @@ pub fn assert_traced_matches(file: &Path, kernel: &str, call: &KernelCall, parse
     );
 }
 
-/// `kernel` with its declared tensors but the returned one renamed `t0`, `t1`, ... in
-/// declaration order, its Python loops dropped, and its loops and `no_reorder` blocks
-/// renumbered in order of first appearance.
 fn canonical(kernel: &Kernel) -> Kernel {
     let mut names = BTreeMap::new();
     for statement in &kernel.body {
@@ -356,227 +462,4 @@ fn rename_operand(operand: &Operand, rename: &impl Fn(&TensorName) -> TensorName
         },
         other => other,
     }
-}
-
-/// One line per instruction: each access's mode, tensor and runs, a placed tile's as
-/// `p<partition>:<bytes>`, any other's as element offsets.
-fn render_footprints(kernel: &LoweredKernel) -> String {
-    let mut out = String::new();
-    for (instr, accesses) in footprints(kernel).iter() {
-        let rendered: Vec<String> = accesses
-            .iter()
-            .map(|access: &Access| {
-                let mode = match access.mode {
-                    Mode::Read => "read".to_string(),
-                    Mode::Write => "write".to_string(),
-                    Mode::Accumulate(Reducer::Matmul) => "accumulate(matmul)".to_string(),
-                    Mode::Accumulate(Reducer::Elementwise(op)) => {
-                        format!("accumulate({})", op.name())
-                    }
-                };
-                let runs: Vec<String> = access
-                    .runs
-                    .iter()
-                    .map(|run| match access.location {
-                        Location::Placed(_) => format!(
-                            "p{}:{}..{}",
-                            run.start / PARTITION_STRIDE,
-                            run.start % PARTITION_STRIDE,
-                            run.end - run.start / PARTITION_STRIDE * PARTITION_STRIDE
-                        ),
-                        Location::Elements(_) => format!("{}..{}", run.start, run.end),
-                    })
-                    .collect();
-                let name = &kernel.tensors[access.tensor].name;
-                format!("{mode} {name}[{}]", runs.join(", "))
-            })
-            .collect();
-        writeln!(out, "{}: {}", instr.0, rendered.join("; ")).unwrap();
-    }
-    out
-}
-
-/// The source of `tests/trainium/<name>.py`.
-pub fn source(name: &str) -> String {
-    let path = fixtures().join(name).with_extension("py");
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
-}
-
-pub fn sample(name: &str) -> String {
-    source(&format!("success/nki_samples/{name}"))
-}
-
-pub fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/trainium")
-}
-
-pub fn fixture_input(path: &str) -> KernelInput {
-    KernelInput {
-        kernel_path: fixtures().join(path),
-        kernel_name: None,
-        launch_source: LaunchSource::None,
-    }
-}
-
-pub const fn reduced_tiles(pmax: u64, gemm_moving_fmax: u64) -> TileSizes {
-    TileSizes {
-        pmax,
-        gemm_stationary_fmax: pmax,
-        gemm_moving_fmax,
-        sbuf_fmax_bytes: TileSizes::HARDWARE.sbuf_fmax_bytes,
-    }
-}
-
-pub fn lower_sample(
-    source: &str,
-    modules: &[(&str, &str)],
-    kernel: &str,
-    call: &KernelCall,
-) -> LoweredKernel {
-    let parsed = parse_kernel_for_call(source, modules, kernel, call)
-        .unwrap_or_else(|e| panic!("{kernel}: {e}"));
-    lower_kernel(&parsed).unwrap_or_else(|e| panic!("{kernel}: {e}"))
-}
-
-pub fn eval_call(
-    source: &str,
-    modules: &[(&str, &str)],
-    kernel: &str,
-    call: &KernelCall,
-) -> SymbolicOutputs {
-    evaluate(&lower_sample(source, modules, kernel, call))
-        .unwrap()
-        .lower()
-        .unwrap()
-}
-
-pub fn eval_fixture(name: &str, shapes: &[(&str, &[u64])]) -> SymbolicOutputs {
-    let kernel_source = source(&format!("success/{name}"));
-    eval_call(&kernel_source, &[], "kernel", &KernelCall::new(shapes))
-}
-
-// Replace hardcoded 512 sequence-length assertions so tiled attention runs with smaller tiles.
-pub fn tileable_attention_kernels() -> String {
-    let kernels = sample("attention_kernels");
-    kernels.replace("assert seqlen_q >= 512", "assert seqlen_q >= FMAX_MOVING")
-}
-
-pub fn lower_attention(
-    source: &str,
-    kernel: &str,
-    tile_sizes: TileSizes,
-    shape: &[u64],
-) -> LoweredKernel {
-    // v10 sizes its manual SBUF allocations for bfloat16 inputs.
-    let dtype = if kernel == "attn_fwd_v10" {
-        "bfloat16"
-    } else {
-        "float32"
-    };
-    let shapes = [("q", shape), ("k", shape), ("v", shape)];
-    let dtypes = [("q", dtype), ("k", dtype), ("v", dtype)];
-    let call = KernelCall {
-        dtypes: &dtypes,
-        tile_sizes,
-        ..KernelCall::new(&shapes)
-    };
-    let utils = sample("attention_kernel_utils");
-    let modules = [("attention_kernel_utils", utils.as_str())];
-    lower_sample(source, &modules, kernel, &call)
-}
-
-pub fn eval_attention(
-    source: &str,
-    kernel: &str,
-    tile_sizes: TileSizes,
-    shape: &[u64],
-) -> SymbolicOutputs {
-    evaluate(&lower_attention(source, kernel, tile_sizes, shape))
-        .unwrap()
-        .lower()
-        .unwrap()
-}
-
-// Replace v3's hardcoded 512 sequence tile size so it splits across smaller tiles.
-pub fn tileable_mamba_kernels() -> String {
-    sample("mamba_nki_kernels").replace(
-        "seq_len_fsize = 512\n",
-        "seq_len_fsize = nl.tile_size.gemm_moving_fmax\n",
-    )
-}
-
-pub fn lower_mamba(
-    source: &str,
-    kernel: &str,
-    tile_sizes: TileSizes,
-    [batch, channels, seq_len, state]: [u64; 4],
-) -> LoweredKernel {
-    let (sequence, a, by_state): (&[u64], &[u64], &[u64]) = (
-        &[batch, channels, seq_len],
-        &[channels, state],
-        &[batch, state, seq_len],
-    );
-    let shapes = [
-        ("delta", sequence),
-        ("u", sequence),
-        ("A", a),
-        ("B", by_state),
-        ("C", by_state),
-    ];
-    let dtypes = ["delta", "u", "A", "B", "C"].map(|param| (param, "float32"));
-    let call = KernelCall {
-        dtypes: &dtypes,
-        tile_sizes,
-        ..KernelCall::new(&shapes)
-    };
-    lower_sample(source, &[], kernel, &call)
-}
-
-pub fn eval_mamba(
-    source: &str,
-    kernel: &str,
-    tile_sizes: TileSizes,
-    dims: [u64; 4],
-) -> SymbolicOutputs {
-    evaluate(&lower_mamba(source, kernel, tile_sizes, dims))
-        .unwrap()
-        .lower()
-        .unwrap()
-}
-
-fn compare_with_expected(expected_path: PathBuf, actual: &str) {
-    let expected = std::fs::read_to_string(&expected_path)
-        .unwrap_or_else(|e| panic!("read {}: {e}", expected_path.display()));
-
-    assert!(
-        actual == expected,
-        "outputs differ from {}, which REVOLTA_BLESS does not rewrite\n\
-         --- expected\n{expected}--- actual\n{actual}",
-        expected_path.display()
-    );
-}
-
-/// `actual` against the file at `expected_path`; `REVOLTA_BLESS=1` rewrites it.
-pub fn compare(expected_path: PathBuf, actual: String) {
-    print!("{actual}");
-
-    if std::env::var_os("REVOLTA_BLESS").is_some_and(|v| v == "1") {
-        std::fs::write(&expected_path, &actual)
-            .unwrap_or_else(|e| panic!("write {}: {e}", expected_path.display()));
-        return;
-    }
-
-    let expected = std::fs::read_to_string(&expected_path).unwrap_or_else(|e| {
-        panic!(
-            "read {}: {e} (rerun with REVOLTA_BLESS=1 to create it)",
-            expected_path.display()
-        )
-    });
-
-    assert!(
-        actual == expected,
-        "rendering differs from {} (rerun with REVOLTA_BLESS=1 to accept)\n\
-         --- expected\n{expected}--- actual\n{actual}",
-        expected_path.display()
-    );
 }

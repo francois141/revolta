@@ -150,10 +150,11 @@ pub fn to_lean(
         let candidate_elements = find_output_elements(candidate, Side::Candidate, array)?;
         let baseline_elements = find_output_elements(baseline, Side::Baseline, array)?;
 
-        let candidate_indices = candidate_elements.iter().map(|(index, _)| index);
-        let baseline_indices = baseline_elements.iter().map(|(index, _)| index);
-
-        if !candidate_indices.eq(baseline_indices) {
+        if !candidate_elements
+            .iter()
+            .map(|&(i, _)| i)
+            .eq(baseline_elements.iter().map(|&(i, _)| i))
+        {
             return Err(LeanError::IndexMismatch {
                 array: array.clone(),
             });
@@ -275,13 +276,7 @@ fn find_output_elements<'a>(
     side: Side,
     array: &str,
 ) -> Result<&'a [(u64, ExprId)], LeanError> {
-    for (name, elements) in &outputs.outputs {
-        if name == array {
-            return Ok(elements);
-        }
-    }
-
-    Err(LeanError::MissingArray {
+    outputs.array(array).ok_or_else(|| LeanError::MissingArray {
         side,
         array: array.to_string(),
     })

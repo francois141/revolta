@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use pyo3::prelude::*;
 use revolta_lean::{ClaudeCode, ToolServer};
-use revolta_pipeline::{CanonicalBackend, LeanBackend, LeanProver};
+use revolta_pipeline::{CanonicalBackend, EquivCheckOptions, LeanBackend, LeanProver};
 
 use crate::error::to_revolta_error;
 
@@ -50,13 +50,14 @@ pub(crate) fn parse_solver_backend(
         "lean" if has_canonical_options => Err(to_revolta_error(
             "sample, verify_numeric and rewrites need backend=\"canonical\"",
         )),
-        "canonical" => {
-            let solver = CanonicalBackend::default()
-                .with_sample(canonical.sample)
-                .with_numeric_verification(canonical.verify_numeric)
-                .with_activation_rewrites(canonical.rewrites);
-            Ok(SolverBackend::Canonical(solver))
-        }
+        "canonical" => Ok(SolverBackend::Canonical(CanonicalBackend {
+            options: EquivCheckOptions {
+                sample: canonical.sample,
+                verify_numeric: canonical.verify_numeric,
+                rewrite: canonical.rewrites,
+                ..EquivCheckOptions::default()
+            },
+        })),
         "lean" => build_lean_backend(py, lean).map(|solver| SolverBackend::Lean(Box::new(solver))),
         other => Err(to_revolta_error(format!(
             "backend `{other}` is not \"canonical\" or \"lean\""

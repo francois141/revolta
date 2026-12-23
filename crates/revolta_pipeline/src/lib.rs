@@ -26,7 +26,7 @@ pub use input::{KernelInput, LaunchSource, SpecInput, SpecSource};
 
 pub use backend::{
     CanonicalBackend, CanonicalCheckError, CanonicalCoverage, CanonicalSolution, Element,
-    LeanBackend, LeanProver, LeanSolution, check_equivalence,
+    EquivCheckOptions, Inequivalence, LeanBackend, LeanProver, LeanSolution, check_equivalence,
 };
 pub use revolta_lean::LeanModule;
 

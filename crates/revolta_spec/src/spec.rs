@@ -491,13 +491,11 @@ pub fn unfold(specs: &[OutputSpec], env: &SpecEnv, sample: u64) -> Result<FullOu
                 found: spec.vars.len(),
             });
         }
-        let limit = match sample {
-            0 => spec.shape.size(),
-            n => spec.shape.size().min(n),
-        } as usize;
+        let shape_len = usize::try_from(spec.shape.size()).unwrap_or(usize::MAX);
+        let limit = revolta_expr::outputs::sample_limit(shape_len, sample);
         let mut elems = Vec::with_capacity(limit);
         for idx in spec.shape.indices() {
-            if sample > 0 && elems.len() >= limit {
+            if elems.len() >= limit {
                 break;
             }
             let bindings: Bindings = spec

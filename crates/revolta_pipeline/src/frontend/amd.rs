@@ -1,6 +1,6 @@
 //! Execute workgroup 0 of an AMD gfx950 kernel and record its event graph.
 
-use revolta_amd_analysis::frontend::parse::parse_kernel;
+use revolta_amd_analysis::frontend::parse::{kernel_names, parse_kernel};
 use revolta_amd_analysis::{AmdAnalysisConfig, Terminal, analyze};
 use revolta_common::logging::info;
 use revolta_common::timing::timed;
@@ -15,7 +15,7 @@ pub(super) fn execute(
     launch: &Map<String, Value>,
 ) -> Result<KernelExecution, FrontendFailure> {
     let config = AmdAnalysisConfig::from_launch(launch).map_err(FrontendError::Launch)?;
-    let selected_kernel = select_kernel_name(kernel, || parse_kernel_descriptors(source))?;
+    let selected_kernel = select_kernel_name(kernel, || kernel_names(source))?;
 
     let (parsed_kernel, parse) = timed(|| parse_kernel(source, &selected_kernel));
     let parsed_kernel = parsed_kernel.map_err(|message| FrontendFailure::Parse {
@@ -63,14 +63,4 @@ pub(super) fn execute(
         parse,
         execute,
     })
-}
-
-fn parse_kernel_descriptors(source: &str) -> Vec<String> {
-    source
-        .lines()
-        .filter_map(|line| {
-            let (directive, name) = line.trim().split_once(char::is_whitespace)?;
-            (directive == ".amdhsa_kernel").then(|| name.trim().to_string())
-        })
-        .collect()
 }

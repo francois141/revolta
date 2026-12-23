@@ -17,7 +17,7 @@ fn lowered_placement_error(
     shapes: &[(&str, &[u64])],
 ) -> Result<revolta_trainium_analysis::LoweredKernel, LowerError> {
     let parsed = parse_kernel(
-        &common::trainium::source("execution_error/placement_errors"),
+        &common::trainium::fixture_source("execution_error/placement_errors"),
         kernel,
         shapes,
     )
@@ -64,7 +64,7 @@ fn placing_some_tiles_but_not_others_is_an_error() {
 #[test]
 fn a_placed_tile_past_the_end_of_its_buffer_is_an_error() {
     let error = parse_kernel(
-        &common::trainium::source("execution_error/placement_errors"),
+        &common::trainium::fixture_source("execution_error/placement_errors"),
         "overflowing_psum",
         &[("a", &[2, 4])],
     )
@@ -78,7 +78,7 @@ fn a_placed_tile_past_the_end_of_its_buffer_is_an_error() {
 // widening the parsed copy's source to a shape `row` does not broadcast to.
 #[test]
 fn broadcasting_to_an_incompatible_shape_is_an_error() {
-    let source = common::trainium::source("check_failure/scan");
+    let source = common::trainium::fixture_source("check_failure/scan");
     let shapes: [(&str, &[u64]); 3] = [("a", &[2, 3]), ("b", &[1, 3]), ("c", &[2, 1])];
     let mut parsed = parse_kernel(&source, "kernel", &shapes).unwrap();
     let mut widened = 0;
@@ -103,7 +103,7 @@ fn broadcasting_to_an_incompatible_shape_is_an_error() {
 }
 /// The error lowering `kernel` of `pattern_errors.py` gives, for `a` of `shape`.
 fn pattern_error(kernel: &str, shape: &[u64]) -> StatementError {
-    let source = common::trainium::source("execution_error/pattern_errors");
+    let source = common::trainium::fixture_source("execution_error/pattern_errors");
     let parsed = parse_kernel(&source, kernel, &[("a", shape)]).unwrap();
     match lower_kernel(&parsed).unwrap_err() {
         LowerError::Statement { error, .. } => error,
@@ -144,7 +144,7 @@ fn lowered_indirect_error(
     kernel: &str,
     call: &KernelCall,
 ) -> Result<revolta_trainium_analysis::LoweredKernel, LowerError> {
-    let source = common::trainium::source("execution_error/indirect_errors");
+    let source = common::trainium::fixture_source("execution_error/indirect_errors");
     let parsed = parse_kernel_for_call(&source, &[], kernel, call).unwrap();
     lower_kernel(&parsed)
 }
@@ -192,7 +192,7 @@ fn a_gather_offset_outside_its_data_or_not_concrete_is_an_error() {
 }
 #[test]
 fn contents_not_matching_their_tensor_are_an_error() {
-    let source = common::trainium::source("execution_error/indirect_errors");
+    let source = common::trainium::fixture_source("execution_error/indirect_errors");
     let shapes: [(&str, &[u64]); 2] = [("a", &[16, 4]), ("idx", &[16, 1])];
     for (contents, message) in [
         (
@@ -264,7 +264,7 @@ fn gathers_the_docs_do_not_define_are_errors() {
 #[test]
 fn a_transpose_whose_moving_operand_is_not_the_identity_is_an_error() {
     let parsed = parse_kernel(
-        &common::trainium::source("execution_error/transpose_errors"),
+        &common::trainium::fixture_source("execution_error/transpose_errors"),
         "moving_not_identity",
         &[("a", &[2, 3]), ("out", &[3, 2])],
     )

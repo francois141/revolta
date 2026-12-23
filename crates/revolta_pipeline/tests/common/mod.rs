@@ -219,7 +219,7 @@ pub fn run_kernel(
                 verified.graph
             );
             Ok(Completed {
-                exprs: exprs.lower().unwrap(),
+                exprs: exprs.lower(revolta_expr::Lowering::Folded).unwrap(),
                 stats: parts.stats,
             })
         }

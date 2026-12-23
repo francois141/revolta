@@ -5,7 +5,7 @@
 
 use crate::common;
 
-use revolta_equivalence::check_output_equivalence;
+use revolta_equivalence::{EquivCheckOptions, check_output_equivalence};
 use revolta_graph::{Deadlock, GraphConclusion};
 use revolta_ptx_analysis::{
     AnalysisError, ArrayDef, ArrayKind, ClcMisuse, ClusterBarrierMisuse, EvalError, LowerError,
@@ -1340,7 +1340,8 @@ fn test_zero_over_zero_is_a_loud_equivalence_error() {
     assert_eq!(display_output(&a, "out", 0), "(0 / 0)");
     let b = run_kernel(&parse(&src), None, config).unwrap();
     let arrays: Vec<String> = a.exprs.outputs.iter().map(|(n, _)| n.clone()).collect();
-    let err = check_output_equivalence(&a.exprs, &b.exprs, &arrays).unwrap_err();
+    let err = check_output_equivalence(&a.exprs, &b.exprs, &arrays, &EquivCheckOptions::default())
+        .unwrap_err();
     assert!(
         err.to_string().contains("division"),
         "expected a division-by-zero equivalence error, got: {}",

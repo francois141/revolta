@@ -116,11 +116,7 @@ impl Backend for LeanBackend {
     // Keep exact constants so Lean proves claims about the kernel's actual arithmetic.
     const LOWERING: Lowering = Lowering::Exact;
 
-    fn solve(
-        &self,
-        kernel: &mut SymbolicOutputs,
-        spec: &Spec,
-    ) -> Result<LeanSolution, LeanSolveError> {
+    fn solve(&self, kernel: &SymbolicOutputs, spec: &Spec) -> Result<LeanSolution, LeanSolveError> {
         let spec_outputs = spec
             .unfold(0, Self::LOWERING)
             .map_err(LeanSolveError::Spec)?;

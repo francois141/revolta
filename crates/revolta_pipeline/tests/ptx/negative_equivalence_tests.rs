@@ -106,7 +106,7 @@ fn run(name: &str, kernel: &Kernel) -> SymbolicOutputs {
         .into_parts()
         .outputs
         .unwrap_or_else(|why| panic!("{}: no outputs: {}", name, why))
-        .lower()
+        .lower(revolta_expr::Lowering::Folded)
         .unwrap();
     let conclusion = verified.graph.conclusion();
     assert_eq!(
@@ -131,18 +131,19 @@ fn check_pair(pair: &NegativePair) -> EquivOutcome {
 /// Assert the pair is `NotEquivalent` and that the report names exactly
 /// the expected mismatched elements.
 fn assert_not_equivalent(pair: &NegativePair, expected_mismatches: &[(&str, u64)]) {
-    let EquivOutcome::NotEquivalent { mismatches } = check_pair(pair) else {
+    let EquivOutcome::NotEquivalent(ineq) = check_pair(pair) else {
         panic!(
             "SOUNDNESS BUG: mutation '{}' was proved Equivalent",
             pair.name
         );
     };
-    let got: Vec<(&str, u64)> = mismatches
-        .iter()
-        .map(|m| (m.array.as_str(), m.index))
-        .collect();
+    let elements = ineq.into_elements();
+    let mut got: Vec<(&str, u64)> = elements.iter().map(|(a, i)| (a.as_str(), *i)).collect();
+    let mut expected = expected_mismatches.to_vec();
+    got.sort_unstable();
+    expected.sort_unstable();
     assert_eq!(
-        got, expected_mismatches,
+        got, expected,
         "mutation '{}': wrong mismatched elements reported",
         pair.name
     );
@@ -159,8 +160,9 @@ fn checked_with_and_without_text(
     arrays: &[String],
 ) -> EquivOutcome {
     let check = |a: &SymbolicOutputs, b: &SymbolicOutputs| {
-        check_output_equivalence(a, b, arrays)
+        check_output_equivalence(a, b, arrays, &EquivCheckOptions::default())
             .unwrap_or_else(|e| panic!("{}: equivalence check errored: {}", name, e))
+            .outcome
     };
     let reread = |exprs: &SymbolicOutputs| {
         read_text(&to_text(exprs)).unwrap_or_else(|e| panic!("{}: reread .vexpr: {}", name, e))
@@ -546,7 +548,7 @@ fn against_spec(
     let dims = std::collections::HashMap::from([("N".to_string(), 1)]);
     let reference = revolta_spec::extract_expressions_from_spec(spec, &dims)
         .unwrap()
-        .lower()
+        .lower(revolta_expr::Lowering::Folded)
         .unwrap();
 
     revolta_pipeline::check_equivalence(&reference, &actual, &["out".to_string()], &options)
@@ -563,8 +565,9 @@ fn test_cuda_accurate_expf_requires_activation_rewrites() {
 
     assert!(matches!(
         check(EquivCheckOptions::default()),
-        Err(revolta_pipeline::CanonicalCheckError::Inconclusive { elements })
-            if elements == vec![("out".into(), 0)]
+        Err(revolta_pipeline::CanonicalCheckError::NotEquivalent(
+            revolta_pipeline::Inequivalence::Inconclusive { elements },
+        )) if elements == vec![("out".into(), 0)]
     ));
     assert_eq!(
         check(with_rewrites()).unwrap(),
@@ -588,8 +591,9 @@ fn test_cuda_expf_without_split_low_half_is_not_exp() {
     );
     assert!(matches!(
         verdict,
-        Err(revolta_pipeline::CanonicalCheckError::Refuted { refuted, unproven })
-            if refuted == vec![("out".into(), 0)] && unproven.is_empty()
+        Err(revolta_pipeline::CanonicalCheckError::NotEquivalent(
+            revolta_pipeline::Inequivalence::Refuted { refuted, unproven },
+        )) if refuted == vec![("out".into(), 0)] && unproven.is_empty()
     ));
 }
 

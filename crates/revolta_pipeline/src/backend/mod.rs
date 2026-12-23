@@ -10,7 +10,7 @@ mod lean;
 
 pub use canonical::{
     CanonicalBackend, CanonicalCheckError, CanonicalCoverage, CanonicalSolution, Element,
-    check_equivalence,
+    EquivCheckOptions, Inequivalence, check_equivalence,
 };
 pub(crate) use canonical::{CanonicalSolveError, format_first_element};
 pub(crate) use lean::LeanSolveError;
@@ -21,10 +21,5 @@ pub(crate) trait Backend {
     type Error;
     const LOWERING: Lowering;
 
-    // Implementations must leave `kernel` unchanged on return.
-    fn solve(
-        &self,
-        kernel: &mut SymbolicOutputs,
-        spec: &Spec,
-    ) -> Result<Self::Solution, Self::Error>;
+    fn solve(&self, kernel: &SymbolicOutputs, spec: &Spec) -> Result<Self::Solution, Self::Error>;
 }

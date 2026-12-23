@@ -11,46 +11,46 @@ use revolta_trainium_analysis::{EvalError, evaluate, evaluate_sharing_aliases};
 
 #[test]
 fn the_add_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/add",
-        "kernel",
-        &[("a", &[16, 16]), ("b", &[16, 16]), ("out", &[16, 16])],
+        &[],
+        &KernelCall::new(&[("a", &[16, 16]), ("b", &[16, 16]), ("out", &[16, 16])]),
     );
 }
 
 #[test]
 fn the_sigmoid_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/sigmoid",
-        "kernel",
-        &[("a", &[2, 4]), ("out", &[2, 4])],
+        &[],
+        &KernelCall::new(&[("a", &[2, 4]), ("out", &[2, 4])]),
     );
 }
 
 #[test]
 fn the_transpose_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/transpose",
-        "kernel",
-        &[("a", &[2, 3]), ("out", &[3, 2])],
+        &[],
+        &KernelCall::new(&[("a", &[2, 3]), ("out", &[3, 2])]),
     );
 }
 
 #[test]
 fn the_matmul_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/matmul",
-        "kernel",
-        &[("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[2, 3])],
+        &[],
+        &KernelCall::new(&[("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[2, 3])]),
     );
 }
 
 #[test]
 fn the_gemm_relu_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/gemm_relu",
-        "kernel",
-        &[("a_t", &[8, 4]), ("b", &[8, 4]), ("out", &[4, 4])],
+        &[],
+        &KernelCall::new(&[("a_t", &[8, 4]), ("b", &[8, 4]), ("out", &[4, 4])]),
     );
 }
 
@@ -58,10 +58,10 @@ fn the_gemm_relu_kernel_parses_lowers_and_runs_as_expected() {
 // call, a new loop id each time an inner loop is entered, and an enclosing no_reorder block.
 #[test]
 fn the_loop_origins_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/loop_origins",
-        "kernel",
-        &[("a", &[2, 4]), ("out", &[2, 4])],
+        &[],
+        &KernelCall::new(&[("a", &[2, 4]), ("out", &[2, 4])]),
     );
 }
 
@@ -69,10 +69,10 @@ fn the_loop_origins_kernel_parses_lowers_and_runs_as_expected() {
 // dma_transposes from HBM with default axes, one 3-D with a middle extent of 1.
 #[test]
 fn the_fused_scan_ops_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/fused_scan_ops",
-        "kernel",
-        &[
+        &[],
+        &KernelCall::new(&[
             ("a", &[2, 4]),
             ("b", &[2, 4]),
             ("out", &[2, 4]),
@@ -81,7 +81,7 @@ fn the_fused_scan_ops_kernel_parses_lowers_and_runs_as_expected() {
             ("a_t3", &[4, 1, 2]),
             ("carried", &[2, 4]),
             ("flipped", &[2, 4]),
-        ],
+        ]),
     );
 }
 
@@ -89,10 +89,10 @@ fn the_fused_scan_ops_kernel_parses_lowers_and_runs_as_expected() {
 // tensor_partition_reduce.
 #[test]
 fn the_norm_ops_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/norm_ops",
-        "kernel",
-        &[("a", &[2, 4]), ("out", &[1, 1]), ("inv", &[1, 1])],
+        &[],
+        &KernelCall::new(&[("a", &[2, 4]), ("out", &[1, 1]), ("inv", &[1, 1])]),
     );
 }
 
@@ -100,10 +100,10 @@ fn the_norm_ops_kernel_parses_lowers_and_runs_as_expected() {
 // free dimension.
 #[test]
 fn the_clip_ops_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/clip_ops",
-        "kernel",
-        &[("a", &[2, 4]), ("out", &[2, 4])],
+        &[],
+        &KernelCall::new(&[("a", &[2, 4]), ("out", &[2, 4])]),
     );
 }
 
@@ -111,10 +111,10 @@ fn the_clip_ops_kernel_parses_lowers_and_runs_as_expected() {
 // with an extent-1 free dimension, as nkilib's mlp issues them.
 #[test]
 fn the_mlp_ops_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/mlp_ops",
-        "kernel",
-        &[("a", &[3, 8]), ("out", &[4, 2, 3]), ("a_t", &[4, 1, 3])],
+        &[],
+        &KernelCall::new(&[("a", &[3, 8]), ("out", &[4, 2, 3]), ("a_t", &[4, 1, 3])]),
     );
 }
 
@@ -122,16 +122,16 @@ fn the_mlp_ops_kernel_parses_lowers_and_runs_as_expected() {
 // a reverse_pred copy.
 #[test]
 fn the_predicated_copy_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/predicated_copy",
-        "kernel",
-        &[
+        &[],
+        &KernelCall::new(&[
             ("a", &[2, 4]),
             ("mask", &[2, 4]),
             ("out", &[2, 4]),
             ("row_max", &[2, 1]),
             ("kept", &[2, 4]),
-        ],
+        ]),
     );
 }
 
@@ -139,17 +139,17 @@ fn the_predicated_copy_kernel_parses_lowers_and_runs_as_expected() {
 // maxima and under a symbolic bound.
 #[test]
 fn the_causal_mask_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/causal_mask",
-        "kernel",
-        &[
+        &[],
+        &KernelCall::new(&[
             ("a", &[4, 4]),
             ("bound", &[4, 1]),
             ("out", &[4, 4]),
             ("row_max", &[4, 1]),
             ("idx", &[4, 6]),
             ("banded", &[4, 4]),
-        ],
+        ]),
     );
 }
 
@@ -158,11 +158,11 @@ fn the_causal_mask_kernel_parses_lowers_and_runs_as_expected() {
 // sees the value written, as the hardware's memory does.
 #[test]
 fn the_aliased_tiles_kernel_is_rejected_unless_aliases_are_shared() {
-    let (_, lowered) = common::trainium::check_lowering(
+    let lowered = common::trainium::lowering_check(
         "success/aliased_tiles",
         "kernel",
         &[],
-        &[("a", &[2, 4]), ("out", &[2, 4])],
+        &KernelCall::new(&[("a", &[2, 4]), ("out", &[2, 4])]),
     );
     assert!(matches!(
         evaluate(&lowered),
@@ -176,7 +176,7 @@ fn the_aliased_tiles_kernel_is_rejected_unless_aliases_are_shared() {
             writeln!(rendered, "{array}[{index}] = {expr}").unwrap();
         }
     }
-    let path = common::trainium::fixtures().join("success/aliased_tiles.expected");
+    let path = common::trainium::fixtures_dir().join("success/aliased_tiles.expected");
     let expected = std::fs::read_to_string(path).unwrap();
     assert_eq!(rendered, expected);
 }
@@ -184,30 +184,30 @@ fn the_aliased_tiles_kernel_is_rejected_unless_aliases_are_shared() {
 // matmul.py's product through hwdge and swdge DMAs on the sync engine and a placed matmul.
 #[test]
 fn the_dma_modes_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/dma_modes",
-        "kernel",
-        &[("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[2, 3])],
+        &[],
+        &KernelCall::new(&[("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[2, 3])]),
     );
 }
 
 // nc_stream_shuffle broadcasting a row, then permuting rows with skipped partitions.
 #[test]
 fn the_stream_shuffle_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/stream_shuffle",
-        "kernel",
-        &[("a", &[3, 2]), ("out", &[4, 2])],
+        &[],
+        &KernelCall::new(&[("a", &[3, 2]), ("out", &[4, 2])]),
     );
 }
 
 // A transpose by a matmul against the identity `nl.shared_identity_matrix` writes.
 #[test]
 fn the_identity_transpose_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/identity_transpose",
-        "kernel",
-        &[("a", &[2, 3]), ("out", &[3, 2])],
+        &[],
+        &KernelCall::new(&[("a", &[2, 3]), ("out", &[3, 2])]),
     );
 }
 
@@ -215,10 +215,10 @@ fn the_identity_transpose_kernel_parses_lowers_and_runs_as_expected() {
 // `Undefined`, which no output reaches.
 #[test]
 fn the_refilled_gap_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/refilled_gap",
-        "kernel",
-        &[("a_t", &[4, 2]), ("b", &[4, 2]), ("out", &[2, 4])],
+        &[],
+        &KernelCall::new(&[("a_t", &[4, 2]), ("b", &[4, 2]), ("out", &[2, 4])]),
     );
 }
 
@@ -235,112 +235,111 @@ fn the_race_fixtures_parse_lower_and_run_in_program_order() {
         ("no_reorder_back_to_back_dmas", rows(2)),
         ("no_reorder_boundary", rows(2)),
     ] {
-        common::trainium::check(
+        common::trainium::fixture_check(
             &format!("check_failure/{name}"),
-            "kernel",
-            &[(a.0, &a.1), (out.0, &out.1)],
+            &[],
+            &KernelCall::new(&[(a.0, &a.1), (out.0, &out.1)]),
         );
     }
-    common::trainium::check(
+    common::trainium::fixture_check(
         "check_failure/affine_matmul_partial_read",
-        "kernel",
-        &[("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[4, 3])],
+        &[],
+        &KernelCall::new(&[("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[4, 3])]),
     );
-    common::trainium::check(
+    common::trainium::fixture_check(
         "check_failure/no_reorder_affine",
-        "kernel",
-        &[("a", &[2, 4]), ("out", &[2, 4])],
+        &[],
+        &KernelCall::new(&[("a", &[2, 4]), ("out", &[2, 4])]),
     );
-    common::trainium::check(
+    common::trainium::fixture_check(
         "check_failure/out_of_band_dma_reload",
-        "kernel",
-        &[("a", &[1, 4]), ("out", &[2, 4])],
+        &[],
+        &KernelCall::new(&[("a", &[1, 4]), ("out", &[2, 4])]),
     );
-    common::trainium::check(
+    common::trainium::fixture_check(
         "check_failure/out_of_band_dma_buffer_reuse",
-        "kernel",
-        &[("a", &[2, 4]), ("out", &[2, 4])],
+        &[],
+        &KernelCall::new(&[("a", &[2, 4]), ("out", &[2, 4])]),
     );
 }
 
 // An affine_range's tensor_tensor adds accumulating into one SBUF tile, as mamba does.
 #[test]
 fn the_affine_vector_sum_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/affine_vector_sum",
-        "kernel",
-        &[("a", &[2, 4]), ("out", &[1, 4])],
+        &[],
+        &KernelCall::new(&[("a", &[2, 4]), ("out", &[1, 4])]),
     );
 }
 
 // An affine_range's nc_matmuls accumulating into one PSUM tile, the reduction the docs allow.
 #[test]
 fn the_affine_matmul_accumulate_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/affine_matmul_accumulate",
-        "kernel",
-        &[("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[2, 3])],
+        &[],
+        &KernelCall::new(&[("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[2, 3])]),
     );
 }
 
 // The twin of `check_failure/affine_carried` whose iterations are in order.
 #[test]
 fn the_sequential_carried_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/sequential_carried",
-        "kernel",
-        &[("a", &[3, 4]), ("out", &[2, 4])],
+        &[],
+        &KernelCall::new(&[("a", &[3, 4]), ("out", &[2, 4])]),
     );
 }
 
 #[test]
 fn the_tiled_copy_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/tiled_copy",
-        "kernel",
-        &[("a", &[8, 4]), ("out", &[8, 4])],
+        &[],
+        &KernelCall::new(&[("a", &[8, 4]), ("out", &[8, 4])]),
     );
 }
 
 #[test]
 fn the_rms_norm_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/rms_norm",
-        "kernel",
-        &[("a", &[4, 8]), ("out", &[4, 8])],
+        &[],
+        &KernelCall::new(&[("a", &[4, 8]), ("out", &[4, 8])]),
     );
 }
 
 #[test]
 fn the_returned_output_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/returned_output",
-        "kernel",
-        &[("a", &[2, 4]), ("b", &[2, 4])],
+        &[],
+        &KernelCall::new(&[("a", &[2, 4]), ("b", &[2, 4])]),
     );
 }
 
 #[test]
 fn the_call_shapes_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/call_shapes",
-        "kernel",
-        &[("a", &[2, 4]), ("b", &[2, 4])],
+        &[],
+        &KernelCall::new(&[("a", &[2, 4]), ("b", &[2, 4])]),
     );
 }
 
 #[test]
 fn the_softmax_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check("success/softmax", "kernel", &[("x", &[2, 3])]);
+    common::trainium::fixture_check("success/softmax", &[], &KernelCall::new(&[("x", &[2, 3])]));
 }
 
 #[test]
 fn the_helper_call_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check_importing(
+    common::trainium::fixture_check(
         "success/helper_call",
-        "kernel",
         &["helpers"],
-        &[("a", &[2, 3]), ("b", &[2, 3])],
+        &KernelCall::new(&[("a", &[2, 3]), ("b", &[2, 3])]),
     );
 }
 
@@ -350,27 +349,27 @@ fn the_helper_call_kernel_parses_lowers_and_runs_as_expected() {
 #[test]
 fn the_attention_v2_kernel_parses_and_lowers_as_expected() {
     let size: &[u64] = &[128, 128];
-    common::trainium::check_lowering(
+    common::trainium::lowering_check(
         "success/nki_samples/attention_kernels",
         "attn_fwd_v2",
         &["attention_kernel_utils"],
-        &[("q", size), ("k", size), ("v", size)],
+        &KernelCall::new(&[("q", size), ("k", size), ("v", size)]),
     );
 }
 
 #[test]
 fn the_language_api_kernel_parses_lowers_and_runs_as_expected() {
     let tile: &[u64] = &[2, 2];
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/language_api",
-        "kernel",
-        &[
+        &[],
+        &KernelCall::new(&[
             ("a", tile),
             ("b", tile),
             ("mx", &[2, 1]),
             ("rs", &[2, 1]),
             ("tr", tile),
-        ],
+        ]),
     );
 }
 
@@ -379,20 +378,20 @@ fn the_language_api_kernel_parses_lowers_and_runs_as_expected() {
 #[test]
 fn the_attention_v1_kernel_parses_and_lowers_as_expected() {
     let size: &[u64] = &[128, 128];
-    common::trainium::check_lowering(
+    common::trainium::lowering_check(
         "success/nki_samples/attention_kernels",
         "attn_fwd_v1",
         &["attention_kernel_utils"],
-        &[("q", size), ("k", size), ("v", size)],
+        &KernelCall::new(&[("q", size), ("k", size), ("v", size)]),
     );
 }
 
 #[test]
 fn the_accumulate_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/accumulate",
-        "kernel",
-        &[("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[2, 3])],
+        &[],
+        &KernelCall::new(&[("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[2, 3])]),
     );
 }
 
@@ -400,17 +399,21 @@ fn the_accumulate_kernel_parses_lowers_and_runs_as_expected() {
 // softmax.expected's.
 #[test]
 fn the_regions_softmax_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check("success/regions_softmax", "kernel", &[("x", &[2, 3])]);
+    common::trainium::fixture_check(
+        "success/regions_softmax",
+        &[],
+        &KernelCall::new(&[("x", &[2, 3])]),
+    );
 }
 
 // matmul.py's math with every operand a region of a wider tile: its outputs are
 // matmul.expected's.
 #[test]
 fn the_regions_matmul_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/regions_matmul",
-        "kernel",
-        &[("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[2, 3])],
+        &[],
+        &KernelCall::new(&[("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[2, 3])]),
     );
 }
 
@@ -418,17 +421,21 @@ fn the_regions_matmul_kernel_parses_lowers_and_runs_as_expected() {
 // are softmax.expected's.
 #[test]
 fn the_subscripts_softmax_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check("success/subscripts_softmax", "kernel", &[("x", &[2, 3])]);
+    common::trainium::fixture_check(
+        "success/subscripts_softmax",
+        &[],
+        &KernelCall::new(&[("x", &[2, 3])]),
+    );
 }
 
 // matmul.py's math staged through indexed HBM tensors and a 3-D tile: its outputs are
 // matmul.expected's.
 #[test]
 fn the_subscripts_matmul_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/subscripts_matmul",
-        "kernel",
-        &[("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[2, 3])],
+        &[],
+        &KernelCall::new(&[("a_t", &[4, 2]), ("b", &[4, 3]), ("out", &[2, 3])]),
     );
 }
 
@@ -436,7 +443,11 @@ fn the_subscripts_matmul_kernel_parses_lowers_and_runs_as_expected() {
 // and activation with a bias and a reset_reduce reduction, over two chunks of columns.
 #[test]
 fn the_fused_softmax_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check("success/fused_softmax", "kernel", &[("x", &[2, 4])]);
+    common::trainium::fixture_check(
+        "success/fused_softmax",
+        &[],
+        &KernelCall::new(&[("x", &[2, 4])]),
+    );
 }
 
 // attn_fwd_v10's Python on a small kernel: an allocator class whose sizes depend on the
@@ -447,36 +458,36 @@ fn the_pipelined_scale_kernel_parses_lowers_and_runs_as_expected() {
         dtypes: &[("a", "bfloat16")],
         ..KernelCall::new(&[("a", &[6, 4])])
     };
-    common::trainium::check_call("success/pipelined_scale", "kernel", &[], &call);
+    common::trainium::fixture_check("success/pipelined_scale", &[], &call);
 }
 
 // The `address=` placements, `accumulate=`, `dma_transpose` and `engine=` of
 // attn_fwd_v10, on `matmul.py`'s product transposed.
 #[test]
 fn the_placed_tiles_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/placed_tiles",
-        "kernel",
-        &[("a_t", &[4, 2]), ("b", &[4, 3]), ("again", &[2, 3])],
+        &[],
+        &KernelCall::new(&[("a_t", &[4, 2]), ("b", &[4, 3]), ("again", &[2, 3])]),
     );
 }
 
 #[test]
 fn the_access_patterns_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "success/access_patterns",
-        "kernel",
-        &[("a", &[2, 6]), ("prod", &[2, 3, 2])],
+        &[],
+        &KernelCall::new(&[("a", &[2, 6]), ("prod", &[2, 3, 2])]),
     );
 }
 
 // Its `scale` memset, overwritten unread, races under the baseline; it runs in program order.
 #[test]
 fn the_scan_kernel_parses_lowers_and_runs_as_expected() {
-    common::trainium::check(
+    common::trainium::fixture_check(
         "check_failure/scan",
-        "kernel",
-        &[("a", &[2, 3]), ("b", &[1, 3]), ("c", &[2, 1])],
+        &[],
+        &KernelCall::new(&[("a", &[2, 3]), ("b", &[1, 3]), ("c", &[2, 1])]),
     );
 }
 
@@ -489,5 +500,5 @@ fn the_indirect_kernel_parses_lowers_and_runs_as_expected() {
         contents: &[("idx", &OFFSETS)],
         ..KernelCall::new(&[("a", &[32, 4]), ("idx", &[16, 1])])
     };
-    common::trainium::check_call("success/indirect", "kernel", &[], &call);
+    common::trainium::fixture_check("success/indirect", &[], &call);
 }

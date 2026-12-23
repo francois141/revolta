@@ -1,6 +1,4 @@
-//! One run's symbolic outputs: the hand-off between whatever produced the
-//! expressions (the interpreter, a spec) and whatever consumes them, in the full
-//! language a producer builds and in the simplified one it lowers to.
+//! Written output elements per array in full (`FullOutputs`) and lowered (`SymbolicOutputs`) form.
 
 use id_collections::Id;
 
@@ -16,17 +14,8 @@ pub struct FullOutputs {
 }
 
 impl FullOutputs {
-    /// These outputs in the simplified language (see [`lower::lower`]).
-    pub fn lower(&self) -> Result<SymbolicOutputs, lower::LowerError> {
-        lower::lower(self)
-    }
-
-    /// These outputs in the simplified language under `lowering` (see [`lower::lower_as`]).
-    pub fn lower_as(
-        &self,
-        lowering: lower::Lowering,
-    ) -> Result<SymbolicOutputs, lower::LowerError> {
-        lower::lower_as(self, lowering)
+    pub fn lower(&self, lowering: lower::Lowering) -> Result<SymbolicOutputs, lower::LowerError> {
+        lower::lower(self, lowering)
     }
 }
 
@@ -39,9 +28,6 @@ pub struct SymbolicOutputs {
 }
 
 impl SymbolicOutputs {
-    /// Check that every id points inside the arena. Run on outputs rebuilt
-    /// from external data, so a corrupt input errors instead of panicking
-    /// deep inside a consumer.
     pub fn validate(&self) -> Result<(), String> {
         self.arena.validate()?;
         let n_nodes = self.arena.node_count();
@@ -61,12 +47,29 @@ impl SymbolicOutputs {
         Ok(())
     }
 
-    /// The root expression of `array[index]`, if the run wrote it.
-    pub fn element(&self, array: &str, index: u64) -> Option<ExprId> {
-        let (_, elems) = self.outputs.iter().find(|(name, _)| name == array)?;
-        elems
-            .binary_search_by_key(&index, |&(i, _)| i)
-            .ok()
-            .map(|slot| elems[slot].1)
+    pub fn array(&self, array_name: &str) -> Option<&[(u64, ExprId)]> {
+        self.outputs
+            .iter()
+            .find(|(name, _)| name == array_name)
+            .map(|(_, elements)| elements.as_slice())
     }
+
+    pub fn element(&self, array_name: &str, index: u64) -> Option<ExprId> {
+        let elements = self.array(array_name)?;
+        elements
+            .binary_search_by_key(&index, |&(element_index, _)| element_index)
+            .ok()
+            .map(|slot| elements[slot].1)
+    }
+}
+
+pub fn sample_limit(element_count: usize, max_elements: u64) -> usize {
+    match max_elements {
+        0 => element_count,
+        limit => usize::try_from(limit).map_or(element_count, |limit| element_count.min(limit)),
+    }
+}
+
+pub fn sample_prefix<T>(elements: &[T], max_elements: u64) -> &[T] {
+    &elements[..sample_limit(elements.len(), max_elements)]
 }

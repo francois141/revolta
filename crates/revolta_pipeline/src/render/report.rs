@@ -5,7 +5,9 @@ use std::fmt::{self, Write};
 use revolta_expr::SymbolicOutputs;
 
 use super::graph::{ListedChecks, write_graph};
-use crate::backend::{CanonicalCheckError, CanonicalCoverage, CanonicalSolution, LeanSolution};
+use crate::backend::{
+    CanonicalCheckError, CanonicalCoverage, CanonicalSolution, Inequivalence, LeanSolution,
+};
 use crate::error::{EquivalenceFailure, PipelineError};
 use crate::result::{AnalyzedKernel, KernelVerification};
 
@@ -78,12 +80,12 @@ fn build_report(
 fn write_equivalence_failure(out: &mut impl Write, cause: &EquivalenceFailure) -> fmt::Result {
     match cause {
         EquivalenceFailure::IndexSetMismatch { .. } => write!(out, "\nNOT VERIFIED: {cause}"),
-        EquivalenceFailure::Canonical(CanonicalCheckError::Refuted { .. }) => {
-            write!(out, "\nREFUTED: {cause}")
-        }
-        EquivalenceFailure::Canonical(CanonicalCheckError::Inconclusive { .. }) => {
-            write!(out, "\nINCONCLUSIVE: {cause}")
-        }
+        EquivalenceFailure::Canonical(CanonicalCheckError::NotEquivalent(
+            Inequivalence::Refuted { .. },
+        )) => write!(out, "\nREFUTED: {cause}"),
+        EquivalenceFailure::Canonical(CanonicalCheckError::NotEquivalent(
+            Inequivalence::Inconclusive { .. },
+        )) => write!(out, "\nINCONCLUSIVE: {cause}"),
         EquivalenceFailure::LeanUnproved { .. } => write!(out, "\n{cause}"),
         EquivalenceFailure::OutputsUnavailable(_)
         | EquivalenceFailure::Spec(_)
@@ -161,7 +163,7 @@ fn write_canonical_section(
         write!(out, "]")?;
     }
 
-    match verification.solution.coverage() {
+    match report.coverage() {
         CanonicalCoverage::Full { .. } => writeln!(
             out,
             "\nVERIFIED: every graph check passed and the outputs equal the spec"
@@ -174,14 +176,13 @@ fn write_canonical_section(
     }
 
     let f = &verification.kernel.stage_times;
-    let p = &verification.solution.prep_times;
     let timings = [
         ("parse", f.parse),
         ("execute", f.execute),
         ("graph", f.graph),
         ("lift", f.lift),
-        ("unfold", p.unfold),
-        ("rewrite", p.rewrite),
+        ("unfold", verification.solution.unfold_time),
+        ("rewrite", report.rewrite_time),
         ("pair", report.pair_time),
         ("group", report.group_time),
         ("decide", report.check_time()),
