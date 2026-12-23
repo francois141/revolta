@@ -1,7 +1,7 @@
 //! Raw buffer loads and stores for a single lane.
 //! A buffer resource defines the base address and bounds of each access to global memory.
 
-use crate::ir::{BufferAddress, BufferLdsWidth, LaneReg, ScalarSrc, Sgpr, Vgpr};
+use crate::ir::{BufferAddress, BufferLdsWidth, LaneReg, ScalarSrc, Sgpr};
 
 use revolta_expr::symbolic_full::{ExprArena, Real};
 
@@ -112,7 +112,7 @@ impl Interpreter<'_> {
         wave: WaveId,
         lane: usize,
         address: BufferAddress,
-        dst: Vgpr,
+        dst: LaneReg,
     ) -> Result<(), EvalError> {
         let value = match self.buffer_byte_range(wave, lane, address, 2)? {
             BufferRange::Outside => Word::Value(self.arena.int(0)),
@@ -130,7 +130,7 @@ impl Interpreter<'_> {
         wave: WaveId,
         lane: usize,
         address: BufferAddress,
-        dst: &[Vgpr],
+        dst: &[LaneReg],
     ) -> Result<(), EvalError> {
         let values = self.buffer_words(wave, lane, address, dst.len() as u64)?;
         self.waves[wave]

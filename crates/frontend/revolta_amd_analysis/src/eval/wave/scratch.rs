@@ -1,7 +1,7 @@
 //! A lane's private (scratch) dwords, which compilers spill registers to: each a location of
 //! the wave's register state, so undoing an execution and per-workgroup states cover it.
 
-use crate::ir::{LaneReg, Vgpr};
+use crate::ir::LaneReg;
 
 use super::{EvalError, LoadCounter, Slot, Stored, WaveRegisters, Word};
 
@@ -11,7 +11,7 @@ impl WaveRegisters {
     pub(in crate::eval) fn scratch_load(
         &mut self,
         lane: usize,
-        dst: &[Vgpr],
+        dst: &[LaneReg],
         offset: u16,
     ) -> Result<(), EvalError> {
         let words = scratch_dwords(offset, dst.len())
