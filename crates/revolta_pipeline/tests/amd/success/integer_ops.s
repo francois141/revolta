@@ -37,6 +37,10 @@ integer_ops:
 	global_store_dword v4, v5, s[0:1] offset:2304
 	v_and_b32_e32 v5, vcc_lo, v1
 	global_store_dword v4, v5, s[0:1] offset:2560
+	v_ffbh_u32_e32 v5, v0
+	global_store_dword v4, v5, s[0:1] offset:2816
+	v_ffbl_b32_e32 v5, v0
+	global_store_dword v4, v5, s[0:1] offset:3072
 	s_endpgm
 	.section	.rodata,"a",@progbits
 	.p2align	6, 0x0
