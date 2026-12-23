@@ -1032,6 +1032,23 @@ fn lower_as_written(
                 scales: [single_vgpr(scale_a)?, single_vgpr(scale_b)?],
             })
         }
+        ("v_mfma_scale_f32_32x32x64_f8f6f4", [dst, a, b, c, scale_a, scale_b, selectors @ ..]) => {
+            // The default selection, printed as an all-zero `op_sel_hi`, reads each scale
+            // register's low E8M0 byte.
+            match selectors {
+                [] => {}
+                [Operand::OpSelHi(high)] if high.iter().all(|&bit| !bit) => {}
+                _ => return Err("expected the default scale byte selection"),
+            }
+            let dst = lane_regs(dst).ok_or("expected sixteen aligned destination registers")?;
+            Ok(MfmaScale32x32x64Fp8 {
+                dst,
+                src_a: vgprs(a).ok_or("expected eight aligned FP8 A registers")?,
+                src_b: vgprs(b).ok_or("expected eight aligned FP8 B registers")?,
+                src_c: mfma_src_c16(dst, c)?,
+                scales: [single_vgpr(scale_a)?, single_vgpr(scale_b)?],
+            })
+        }
         (opcode, operands) if opcode.starts_with("v_dot") => dot::lower_dot(opcode, operands),
         ("v_fma_mix_f32" | "v_fma_mix_f32_e64", operands) => fma_mix::lower_fma_mix(operands, None),
         ("v_fma_mixlo_f16" | "v_fma_mixlo_f16_e64", operands) => {
@@ -1149,11 +1166,12 @@ fn lower_as_written(
             dst: vgpr(dst).ok_or("expected one destination VGPR")?,
             src: vgpr(src).ok_or("expected one source VGPR")?,
         }),
-        ("ds_read_b64_tr_b16", [dst, addr, modifiers @ ..]) => Ok(DsReadTrB16 {
-            dst: lane_regs(dst).ok_or("expected an even-aligned VGPR or AGPR destination pair")?,
-            addr: vgpr(addr).ok_or("expected one address VGPR")?,
-            offset: lds_offset(modifiers)?,
-        }),
+        ("ds_read_b64_tr_b8", [dst, addr, modifiers @ ..]) => {
+            lower_ds_read_tr(ir::TransposeElement::B8, dst, addr, modifiers)
+        }
+        ("ds_read_b64_tr_b16", [dst, addr, modifiers @ ..]) => {
+            lower_ds_read_tr(ir::TransposeElement::B16, dst, addr, modifiers)
+        }
         ("buffer_load_dword", [vaddr, rsrc, soffset, modifiers @ .., Operand::Lds]) => {
             Ok(BufferLoadLds {
                 width: ir::BufferLdsWidth::Dword,
@@ -1461,6 +1479,20 @@ fn lower_cvt_pk_f8_f32(
         dst: vgpr(dst).ok_or("expected one destination VGPR")?,
         srcs: [first_source(srcs[0])?, first_source(srcs[1])?],
         half,
+    })
+}
+
+fn lower_ds_read_tr(
+    element: ir::TransposeElement,
+    dst: &Operand,
+    addr: &Operand,
+    modifiers: &[Operand],
+) -> Result<LoweredInstr, &'static str> {
+    Ok(LoweredInstr::DsReadTr {
+        dst: lane_regs(dst).ok_or("expected an even-aligned VGPR or AGPR destination pair")?,
+        addr: vgpr(addr).ok_or("expected one address VGPR")?,
+        offset: lds_offset(modifiers)?,
+        element,
     })
 }
 

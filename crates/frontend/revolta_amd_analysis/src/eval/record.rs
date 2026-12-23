@@ -164,7 +164,7 @@ impl Interpreter<'_> {
                     }
                 }
             }
-            LoweredInstr::DsReadTrB16 { addr, offset, .. } => {
+            LoweredInstr::DsReadTr { addr, offset, .. } => {
                 for lane in active_lanes(exec) {
                     let start = self.lds_address(wave, lane, addr, u32::from(offset))?;
                     for address in self.lds.word_addresses(start, 2)? {

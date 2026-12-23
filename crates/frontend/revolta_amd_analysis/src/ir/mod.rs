@@ -437,6 +437,15 @@ impl BufferLdsWidth {
     }
 }
 
+/// The element width a transposing LDS read gathers across its group of 16 lanes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransposeElement {
+    /// E4M3 bytes, eight per lane.
+    B8,
+    /// bf16 halves, four per lane.
+    B16,
+}
+
 /// A MUBUF instruction's unsigned 12-bit immediate byte offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BufferImmOffset(u16);
@@ -1448,6 +1457,13 @@ pub enum LoweredInstr {
         src_c: MfmaSrcC,
         scales: [Vgpr; 2],
     },
+    MfmaScale32x32x64Fp8 {
+        dst: LaneRegs<16>,
+        src_a: [Vgpr; 8],
+        src_b: [Vgpr; 8],
+        src_c: MfmaSrcC<16>,
+        scales: [Vgpr; 2],
+    },
     Dot {
         format: HalfFormat,
         dst: Vgpr,
@@ -1571,12 +1587,13 @@ pub enum LoweredInstr {
         addr: Vgpr,
         accesses: LdsAccesses<DsReadDst>,
     },
-    /// A transposing read of 16-bit elements: each lane addresses 8 bytes at its address VGPR
-    /// plus `offset`, and receives four elements gathered across its group of lanes.
-    DsReadTrB16 {
+    /// A transposing read: each lane addresses 8 bytes at its address VGPR plus `offset`, and
+    /// receives 8 bytes of `element`s gathered across its group of lanes.
+    DsReadTr {
         dst: LaneRegs<2>,
         addr: Vgpr,
         offset: u16,
+        element: TransposeElement,
     },
     /// `ds_swizzle_b32` in its swap mode: each active lane reads `src` of lane `lane ^ xor`,
     /// an LDS lane exchange that accesses no LDS memory.
@@ -1691,6 +1708,7 @@ impl LoweredInstr {
             Self::Mfma16x16x32Bf16 { .. } => "v_mfma_f32_16x16x32_bf16",
             Self::Mfma16x16x128Fp8 { .. } => "v_mfma_f32_16x16x128_f8f6f4",
             Self::MfmaScale16x16x128Fp8 { .. } => "v_mfma_scale_f32_16x16x128_f8f6f4",
+            Self::MfmaScale32x32x64Fp8 { .. } => "v_mfma_scale_f32_32x32x64_f8f6f4",
             Self::Dot { format, .. } => match format {
                 HalfFormat::F16 => "v_dot2_f32_f16",
                 HalfFormat::Bf16 => "v_dot2_f32_bf16",
@@ -1716,7 +1734,10 @@ impl LoweredInstr {
             Self::Permlane32Swap { .. } => "v_permlane32_swap_b32",
             Self::Permlane16Swap { .. } => "v_permlane16_swap_b32",
             Self::BufferLoadLds { .. } => "buffer_load (to LDS)",
-            Self::DsReadTrB16 { .. } => "ds_read_b64_tr_b16",
+            Self::DsReadTr { element, .. } => match element {
+                TransposeElement::B8 => "ds_read_b64_tr_b8",
+                TransposeElement::B16 => "ds_read_b64_tr_b16",
+            },
             Self::GlobalLoad { .. } => "global_load",
             Self::GlobalStoreHigh16 { .. } => "global_store_short_d16_hi",
             Self::GlobalLoadUshort { .. } => "global_load_ushort",

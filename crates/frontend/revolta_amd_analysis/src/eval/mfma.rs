@@ -1,7 +1,8 @@
 //! Matrix core instructions, which read their operands from every lane of a wave and write
 //! their result to every lane.
 
-use revolta_expr::symbolic_full::{ExprArena, ExprId, Real, Type, Width};
+use revolta_expr::arithmetic::encoding::{self, FloatFormat};
+use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 
 use crate::ir::{LaneReg, LaneRegs, MfmaSrcC, Vgpr};
 
@@ -10,7 +11,9 @@ use super::wave::{WaveRegisters, concrete_word, f32_from_bits};
 use super::word::Word;
 
 mod inputs;
-pub(super) use inputs::{execute_mfma_32x32x16_f16, execute_mfma_32x32x64_fp8};
+pub(super) use inputs::{
+    execute_mfma_32x32x16_f16, execute_mfma_32x32x64_fp8, execute_mfma_scale_32x32x64_fp8,
+};
 
 /// `v_mfma_f32_16x16x4_f32`:
 /// D[i][j] = C[i][j] + sum_k A[i][k] * B[k][j].
@@ -210,7 +213,16 @@ pub(super) fn execute_mfma_scale_16x16x128_fp8(
     src_c: MfmaSrcC,
     scales: [Vgpr; 2],
 ) -> Result<(), EvalError> {
-    // Default OPSEL selects the low E8M0 byte. Only unit scales are modeled.
+    require_unit_scales(arena, registers, scales)?;
+    execute_mfma_16x16x128_fp8(arena, registers, dst, src_a, src_b, src_c)
+}
+
+/// Default OPSEL selects each scale register's low E8M0 byte. Only unit scales are modeled.
+fn require_unit_scales(
+    arena: &ExprArena,
+    registers: &WaveRegisters,
+    scales: [Vgpr; 2],
+) -> Result<(), EvalError> {
     for lane in 0..64 {
         for reg in scales {
             let scale = registers.read_vgpr(arena, lane, reg)?;
@@ -219,8 +231,7 @@ pub(super) fn execute_mfma_scale_16x16x128_fp8(
             }
         }
     }
-
-    execute_mfma_16x16x128_fp8(arena, registers, dst, src_a, src_b, src_c)
+    Ok(())
 }
 
 /// `v_mfma_f32_16x16x128_f8f6f4` on E4M3 sources, which `v_mfma_scale_f32_16x16x128_f8f6f4`
@@ -238,32 +249,41 @@ pub(super) fn execute_mfma_16x16x128_fp8(
     mfma_16x16(arena, registers, dst, &a, &b, src_c)
 }
 
-/// Each lane's 32 E4M3 operand bytes. A concrete zero word, which an out-of-range buffer load
-/// returns, holds four +0 bytes.
+/// Each lane's 32 E4M3 values in eight registers, low byte first: an E4M3 word's reals, or the
+/// reals a concrete word's bytes encode.
 fn read_fp8_wave(
     arena: &mut ExprArena,
     registers: &WaveRegisters,
     regs: [Vgpr; 8],
 ) -> Result<Vec<[ExprId; 32]>, EvalError> {
-    let zero = arena.real(Real::zero());
     (0..64)
         .map(|lane| {
             let mut values = [None; 8];
             for (word, reg) in values.iter_mut().zip(regs) {
-                let bytes = match registers.read_vgpr_word(lane, reg)? {
-                    Word::E4m3(bytes) => bytes,
-                    Word::Value(value) if concrete_word(arena, value) == Some(0) => [zero; 4],
-                    Word::Value(_) | Word::Bf16 { .. } => {
-                        return Err(EvalError::UnsupportedInstruction);
-                    }
-                };
-                *word = Some(bytes);
+                *word = Some(fp8_bytes(arena, registers.read_vgpr_word(lane, reg)?, lane)?);
             }
             Ok(std::array::from_fn(|i| {
                 values[i / 4].expect("every word was read")[i % 4]
             }))
         })
         .collect()
+}
+
+fn fp8_bytes(arena: &mut ExprArena, word: Word, lane: usize) -> Result<[ExprId; 4], EvalError> {
+    match word {
+        Word::E4m3(bytes) => Ok(bytes),
+        Word::Value(value) => {
+            let bits = concrete_word(arena, value).ok_or(EvalError::NotE4m3 { lane })?;
+            let mut bytes = [value; 4];
+            for (i, byte) in bytes.iter_mut().enumerate() {
+                let code = u64::from((bits >> (8 * i)) & 0xff);
+                *byte = encoding::constant(arena, FloatFormat::E4m3, code)
+                    .ok_or(EvalError::NotE4m3 { lane })?;
+            }
+            Ok(bytes)
+        }
+        Word::Bf16 { .. } => Err(EvalError::NotE4m3 { lane }),
+    }
 }
 
 fn mfma_16x16<const PER_LANE: usize>(
