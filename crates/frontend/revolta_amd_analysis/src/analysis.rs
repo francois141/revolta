@@ -51,9 +51,7 @@ pub struct AnalysisResult {
     pub terminal: Terminal,
     /// Written output values; absent if execution aborted.
     pub symbolic_outputs: Option<FullOutputs>,
-    /// The execution's event graph, one thread per wave: its LDS accesses as DS operations that
-    /// `s_waitcnt lgkmcnt` completes, its `s_barrier` generations and its exits. Global memory
-    /// accesses are not recorded.
+    /// The graph has one thread per wave, with asynchronous LDS and global memory accesses.
     pub graph: EventGraph,
     /// An aborted run's arena, which `symbolic_outputs` holds for a completed one.
     aborted_arena: Option<ExprArena>,

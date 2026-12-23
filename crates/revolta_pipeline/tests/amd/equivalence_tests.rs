@@ -154,3 +154,51 @@ fn assert_refuted(verdict: Result<CanonicalCoverage, CanonicalCheckError>) {
         "expected a confirmed difference, got {verdict:?}"
     );
 }
+
+#[test]
+fn global_write_race_rejects_either_spec_before_comparing_outputs() {
+    use revolta_graph::{ConflictKind, GraphConclusion, Space};
+    use revolta_pipeline::{
+        CanonicalBackend, KernelInput, LaunchSource, PipelineError, SpecInput, SpecSource,
+        verify_kernel_canonical,
+    };
+
+    let launch = serde_json::json!({
+        "block": 128,
+        "arrays": [
+            {"name": "a", "kind": "in", "dtype": "f32", "shape": [128]},
+            {"name": "out", "kind": "out", "dtype": "f32", "shape": [64]}
+        ],
+        "params": [{"ptr": "a"}, {"ptr": "out"}]
+    });
+    let kernel = KernelInput {
+        kernel_path: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/amd/check_failure/ww_race.s"),
+        kernel_name: None,
+        launch_source: LaunchSource::InlineJson(launch.to_string()),
+    };
+
+    for expression in ["a[i + N]", "a[i]"] {
+        let spec = SpecInput {
+            source: SpecSource::SpecTextOrFilePath(format!(
+                "dim N; dim M; array a[M]; array out[N]; out[i] = {expression};"
+            )),
+            dims: HashMap::from([("N".into(), 64), ("M".into(), 128)]),
+        };
+
+        let error =
+            verify_kernel_canonical(&kernel, &spec, &CanonicalBackend::default()).unwrap_err();
+        let PipelineError::GraphCheckFailed(run) = error else {
+            panic!("{expression}: expected a graph check failure, got {error}");
+        };
+
+        assert_eq!(run.graph_report.conclusion(), GraphConclusion::Rejected);
+        assert!(
+            run.graph_report.conflicts.violations().iter().any(|race| {
+                race.kind == ConflictKind::WriteWrite && race.location.space() == Space::Global
+            }),
+            "{expression}: {:?}",
+            run.graph_report.conflicts
+        );
+    }
+}

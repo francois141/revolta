@@ -216,9 +216,15 @@ impl<'a> Interpreter<'a> {
                 self.reject_under_predicate(wave, instruction)?;
                 self.execute_buffer_load_lds(wave, pc, *width, *address)?;
             }
-            // Every other instruction computes register values or accesses global memory.
             LoweredInstr::ScalarLoad { .. }
-            | LoweredInstr::MovScalar32 { .. }
+            | LoweredInstr::GlobalLoad { .. }
+            | LoweredInstr::GlobalStore { .. }
+            | LoweredInstr::GlobalStoreHigh16 { .. }
+            | LoweredInstr::GlobalLoadUshort { .. }
+            | LoweredInstr::GlobalStoreShort { .. }
+            | LoweredInstr::BufferLoad { .. }
+            | LoweredInstr::BufferStore { .. } => self.execute_global(wave, pc, instruction)?,
+            LoweredInstr::MovScalar32 { .. }
             | LoweredInstr::MovScalar64 { .. }
             | LoweredInstr::ScalarUnary32 { .. }
             | LoweredInstr::ScalarBitCount64 { .. }
@@ -269,15 +275,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::CvtToF64 { .. }
             | LoweredInstr::CvtFromF64 { .. }
             | LoweredInstr::PackedF32 { .. }
-            | LoweredInstr::GlobalLoad { .. }
-            | LoweredInstr::GlobalStore { .. }
             | LoweredInstr::ScratchLoad { .. }
-            | LoweredInstr::ScratchStore { .. }
-            | LoweredInstr::GlobalStoreHigh16 { .. }
-            | LoweredInstr::GlobalLoadUshort { .. }
-            | LoweredInstr::GlobalStoreShort { .. }
-            | LoweredInstr::BufferLoad { .. }
-            | LoweredInstr::BufferStore { .. } => self.execute_guarded(wave, instruction)?,
+            | LoweredInstr::ScratchStore { .. } => self.execute_guarded(wave, instruction)?,
         }
         self.waves[wave].pc = next;
         Ok(())
@@ -560,17 +559,20 @@ impl<'a> Interpreter<'a> {
     pub(super) fn wait_lgkm(&mut self, wave: WaveId, pc: InstrId, outstanding: usize) {
         let state = &mut self.waves[wave];
         let completed = state.lgkm_in_flight.len().saturating_sub(outstanding);
-        let mut ds_ops = Vec::new();
+        let mut lgkm_ops = Vec::new();
         for instruction in state.lgkm_in_flight.drain(..completed) {
             match instruction {
                 LgkmInFlight::Ds { op, dst, lanes } => {
                     state.registers.finish_ds_load(&dst, lanes);
-                    ds_ops.push(op);
+                    lgkm_ops.push(op);
                 }
-                LgkmInFlight::Scalar { dst } => state.registers.finish_scalar_load(&dst),
+                LgkmInFlight::Scalar { dst, op } => {
+                    state.registers.finish_scalar_load(&dst);
+                    lgkm_ops.extend(op);
+                }
             }
         }
-        self.record_lgkm_wait(wave, pc, outstanding, &ds_ops);
+        self.record_lgkm_wait(wave, pc, outstanding, &lgkm_ops);
     }
 
     /// Whether a branch is taken, which must be alike in every workgroup. A condition that

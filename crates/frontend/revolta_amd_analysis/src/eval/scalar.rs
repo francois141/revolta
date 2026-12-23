@@ -21,7 +21,7 @@ pub(super) struct KernargBuffer<'a> {
 }
 
 impl KernargBuffer<'_> {
-    fn contains(&self, address: u64) -> bool {
+    pub(super) fn contains(&self, address: u64) -> bool {
         address
             .checked_sub(self.address)
             .is_some_and(|offset| offset < self.bytes.len() as u64)
@@ -299,9 +299,9 @@ impl Interpreter<'_> {
                 }
                 if let Some(outstanding) = vmcnt {
                     let registers = &mut self.waves[wave].registers;
-                    let lds_loads = registers.finish_vm_loads(usize::from(*outstanding));
+                    let vm_ops = registers.finish_vm_loads(usize::from(*outstanding));
                     let pc = self.waves[wave].pc;
-                    self.record_vm_wait(wave, pc, usize::from(*outstanding), &lds_loads);
+                    self.record_vm_wait(wave, pc, usize::from(*outstanding), &vm_ops);
                 }
                 if let Some(outstanding) = lgkmcnt {
                     let pc = self.waves[wave].pc;
@@ -313,6 +313,21 @@ impl Interpreter<'_> {
         }
     }
 
+    pub(super) fn scalar_load_address(
+        &self,
+        wave: WaveId,
+        base: [Sgpr; 2],
+        offset: u32,
+    ) -> Result<u64, EvalError> {
+        let base = self.waves[wave]
+            .registers
+            .read_concrete_address(&self.arena, base)?;
+        // Scalar loads ignore the low two bits of each address component (CDNA4 §8.2.1.1).
+        (base & !3)
+            .checked_add(u64::from(offset & !3))
+            .ok_or(EvalError::AddressOverflow)
+    }
+
     /// Load `N` words from kernel arguments or global inputs into `dst`, pending until a wait.
     fn scalar_load<const N: usize>(
         &mut self,
@@ -321,16 +336,8 @@ impl Interpreter<'_> {
         base: [Sgpr; 2],
         offset: u32,
     ) -> Result<(), EvalError> {
+        let address = self.scalar_load_address(wave, base, offset)?;
         let registers = &mut self.waves[wave].registers;
-        // Read both address words before marking any overlapping destinations pending.
-        let base_address = registers.read_concrete_address(&self.arena, base)?;
-        // Scalar loads ignore the low two bits of each address component (CDNA4 §8.2.1.1).
-        let address = (base_address & !3)
-            .checked_add(u64::from(offset & !3))
-            .ok_or(EvalError::AddressOverflow)?;
-        address
-            .checked_add(4 * N as u64 - 1)
-            .ok_or(EvalError::AddressOverflow)?;
 
         // Argument words are concrete; global inputs keep their symbolic array identities.
         let values = if self.kernarg.contains(address) {
@@ -352,7 +359,7 @@ impl Interpreter<'_> {
         };
         registers.start_scalar_load(dst, values)?;
         let dst = dst.to_vec();
-        let scalar_load = LgkmInFlight::Scalar { dst };
+        let scalar_load = LgkmInFlight::Scalar { dst, op: None };
         self.waves[wave].lgkm_in_flight.push_back(scalar_load);
         Ok(())
     }
