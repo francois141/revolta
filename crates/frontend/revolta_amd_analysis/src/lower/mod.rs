@@ -628,6 +628,15 @@ fn lower_as_written(
             shift: vop3_src(shift).ok_or("expected a VGPR, an SGPR or an inline shift")?,
             addend: None,
         }),
+        (mnemonic @ ("v_lshrrev_b64" | "v_ashrrev_i64"), [dst, shift, src]) => Ok(ShiftRight64 {
+            signedness: match mnemonic {
+                "v_ashrrev_i64" => ir::Signedness::Signed,
+                _ => ir::Signedness::Unsigned,
+            },
+            dst: vgprs(dst).ok_or("expected an even-aligned VGPR destination pair")?,
+            src: vop3_words(src)?,
+            shift: vop3_src(shift).ok_or("expected a VGPR, an SGPR or an inline shift")?,
+        }),
         ("ds_write_b16", [address, data, modifiers @ ..]) => Ok(DsWriteB16 {
             addr: vgpr(address).ok_or("expected one address VGPR")?,
             offset: lds_offset(modifiers)?,
@@ -1389,6 +1398,8 @@ fn lower_as_written(
             | "v_mad_i64_i32"
             | "v_lshl_add_u64"
             | "v_lshlrev_b64"
+            | "v_lshrrev_b64"
+            | "v_ashrrev_i64"
             | "s_bfe_i64"
             | "buffer_load_ushort"
             | "buffer_store_short"

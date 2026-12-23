@@ -1139,6 +1139,33 @@ impl WaveRegisters {
         }
     }
 
+    /// A 64-bit source's bits, from two concrete words, low word first.
+    pub fn read_concrete_pair(
+        &self,
+        arena: &mut ExprArena,
+        lane: usize,
+        src: [Src0; 2],
+    ) -> Result<u64, EvalError> {
+        let mut word = |src| {
+            let value = self.read_src0(arena, lane, src)?;
+            concrete_word(arena, value).ok_or(EvalError::SymbolicWord { lane })
+        };
+        Ok(u64::from(word(src[0])?) | u64::from(word(src[1])?) << 32)
+    }
+
+    pub fn write_concrete_pair(
+        &mut self,
+        arena: &mut ExprArena,
+        lane: usize,
+        dst: [Vgpr; 2],
+        value: u64,
+    ) -> Result<(), EvalError> {
+        for (reg, word) in dst.into_iter().zip([value as u32, (value >> 32) as u32]) {
+            self.write_vgpr(lane, reg, arena.int(i64::from(word)))?;
+        }
+        Ok(())
+    }
+
     /// `lane`'s value of a VOP3 f32 source; a constant is the float its bits encode.
     pub fn read_f32_src(
         &self,

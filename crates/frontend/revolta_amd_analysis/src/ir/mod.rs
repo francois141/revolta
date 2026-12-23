@@ -1191,6 +1191,14 @@ pub enum LoweredInstr {
         shift: Vop3Src,
         addend: Option<[Src0; 2]>,
     },
+    /// `dst = src >> shift` over concrete 64-bit words of the given signedness, the shift taken
+    /// modulo 64 (`v_lshrrev_b64`, `v_ashrrev_i64`).
+    ShiftRight64 {
+        signedness: Signedness,
+        dst: [Vgpr; 2],
+        src: [Src0; 2],
+        shift: Vop3Src,
+    },
     /// `dst = src` plus the number of EXEC's set bits in `half` below the lane (`v_mbcnt` of
     /// `exec_lo` or `exec_hi`).
     MbcntExec {
@@ -1611,7 +1619,7 @@ impl LoweredInstr {
                 half: WordHalf::High,
                 ..
             } => "ds_write_b16_d16_hi",
-            Self::ShiftAdd64 { .. } => "64-bit vector shift",
+            Self::ShiftAdd64 { .. } | Self::ShiftRight64 { .. } => "64-bit vector shift",
             Self::MbcntExec { .. } => "v_mbcnt_u32_b32",
             Self::CarryOp32 { .. } => "vector add/sub with carry",
             Self::Mad64 { signedness, .. } => match signedness {

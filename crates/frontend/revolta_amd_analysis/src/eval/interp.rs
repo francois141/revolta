@@ -13,7 +13,7 @@ use super::declarations::declare_orders;
 use crate::ir::{
     Addend64, BranchCondition, BufferLoadDst, CarryOp, DppBound, DppControl, DppOp, DsReadDst,
     DsWriteData, InstrId, LaneMask, LaneReg, LaneRegs, LdsAccesses, LoweredInstr, LoweredKernel,
-    ModifiedSrc, Sgpr, Signedness, Src0, Vgpr, Vop3Src, WordHalf,
+    ModifiedSrc, Sgpr, Signedness, Vgpr, Vop3Src, WordHalf,
 };
 
 use super::EvalError;
@@ -310,6 +310,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::LdexpF32 { .. }
             | LoweredInstr::Mov64 { .. }
             | LoweredInstr::ShiftAdd64 { .. }
+            | LoweredInstr::ShiftRight64 { .. }
             | LoweredInstr::MbcntExec { .. }
             | LoweredInstr::Cmp { .. }
             | LoweredInstr::CndMask32 { .. }
@@ -616,6 +617,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::LdexpF32 { .. }
             | LoweredInstr::Mov64 { .. }
             | LoweredInstr::ShiftAdd64 { .. }
+            | LoweredInstr::ShiftRight64 { .. }
             | LoweredInstr::MbcntExec { .. }
             | LoweredInstr::CndMask32 { .. }
             | LoweredInstr::CndMask32E64 { .. }
@@ -1035,35 +1037,43 @@ impl<'a> Interpreter<'a> {
                 let count = self.arena.int(i64::from(count));
                 registers.write_vgpr(lane, *dst, count)
             }
+            LoweredInstr::ShiftRight64 {
+                signedness,
+                dst,
+                src,
+                shift,
+            } => {
+                let value = registers.read_concrete_pair(&mut self.arena, lane, *src)?;
+                let shift = registers.read_src(&mut self.arena, lane, *shift)?;
+                let shift =
+                    concrete_word(&self.arena, shift).ok_or(EvalError::SymbolicWord { lane })? % 64;
+
+                let result = match signedness {
+                    Signedness::Unsigned => value >> shift,
+                    Signedness::Signed => ((value as i64) >> shift) as u64,
+                };
+                registers.write_concrete_pair(&mut self.arena, lane, *dst, result)
+            }
             LoweredInstr::ShiftAdd64 {
                 dst,
                 src,
                 shift,
                 addend,
             } => {
-                let word = |arena: &mut ExprArena, src: Src0| {
-                    let value = registers.read_src0(arena, lane, src)?;
-                    concrete_word(arena, value).ok_or(EvalError::SymbolicWord { lane })
-                };
-                let pair = |arena: &mut ExprArena, [low, high]: [Src0; 2]| {
-                    Ok::<_, EvalError>(
-                        u64::from(word(arena, low)?) | u64::from(word(arena, high)?) << 32,
-                    )
-                };
-                let value = pair(&mut self.arena, *src)?;
+                let value = registers.read_concrete_pair(&mut self.arena, lane, *src)?;
                 let shift = registers.read_src(&mut self.arena, lane, *shift)?;
                 let shift =
                     concrete_word(&self.arena, shift).ok_or(EvalError::SymbolicWord { lane })?;
                 let (shift, addend) = match addend {
                     Some(_) if shift > 4 => return Err(EvalError::UnsupportedInstruction),
-                    Some(addend) => (shift, pair(&mut self.arena, *addend)?),
+                    Some(addend) => (
+                        shift,
+                        registers.read_concrete_pair(&mut self.arena, lane, *addend)?,
+                    ),
                     None => (shift % 64, 0),
                 };
                 let result = (value << shift).wrapping_add(addend);
-                let low = self.arena.int(i64::from(result as u32));
-                let high = self.arena.int(i64::from((result >> 32) as u32));
-                registers.write_vgpr(lane, dst[0], low)?;
-                registers.write_vgpr(lane, dst[1], high)
+                registers.write_concrete_pair(&mut self.arena, lane, *dst, result)
             }
             LoweredInstr::F64 { dst, op } => {
                 let result = evaluate_f64_op(&mut self.arena, registers, lane, *op)?;
