@@ -11,6 +11,7 @@ integer_ops:
 	s_ff1_i32_b32 s4, 24
 	s_ff1_i32_b64 s5, 0
 	s_flbit_i32_b32 s8, 24
+	v_cmp_lt_u32_e32 vcc, 35, v0
 	v_mbcnt_lo_u32_b32 v3, exec_lo, 0
 	v_mbcnt_hi_u32_b32 v3, exec_hi, v3
 	v_lshlrev_b32_e32 v4, 2, v3
@@ -32,6 +33,10 @@ integer_ops:
 	global_store_dword v4, v5, s[0:1] offset:1792
 	v_sub_u32_e64 v5, v0, 9
 	global_store_dword v4, v5, s[0:1] offset:2048
+	v_and_b32_e32 v5, vcc_hi, v1
+	global_store_dword v4, v5, s[0:1] offset:2304
+	v_and_b32_e32 v5, vcc_lo, v1
+	global_store_dword v4, v5, s[0:1] offset:2560
 	s_endpgm
 	.section	.rodata,"a",@progbits
 	.p2align	6, 0x0

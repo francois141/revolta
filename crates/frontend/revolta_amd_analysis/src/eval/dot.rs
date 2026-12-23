@@ -35,6 +35,7 @@ fn read_pair(
     let word = match src {
         Vop3Src::Vgpr(reg) => registers.read_vgpr_word(lane, reg)?,
         Vop3Src::Sgpr(_) | Vop3Src::Inline(_) => Word::Value(registers.read_src(arena, lane, src)?),
+        Vop3Src::VccHalf(_) => return Err(EvalError::UnsupportedInstruction),
     };
 
     word.float_halves(arena, format)

@@ -1139,6 +1139,10 @@ impl WaveRegisters {
         match src {
             Vop3Src::Vgpr(reg) => self.read_vgpr(arena, lane, reg),
             Vop3Src::Sgpr(reg) => self.read_sgpr(reg),
+            Vop3Src::VccHalf(half) => {
+                let mask = self.read_vcc_mask(arena)?;
+                Ok(arena.int(i64::from(half.of(mask))))
+            }
             Vop3Src::Inline(bits) => Ok(arena.int(i64::from(bits))),
         }
     }
@@ -1152,6 +1156,7 @@ impl WaveRegisters {
     ) -> Result<ExprId, EvalError> {
         match src {
             Vop3Src::Vgpr(reg) => self.read_f32(arena, lane, reg),
+            Vop3Src::VccHalf(_) => Err(EvalError::UnsupportedInstruction),
             Vop3Src::Sgpr(reg) => {
                 let value = self.read_sgpr(reg)?;
                 as_f32(arena, value).ok_or(EvalError::InvalidFloatSgpr(reg))
