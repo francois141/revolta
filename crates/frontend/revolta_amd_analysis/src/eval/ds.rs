@@ -2,7 +2,10 @@
 //! `lgkmcnt` queue, which `Interpreter::wait_lgkm` completes. Their data moves at issue; a read's
 //! or lane exchange's destinations stay pending until it completes.
 
-use crate::ir::{BufferAddress, BufferLdsWidth, InstrId, LaneReg, LoweredInstr, Vgpr};
+use crate::ir::{
+    BufferAddress, BufferLdsWidth, InstrId, LaneReg, LoweredInstr, PermuteDirection,
+    SwizzlePattern, Vgpr,
+};
 
 use super::wave::{LgkmInFlight, LoadCounter, WaveId, active_lanes, lane_bit};
 use super::word::Word;
@@ -21,7 +24,7 @@ impl Interpreter<'_> {
         let op = self.record_ds_issue(wave, pc, instruction)?;
         self.execute_each_workgroup(wave, instruction)?;
         let dst = match instruction {
-            LoweredInstr::DsBPermute { dst, .. } | LoweredInstr::DsSwizzle { dst, .. } => {
+            LoweredInstr::DsPermute { dst, .. } | LoweredInstr::DsSwizzle { dst, .. } => {
                 vec![*dst]
             }
             LoweredInstr::DsRead { accesses, .. } => accesses
@@ -40,11 +43,12 @@ impl Interpreter<'_> {
         Ok(())
     }
 
-    /// Gather register values across the wave's active lanes, pending until an LGKM wait
-    /// completes the exchange.
-    pub(super) fn execute_ds_bpermute(
+    /// Gather or scatter register values across the wave's active lanes, pending until an LGKM
+    /// wait completes the exchange.
+    pub(super) fn execute_ds_permute(
         &mut self,
         wave: WaveId,
+        direction: PermuteDirection,
         dst: LaneReg,
         addr: Vgpr,
         src: LaneReg,
@@ -54,18 +58,37 @@ impl Interpreter<'_> {
         let registers = &mut self.waves[wave].registers;
         let mut values = Vec::with_capacity(64);
 
-        // Read every source before changing destinations, which may overlap `addr` or `src`.
+        // CDNA4 §12.12: bits [7:2] of the address select a lane; no LDS memory is accessed.
+        let mut selected = Vec::with_capacity(64);
         for lane in active_lanes(exec) {
             let address = registers.read_concrete_address_vgpr(&self.arena, lane, addr)?;
-            // CDNA4 §12.12: bits [7:2] select the source lane; no LDS memory is accessed.
-            let source_lane = ((address.wrapping_add(u32::from(offset)) >> 2) & 63) as usize;
+            selected.push((lane, ((address.wrapping_add(u32::from(offset)) >> 2) & 63) as usize));
+        }
+
+        // Read every source before changing destinations, which may overlap `addr` or `src`.
+        match direction {
             // EXEC applies to the source read as well: an inactive source lane delivers 0.
-            let value = if lane_bit(exec, source_lane) {
-                registers.read_lane_word(source_lane, src)?
-            } else {
-                Word::Value(self.arena.int(0))
-            };
-            values.push((lane, value));
+            PermuteDirection::Backward => {
+                for (lane, source_lane) in selected {
+                    let value = if lane_bit(exec, source_lane) {
+                        registers.read_lane_word(source_lane, src)?
+                    } else {
+                        Word::Value(self.arena.int(0))
+                    };
+                    values.push((lane, value));
+                }
+            }
+            // A lane no active lane writes receives 0; of several writers the highest lane wins.
+            PermuteDirection::Forward => {
+                let mut pushed = vec![None; 64];
+                for (lane, target_lane) in selected {
+                    pushed[target_lane] = Some(registers.read_lane_word(lane, src)?);
+                }
+                for lane in active_lanes(exec) {
+                    let value = pushed[lane].unwrap_or_else(|| Word::Value(self.arena.int(0)));
+                    values.push((lane, value));
+                }
+            }
         }
 
         for (lane, value) in values {
@@ -74,20 +97,20 @@ impl Interpreter<'_> {
         Ok(())
     }
 
-    /// `ds_swizzle_b32`'s swap mode, pending as `ds_bpermute_b32` is; an inactive source lane
-    /// delivers 0 there too.
+    /// `ds_swizzle_b32`, pending as `ds_bpermute_b32` is; an inactive source lane delivers 0
+    /// there too.
     pub(super) fn execute_ds_swizzle(
         &mut self,
         wave: WaveId,
         dst: LaneReg,
         src: Vgpr,
-        xor: u8,
+        pattern: SwizzlePattern,
     ) -> Result<(), EvalError> {
         let exec = self.waves[wave].exec;
         let registers = &mut self.waves[wave].registers;
         let mut values = Vec::with_capacity(64);
         for lane in active_lanes(exec) {
-            let source_lane = lane ^ usize::from(xor);
+            let source_lane = pattern.source_lane(lane);
             let value = if lane_bit(exec, source_lane) {
                 registers.read_vgpr_word(source_lane, src)?
             } else {
