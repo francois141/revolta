@@ -76,11 +76,19 @@ pub fn lower_kernel(kernel: &Kernel) -> Result<LoweredKernel, LowerError> {
 }
 
 /// Whether an `.amdgcn_target` names gfx950, with any target features. Clang leaves the
-/// triple's environment empty; MLIR-based compilers spell it `unknown`.
+/// triple's environment empty; MLIR-based compilers spell it `unknown`. Newer LLVM names the
+/// architecture `amdgpu9.50` instead of `amdgcn`.
 pub(crate) fn targets_gfx950(target: &str) -> bool {
+    let triple = target
+        .split_once(':')
+        .map_or(target, |(triple, _features)| triple);
+    let vendor_os_environment_cpu = triple
+        .strip_prefix("amdgcn-")
+        .or_else(|| triple.strip_prefix("amdgpu9.50-"));
+
     matches!(
-        target.split(':').next(),
-        Some("amdgcn-amd-amdhsa--gfx950" | "amdgcn-amd-amdhsa-unknown-gfx950")
+        vendor_os_environment_cpu,
+        Some("amd-amdhsa--gfx950" | "amd-amdhsa-unknown-gfx950")
     )
 }
 
@@ -2926,4 +2934,28 @@ fn lower_wait(operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
         vmcnt: waited(vmcnt, NO_VM_WAIT),
         lgkmcnt: waited(lgkmcnt, NO_LGKM_WAIT),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::targets_gfx950;
+
+    #[test]
+    fn accepts_every_gfx950_triple_spelling() {
+        for target in [
+            "amdgcn-amd-amdhsa--gfx950",
+            "amdgcn-amd-amdhsa-unknown-gfx950",
+            "amdgpu9.50-amd-amdhsa-unknown-gfx950",
+            "amdgcn-amd-amdhsa--gfx950:xnack-",
+        ] {
+            assert!(targets_gfx950(target), "{target}");
+        }
+        for target in [
+            "amdgcn-amd-amdhsa--gfx942",
+            "amdgpu9.42-amd-amdhsa-unknown-gfx942",
+            "amdgpu9.50-amd-amdhsa-unknown-gfx942",
+        ] {
+            assert!(!targets_gfx950(target), "{target}");
+        }
+    }
 }
