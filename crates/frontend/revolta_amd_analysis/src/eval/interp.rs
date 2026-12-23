@@ -667,19 +667,27 @@ impl<'a> Interpreter<'a> {
         }
     }
 
-    /// `s_waitcnt lgkmcnt(outstanding)` at `pc`: every DS instruction and scalar load but the
-    /// last `outstanding` completes, in issue order.
+    /// `s_waitcnt lgkmcnt(outstanding)` at `pc`. DS instructions return in issue order, so all but
+    /// the last `outstanding` completed. Scalar loads return in any order, so only a wait for 0
+    /// completes them (CDNA3 ISA §4.4).
     pub(super) fn wait_lgkm(&mut self, wave: WaveId, pc: InstrId, outstanding: usize) {
         let state = &mut self.waves[wave];
-        let completed = state.lgkm_in_flight.len().saturating_sub(outstanding);
+        let is_ds = |instruction: &LgkmInFlight| matches!(instruction, LgkmInFlight::Ds { .. });
+        let ds_in_flight = state.lgkm_in_flight.iter().filter(|i| is_ds(i)).count();
+        let mut ds_completed = ds_in_flight.saturating_sub(outstanding);
+
         let mut ds_ops = Vec::new();
-        for instruction in state.lgkm_in_flight.drain(..completed) {
+        for instruction in std::mem::take(&mut state.lgkm_in_flight) {
             match instruction {
-                LgkmInFlight::Ds { op, dst, lanes } => {
+                LgkmInFlight::Ds { op, dst, lanes } if ds_completed > 0 => {
+                    ds_completed -= 1;
                     state.registers.finish_ds_load(&dst, lanes);
                     ds_ops.push(op);
                 }
-                LgkmInFlight::Scalar { dst } => state.registers.finish_scalar_load(&dst),
+                LgkmInFlight::Scalar { dst } if outstanding == 0 => {
+                    state.registers.finish_scalar_load(&dst);
+                }
+                pending => state.lgkm_in_flight.push_back(pending),
             }
         }
         self.record_lgkm_wait(wave, pc, outstanding, &ds_ops);

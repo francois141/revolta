@@ -9,7 +9,7 @@ use revolta_amd_analysis::OutputType::{F32, U32};
 use revolta_amd_analysis::frontend::ast::Operand;
 use revolta_amd_analysis::frontend::parse::parse_kernel;
 use revolta_amd_analysis::{
-    ArrayDef, ArrayKind, Element, EvalError, InstrId, StoreConflict, Terminal, WaveId,
+    ArrayDef, ArrayKind, Element, EvalError, InstrId, StoreConflict, Terminal, Vgpr, WaveId,
     WorkgroupLaunch, analyze_grid,
 };
 use revolta_expr::SymbolicOutputs;
@@ -952,7 +952,7 @@ fn constant_outputs_follow_their_declared_types() {
 }
 
 // Test that lgkmcnt(1) completes every DS instruction in flight but the last, writes included,
-// and that a partial wait with a scalar load in flight is rejected (issue #19).
+// and that a scalar load in flight completes no DS instruction before it.
 #[test]
 fn a_partial_lgkm_wait_completes_all_but_the_last_instructions() {
     let arrays = [
@@ -964,8 +964,11 @@ fn a_partial_lgkm_wait_completes_all_but_the_last_instructions() {
 
     let expected = Terminal::Aborted {
         wave: WaveId(0),
-        pc: InstrId(8),
-        error: EvalError::UnsupportedInstruction,
+        pc: InstrId(9),
+        error: EvalError::PendingVgpr {
+            lane: 0,
+            reg: Vgpr(3),
+        },
     };
     let kernel = "partial_wait_with_scalar_load";
     common::amd::check_rejected_kernel("success/lgkm_wait", kernel, &arrays, |result| {

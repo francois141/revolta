@@ -302,15 +302,6 @@ impl Interpreter<'_> {
             }
             LoweredInstr::Nop => Ok(()),
             LoweredInstr::WaitCnt { vmcnt, lgkmcnt } => {
-                let scalar_load_in_flight = self.waves[wave]
-                    .lgkm_in_flight
-                    .iter()
-                    .any(|instruction| matches!(instruction, LgkmInFlight::Scalar { .. }));
-                // Scalar loads return out of order, so only lgkmcnt(0) says which are ready; a
-                // partial wait with one in flight is not modeled (issue #19).
-                if lgkmcnt.is_some_and(|n| n != 0) && scalar_load_in_flight {
-                    return Err(EvalError::UnsupportedInstruction);
-                }
                 if let Some(outstanding) = vmcnt {
                     let registers = &mut self.waves[wave].registers;
                     let lds_loads = registers.finish_vm_loads(usize::from(*outstanding));
