@@ -80,6 +80,8 @@ pub enum Operand {
     /// The mask of the wave's active lanes.
     Exec,
     ExecHalf(MaskHalf),
+    /// A VOP3 instruction's `clamp` flag, which saturates an integer result.
+    Clamp,
     /// The scalar register M0, which holds an LDS address for loads to LDS.
     M0,
     /// A buffer load's `lds` flag: the data goes to LDS at M0 rather than to VGPRs.
