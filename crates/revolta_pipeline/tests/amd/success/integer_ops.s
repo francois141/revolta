@@ -1,3 +1,5 @@
+; Hand-written for gfx950: the 16-bit, saturating, 64-bit shift, bit search and sign extension
+; instructions on concrete words, and the words of VCC and EXEC as sources. Each writes one row.
 	.amdgcn_target "amdgcn-amd-amdhsa--gfx950:xnack-"
 	.text
 	.globl	integer_ops
@@ -10,6 +12,8 @@ integer_ops:
 	s_waitcnt lgkmcnt(0)
 	s_ff1_i32_b32 s4, 24
 	s_ff1_i32_b64 s5, 0
+	s_sext_i32_i8 s6, 0x1f0
+	s_sext_i32_i16 s7, 0x18000
 	s_flbit_i32_b32 s8, 24
 	v_cmp_lt_u32_e32 vcc, 35, v0
 	v_mbcnt_lo_u32_b32 v3, exec_lo, 0
@@ -53,6 +57,12 @@ integer_ops:
 	global_store_dword v4, v5, s[0:1] offset:512
 	v_mov_b32_e32 v5, s5
 	global_store_dword v4, v5, s[0:1] offset:768
+	v_mov_b32_e32 v5, s6
+	global_store_dword v4, v5, s[0:1] offset:1024
+	v_mov_b32_e32 v5, s7
+	global_store_dword v4, v5, s[0:1] offset:1280
+	v_mov_b32_e32 v5, s8
+	global_store_dword v4, v5, s[0:1] offset:1536
 	s_endpgm
 	.section	.rodata,"a",@progbits
 	.p2align	6, 0x0

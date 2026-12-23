@@ -230,6 +230,12 @@ fn lower_as_written(
         ("s_flbit_i32_b32", [dst, src]) => {
             lower_scalar_unary32(ir::ScalarUnaryOp32::FlbitB32, dst, src)
         }
+        ("s_sext_i32_i8", [dst, src]) => {
+            lower_scalar_unary32(ir::ScalarUnaryOp32::SextI8, dst, src)
+        }
+        ("s_sext_i32_i16", [dst, src]) => {
+            lower_scalar_unary32(ir::ScalarUnaryOp32::SextI16, dst, src)
+        }
         (mnemonic @ ("s_bitset0_b32" | "s_bitset1_b32"), [dst, bit]) => Ok(ScalarBitSet32 {
             dst: sgpr(dst).ok_or("expected one destination SGPR")?,
             bit: scalar_source(bit).ok_or("expected an SGPR or a 32-bit constant bit index")?,

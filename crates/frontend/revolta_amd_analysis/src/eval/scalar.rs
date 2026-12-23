@@ -97,6 +97,8 @@ impl Interpreter<'_> {
                     ScalarUnaryOp32::BRevB32 => (word.reverse_bits(), None),
                     ScalarUnaryOp32::Ff1B32 => (lowest_set_bit(word.into()), None),
                     ScalarUnaryOp32::FlbitB32 => (zeros_above_highest_bit(word), None),
+                    ScalarUnaryOp32::SextI8 => (word as i8 as u32, None),
+                    ScalarUnaryOp32::SextI16 => (word as i16 as u32, None),
                 };
                 self.write_scalar_word(wave, *dst, value, scc)
             }

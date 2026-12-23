@@ -656,6 +656,9 @@ pub enum ScalarUnaryOp32 {
     Ff1B32,
     /// The number of zero bits above the highest set bit, or -1 for zero; SCC is unchanged.
     FlbitB32,
+    /// The low byte or low half sign-extended; SCC is unchanged.
+    SextI8,
+    SextI16,
 }
 
 impl ScalarUnaryOp32 {
@@ -665,6 +668,8 @@ impl ScalarUnaryOp32 {
             Self::BRevB32 => "s_brev_b32",
             Self::Ff1B32 => "s_ff1_i32_b32",
             Self::FlbitB32 => "s_flbit_i32_b32",
+            Self::SextI8 => "s_sext_i32_i8",
+            Self::SextI16 => "s_sext_i32_i16",
         }
     }
 }

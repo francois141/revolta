@@ -652,9 +652,11 @@ fn the_accvgpr_kernel_writes_its_expected_outputs() {
     );
 }
 
+// Test the integer instructions no compiled fixture covers, one 64-word row each: the last rows
+// are the wave's scalar results.
 #[test]
 fn the_integer_ops_kernel_writes_its_expected_outputs() {
-    let out = array_of("out", 0x10000, 18 * 64, ArrayKind::Output(U32));
+    let out = array_of("out", 0x10000, 21 * 64, ArrayKind::Output(U32));
     common::amd::check_run("success/integer_ops", &[out]);
 }
 
