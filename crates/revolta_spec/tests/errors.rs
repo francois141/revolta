@@ -71,6 +71,12 @@ fn inputs_and_names_are_defined_once() {
         "{error}"
     );
 
+    let (_, error) = error_in_body("y[i, j] = a[i, j] + b[j]\ny[i, j] = a[i, j]");
+    assert!(
+        matches!(&error.kind, ErrorKind::DuplicateName(n) if n == "y"),
+        "{error}"
+    );
+
     let (_, error) = error_in_body("relu(x) = x\ny = relu(a) + b + c[0]");
     assert!(
         matches!(&error.kind, ErrorKind::DuplicateName(n) if n == "relu"),

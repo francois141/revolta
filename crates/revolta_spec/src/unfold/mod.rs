@@ -21,7 +21,7 @@ use evaluator::Evaluator;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sample {
     All,
-    /// The first `n` elements in row-major order.
+    /// The first `n` written elements in row-major order.
     First(u64),
 }
 
@@ -39,7 +39,11 @@ pub fn unfold(instance: &Instance, sample: Sample) -> Result<FullOutputs, SpecEr
         };
 
         let mut elements = Vec::with_capacity(limit as usize);
-        for (flat, index) in shape.indices().take(limit as usize).enumerate() {
+        for (flat, index) in shape.indices().enumerate() {
+            if elements.len() as u64 == limit {
+                break;
+            }
+
             let within = |e: SpecError| {
                 let (tensor, index) = (tensor.clone(), index.clone());
                 e.within(Context::Element { tensor, index })

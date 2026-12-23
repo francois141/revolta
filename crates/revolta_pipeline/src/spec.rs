@@ -56,8 +56,7 @@ impl Spec {
         &self,
         kernel_outputs: &SymbolicOutputs,
     ) -> Result<(), IndexCheckError> {
-        let footprint =
-            revolta_spec::footprint(&self.instance).map_err(IndexCheckError::Spec)?;
+        let footprint = revolta_spec::footprint(&self.instance).map_err(IndexCheckError::Spec)?;
 
         for (revolta_spec::TensorName(array), expected) in footprint {
             let written = kernel_outputs.array(&array).unwrap_or(&[]);

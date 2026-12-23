@@ -224,6 +224,20 @@ fn a_sample_keeps_the_first_elements_of_each_output() {
 }
 
 #[test]
+fn a_sample_skips_unwritten_elements() {
+    let source = "dims N\ninput a[N]\noutput y[N]\ny[i] = where(i % 2 == 0, unwritten, a[i])";
+    let spec = revolta_spec::compile(source).unwrap();
+    let instance = revolta_spec::instantiate(&spec, &dims(&[("N", 8)]), &HashMap::new()).unwrap();
+    let outputs = revolta_spec::unfold(&instance, Sample::First(3)).unwrap();
+    let written: Vec<u64> = outputs.outputs[0]
+        .1
+        .iter()
+        .map(|&(index, _)| index)
+        .collect();
+    assert_eq!(written, [1, 3, 5]);
+}
+
+#[test]
 fn a_row_reduction_is_built_once_per_row() {
     let source = "dims M, N\ninput x[M, N]\noutput y[M, N]\ny = softmax(x)";
     let outputs = unfolded(source, &[("M", 2), ("N", 3)]);
