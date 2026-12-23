@@ -64,6 +64,24 @@ impl Interpreter<'_> {
                 ScalarLoadDst::Dwordx8(regs) => self.scalar_load(wave, regs, *base, *offset),
                 ScalarLoadDst::Dwordx16(regs) => self.scalar_load(wave, regs, *base, *offset),
             },
+            LoweredInstr::ScalarBufferLoad {
+                dst,
+                rsrc,
+                soffset,
+                imm_offset,
+            } => {
+                let offset = self.read_scalar_word(wave, *soffset)?;
+                let offset = u64::from(offset) + u64::from(*imm_offset);
+                match *dst {
+                    ScalarLoadDst::Dword(reg) => self.scalar_buffer_load(wave, [reg], *rsrc, offset),
+                    ScalarLoadDst::Dwordx2(regs) => self.scalar_buffer_load(wave, regs, *rsrc, offset),
+                    ScalarLoadDst::Dwordx4(regs) => self.scalar_buffer_load(wave, regs, *rsrc, offset),
+                    ScalarLoadDst::Dwordx8(regs) => self.scalar_buffer_load(wave, regs, *rsrc, offset),
+                    ScalarLoadDst::Dwordx16(regs) => {
+                        self.scalar_buffer_load(wave, regs, *rsrc, offset)
+                    }
+                }
+            }
             LoweredInstr::MovScalar32 { dst, src } | LoweredInstr::MovRelative { dst, src } => {
                 let registers = &mut self.waves[wave].registers;
                 let mut dst = *dst;
@@ -373,6 +391,33 @@ impl Interpreter<'_> {
 }
 
 impl Interpreter<'_> {
+    /// `N` words of a buffer from byte `offset`, its low two bits ignored as a scalar load
+    /// ignores them; a word past the buffer is zero.
+    fn scalar_buffer_load<const N: usize>(
+        &mut self,
+        wave: WaveId,
+        dst: [Sgpr; N],
+        rsrc: [Sgpr; 4],
+        offset: u64,
+    ) -> Result<(), EvalError> {
+        let words = self.scalar_buffer_words(wave, rsrc, offset & !3, N)?;
+        let mut values = [self.arena.int(0); N];
+        for (value, word) in values.iter_mut().zip(words) {
+            *value = match word {
+                Word::Value(value) => value,
+                Word::E4m3(_) | Word::Bf16 { .. } => {
+                    return Err(EvalError::UnsupportedBufferResource {
+                        reason: "a scalar load of a packed 16- or 8-bit input",
+                    });
+                }
+            };
+        }
+        self.waves[wave].registers.start_scalar_load(dst, values)?;
+        let scalar_load = LgkmInFlight::Scalar { dst: dst.to_vec() };
+        self.waves[wave].lgkm_in_flight.push_back(scalar_load);
+        Ok(())
+    }
+
     fn read_scalar_word(&self, wave: WaveId, src: ScalarSrc) -> Result<u32, EvalError> {
         match src {
             ScalarSrc::Sgpr(reg) => self.waves[wave].registers.read_sgpr_word(&self.arena, reg),

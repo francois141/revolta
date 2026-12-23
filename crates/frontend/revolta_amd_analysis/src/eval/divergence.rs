@@ -118,6 +118,7 @@ enum GuardKind {
 fn guard_kind(instruction: &LoweredInstr) -> GuardKind {
     match instruction {
         LoweredInstr::ScalarLoad { .. }
+        | LoweredInstr::ScalarBufferLoad { .. }
         | LoweredInstr::MovRelative { .. }
         | LoweredInstr::MovScalar32 { .. }
         | LoweredInstr::MovScalar64 { .. }
@@ -159,7 +160,9 @@ fn guard_kind(instruction: &LoweredInstr) -> GuardKind {
         | LoweredInstr::Mfma16x16x128Fp8 { .. }
         | LoweredInstr::MfmaScale16x16x128Fp8 { .. }
         | LoweredInstr::MfmaScale32x32x64Fp8 { .. }
-        | LoweredInstr::Mfma16x16x32Bf16 { .. } => GuardKind::Unguardable,
+        | LoweredInstr::Mfma16x16x32Bf16 { .. }
+        | LoweredInstr::Mfma16x16x16Bf16 { .. }
+        | LoweredInstr::Mfma16x16x32Fp8 { .. } => GuardKind::Unguardable,
 
         _ => GuardKind::Vector,
     }

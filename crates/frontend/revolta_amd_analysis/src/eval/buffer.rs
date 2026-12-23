@@ -105,6 +105,37 @@ impl Interpreter<'_> {
         }
     }
 
+    /// The `count` words of the buffer `rsrc` describes from byte `offset`, each word past its
+    /// end zero, as a scalar buffer load range-checks each word; a word straddling the end is
+    /// an error.
+    pub(super) fn scalar_buffer_words(
+        &mut self,
+        wave: WaveId,
+        rsrc: [Sgpr; 4],
+        offset: u64,
+        count: usize,
+    ) -> Result<Vec<Word>, EvalError> {
+        let resource = self.buffer_resource(wave, rsrc)?;
+        (0..count as u64)
+            .map(|index| {
+                let start = offset + 4 * index;
+                if start >= resource.size {
+                    return Ok(Word::Value(self.arena.int(0)));
+                }
+                if start + 4 > resource.size {
+                    return Err(EvalError::PartialBufferAccess {
+                        buffer_offset: start,
+                    });
+                }
+                let address = resource
+                    .base
+                    .checked_add(start)
+                    .ok_or(EvalError::AddressOverflow)?;
+                self.global.load_dword(address, &mut self.arena)
+            })
+            .collect()
+    }
+
     /// Load 16 bits zero-extended: a bf16 element as the low half of a word whose high half is
     /// +0, or the 16 bits of a concrete word; zero outside the buffer.
     pub(super) fn buffer_load_ushort(

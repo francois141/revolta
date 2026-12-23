@@ -1,7 +1,6 @@
 //! Matrix core instructions, which read their operands from every lane of a wave and write
 //! their result to every lane.
 
-use revolta_expr::arithmetic::encoding::{self, FloatFormat};
 use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 
 use crate::ir::{LaneReg, LaneRegs, MfmaSrcC, Vgpr};
@@ -158,8 +157,8 @@ pub(super) fn execute_mfma_32x32x16_bf16(
         (lane, reg)
     };
 
-    let a = read_bf16_wave(arena, registers, src_a, LANES)?;
-    let b = read_bf16_wave(arena, registers, src_b, LANES)?;
+    let a: Vec<[ExprId; 8]> = read_bf16_wave(arena, registers, src_a, LANES)?;
+    let b: Vec<[ExprId; 8]> = read_bf16_wave(arena, registers, src_b, LANES)?;
     let c = read_accumulator32(arena, registers, src_c)?;
 
     let mut results = Vec::with_capacity(N * N);
@@ -199,8 +198,39 @@ pub(super) fn execute_mfma_16x16x32_bf16(
     src_b: LaneRegs<4>,
     src_c: MfmaSrcC,
 ) -> Result<(), EvalError> {
-    let a = read_bf16_wave(arena, registers, src_a, 64)?;
-    let b = read_bf16_wave(arena, registers, src_b, 64)?;
+    let a: Vec<[ExprId; 8]> = read_bf16_wave(arena, registers, src_a, 64)?;
+    let b: Vec<[ExprId; 8]> = read_bf16_wave(arena, registers, src_b, 64)?;
+    mfma_16x16(arena, registers, dst, &a, &b, src_c)
+}
+
+/// `v_mfma_f32_16x16x16_bf16`: D[i][j] = C[i][j] + sum_k A[i][k] * B[k][j], with four
+/// consecutive K elements per lane and `v_mfma_f32_16x16x4_f32`'s accumulator layout.
+pub(super) fn execute_mfma_16x16x16_bf16(
+    arena: &mut ExprArena,
+    registers: &mut WaveRegisters,
+    dst: LaneRegs<4>,
+    src_a: LaneRegs<2>,
+    src_b: LaneRegs<2>,
+    src_c: MfmaSrcC,
+) -> Result<(), EvalError> {
+    let a: Vec<[ExprId; 4]> = read_bf16_wave(arena, registers, src_a, 64)?;
+    let b: Vec<[ExprId; 4]> = read_bf16_wave(arena, registers, src_b, 64)?;
+    mfma_16x16(arena, registers, dst, &a, &b, src_c)
+}
+
+/// `v_mfma_f32_16x16x32_fp8_fp8`: D[i][j] = C[i][j] + sum_k A[i][k] * B[k][j] over E4M3 `A` and
+/// `B`, with eight consecutive K elements per lane and `v_mfma_f32_16x16x4_f32`'s accumulator
+/// layout.
+pub(super) fn execute_mfma_16x16x32_fp8(
+    arena: &mut ExprArena,
+    registers: &mut WaveRegisters,
+    dst: LaneRegs<4>,
+    src_a: [Vgpr; 2],
+    src_b: [Vgpr; 2],
+    src_c: MfmaSrcC,
+) -> Result<(), EvalError> {
+    let a: Vec<[ExprId; 8]> = read_fp8_wave(arena, registers, src_a)?;
+    let b: Vec<[ExprId; 8]> = read_fp8_wave(arena, registers, src_b)?;
     mfma_16x16(arena, registers, dst, &a, &b, src_c)
 }
 
@@ -244,23 +274,25 @@ pub(super) fn execute_mfma_16x16x128_fp8(
     src_b: [Vgpr; 8],
     src_c: MfmaSrcC,
 ) -> Result<(), EvalError> {
-    let a = read_fp8_wave(arena, registers, src_a)?;
-    let b = read_fp8_wave(arena, registers, src_b)?;
+    let a: Vec<[ExprId; 32]> = read_fp8_wave(arena, registers, src_a)?;
+    let b: Vec<[ExprId; 32]> = read_fp8_wave(arena, registers, src_b)?;
     mfma_16x16(arena, registers, dst, &a, &b, src_c)
 }
 
-/// Each lane's 32 E4M3 values in eight registers, low byte first: an E4M3 word's reals, or the
-/// reals a concrete word's bytes encode.
-fn read_fp8_wave(
+/// Each lane's `E` E4M3 values in `R` registers, lowest byte first: an E4M3 word's reals, or
+/// the reals a concrete word's bytes encode.
+fn read_fp8_wave<const R: usize, const E: usize>(
     arena: &mut ExprArena,
     registers: &WaveRegisters,
-    regs: [Vgpr; 8],
-) -> Result<Vec<[ExprId; 32]>, EvalError> {
+    regs: [Vgpr; R],
+) -> Result<Vec<[ExprId; E]>, EvalError> {
+    const { assert!(E == 4 * R) };
     (0..64)
         .map(|lane| {
-            let mut values = [None; 8];
+            let mut values = [None; R];
             for (word, reg) in values.iter_mut().zip(regs) {
-                *word = Some(fp8_bytes(arena, registers.read_vgpr_word(lane, reg)?, lane)?);
+                let bytes = registers.read_vgpr_word(lane, reg)?.e4m3_bytes(arena);
+                *word = Some(bytes.ok_or(EvalError::NotE4m3 { lane })?);
             }
             Ok(std::array::from_fn(|i| {
                 values[i / 4].expect("every word was read")[i % 4]
@@ -269,22 +301,6 @@ fn read_fp8_wave(
         .collect()
 }
 
-fn fp8_bytes(arena: &mut ExprArena, word: Word, lane: usize) -> Result<[ExprId; 4], EvalError> {
-    match word {
-        Word::E4m3(bytes) => Ok(bytes),
-        Word::Value(value) => {
-            let bits = concrete_word(arena, value).ok_or(EvalError::NotE4m3 { lane })?;
-            let mut bytes = [value; 4];
-            for (i, byte) in bytes.iter_mut().enumerate() {
-                let code = u64::from((bits >> (8 * i)) & 0xff);
-                *byte = encoding::constant(arena, FloatFormat::E4m3, code)
-                    .ok_or(EvalError::NotE4m3 { lane })?;
-            }
-            Ok(bytes)
-        }
-        Word::Bf16 { .. } => Err(EvalError::NotE4m3 { lane }),
-    }
-}
 
 fn mfma_16x16<const PER_LANE: usize>(
     arena: &mut ExprArena,
@@ -327,16 +343,17 @@ fn mfma_16x16<const PER_LANE: usize>(
     Ok(())
 }
 
-/// Each lane's eight bf16 values in four registers, low half first.
-fn read_bf16_wave(
+/// Each lane's `E` bf16 values in `R` registers, low half first.
+fn read_bf16_wave<const R: usize, const E: usize>(
     arena: &mut ExprArena,
     registers: &WaveRegisters,
-    regs: LaneRegs<4>,
+    regs: LaneRegs<R>,
     lanes: usize,
-) -> Result<Vec<[ExprId; 8]>, EvalError> {
+) -> Result<Vec<[ExprId; E]>, EvalError> {
+    const { assert!(E == 2 * R) };
     (0..lanes)
         .map(|lane| {
-            let mut values = [None; 8];
+            let mut values = [None; E];
             for (r, reg) in regs.regs().into_iter().enumerate() {
                 let [low, high] = registers.read_bf16_halves(arena, lane, reg)?;
                 values[2 * r] = Some(low);
