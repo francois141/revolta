@@ -3367,20 +3367,67 @@ fn parse_fence_proxy_kind(mp: &mut ModifierParser) -> Result<FenceProxyKind, Ins
     }
 }
 
+struct AtomicModifiers<Op> {
+    semantics: MemSemantics,
+    scope: Option<MemScope>,
+    space: Option<StateSpace>,
+    op: Op,
+}
+
+/// The modifiers before an atomic's type, each at most once. ptxas takes them in any order, and
+/// nvcc writes `atom.shared.cta.add` and `atom.add.acquire.cta` beside the ISA's own order.
+fn parse_atomic_modifiers<Op: FromAscii>(
+    mp: &mut ModifierParser,
+) -> Result<AtomicModifiers<Op>, InstrParseError> {
+    let (mut semantics, mut scope, mut space, mut op) = (None, None, None, None);
+
+    loop {
+        if semantics.is_none()
+            && let Some(given) = mp.try_parse::<MemSemantics>()
+        {
+            semantics = Some(given);
+        } else if scope.is_none()
+            && let Some(given) = mp.try_parse::<MemScope>()
+        {
+            scope = Some(given);
+        } else if space.is_none()
+            && let Some(given) = mp.try_parse::<StateSpace>()
+        {
+            space = Some(given);
+        } else if space.is_none()
+            && let Some(SharedStateSpaceQualifier::Cta) =
+                mp.try_consume_shared_state_space(ascii("shared"))?
+        {
+            space = Some(StateSpace::Shared);
+        } else if op.is_none()
+            && let Some(given) = mp.try_parse::<Op>()
+        {
+            op = Some(given);
+        } else {
+            break;
+        }
+    }
+
+    Ok(AtomicModifiers {
+        semantics: semantics.unwrap_or(MemSemantics::Relaxed),
+        scope,
+        space,
+        op: op.ok_or(InstrParseError::MissingModifier(ascii("op")))?,
+    })
+}
+
 /// Parse atom instruction (Block 136)
 /// noftz only valid for atom.add.noftz.{f16,f16x2,bf16,bf16x2}
 fn parse_atom(
     mp: &mut ModifierParser,
     operands: Vec<Operand>,
 ) -> Result<ParsedInstruction, InstrParseError> {
-    let semantics = mp
-        .try_parse::<MemSemantics>()
-        .unwrap_or(MemSemantics::Relaxed);
-    let scope = mp.try_parse::<MemScope>();
-    let space = mp.try_parse::<StateSpace>();
-    let op = mp
-        .try_parse::<AtomOp>()
-        .ok_or(InstrParseError::MissingModifier(ascii("op")))?;
+    let AtomicModifiers {
+        semantics,
+        scope,
+        space,
+        op,
+    } = parse_atomic_modifiers::<AtomOp>(mp)?;
     let noftz = mp.try_consume(ascii("noftz"));
     let ty = mp.require_scalar_type()?;
 
@@ -3426,14 +3473,12 @@ fn parse_red(
     mp: &mut ModifierParser,
     operands: Vec<Operand>,
 ) -> Result<ParsedInstruction, InstrParseError> {
-    let semantics = mp
-        .try_parse::<MemSemantics>()
-        .unwrap_or(MemSemantics::Relaxed);
-    let scope = mp.try_parse::<MemScope>();
-    let space = mp.try_parse::<StateSpace>();
-    let op = mp
-        .try_parse::<RedOp>()
-        .ok_or(InstrParseError::MissingModifier(ascii("op")))?;
+    let AtomicModifiers {
+        semantics,
+        scope,
+        space,
+        op,
+    } = parse_atomic_modifiers::<RedOp>(mp)?;
     let noftz = mp.try_consume(ascii("noftz"));
     let ty = mp.require_scalar_type()?;
 
