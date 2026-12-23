@@ -563,6 +563,7 @@ impl<'a> Interpreter<'a> {
                 src_b,
                 src_c,
                 scales,
+                scale_bytes,
             } => execute_mfma_scale_16x16x128_fp8(
                 &mut self.arena,
                 &mut self.waves[wave].registers,
@@ -571,6 +572,7 @@ impl<'a> Interpreter<'a> {
                 *src_b,
                 *src_c,
                 *scales,
+                *scale_bytes,
             ),
             LoweredInstr::MfmaScale32x32x64Fp8 {
                 dst,

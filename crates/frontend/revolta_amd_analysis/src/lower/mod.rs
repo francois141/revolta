@@ -1109,7 +1109,7 @@ fn lower_as_written(
                 src_c: mfma_src_c(dst, c)?,
             })
         }
-        ("v_mfma_scale_f32_16x16x128_f8f6f4", [dst, a, b, c, scale_a, scale_b]) => {
+        ("v_mfma_scale_f32_16x16x128_f8f6f4", [dst, a, b, c, scale_a, scale_b, selects @ ..]) => {
             let dst = lane_regs(dst).ok_or("expected four aligned destination registers")?;
             Ok(MfmaScale16x16x128Fp8 {
                 dst,
@@ -1117,6 +1117,7 @@ fn lower_as_written(
                 src_b: vgprs(b).ok_or("expected eight aligned FP8 B registers")?,
                 src_c: mfma_src_c(dst, c)?,
                 scales: [single_vgpr(scale_a)?, single_vgpr(scale_b)?],
+                scale_bytes: scale_byte_selects(selects)?,
             })
         }
         ("v_mfma_scale_f32_32x32x64_f8f6f4", [dst, a, b, c, scale_a, scale_b, selectors @ ..]) => {
@@ -2927,6 +2928,25 @@ fn vector_tuple<const N: usize>(operand: &Operand, file: RegFile) -> Option<[u8;
 
 /// The accumulator may overlap `dst` in part: a four-register MFMA reads all of it before writing
 /// (LLVM's `VOPProfileMAI` early-clobbers only results wider than 128 bits), as the evaluator does.
+/// The scale bytes of a scaled MFMA, A's then B's: the first two bits of `op_sel` and
+/// `op_sel_hi`, which default to zero; their third bit, for the accumulator, must be zero.
+fn scale_byte_selects(selects: &[Operand]) -> Result<[ir::ScaleByte; 2], &'static str> {
+    let mut op_sel = [false; 3];
+    let mut op_sel_hi = [false; 3];
+    for select in selects {
+        let (bits, target) = match select {
+            Operand::OpSel(bits) => (bits, &mut op_sel),
+            Operand::OpSelHi(bits) => (bits, &mut op_sel_hi),
+            _ => return Err("expected only op_sel and op_sel_hi after the scale registers"),
+        };
+        if bits.len() != 3 || bits[2] {
+            return Err("expected three scale selects with a zero accumulator bit");
+        }
+        target.copy_from_slice(bits);
+    }
+    Ok([0, 1].map(|source| ir::ScaleByte::from_selects(op_sel[source], op_sel_hi[source])))
+}
+
 fn mfma_src_c(dst: LaneRegs<4>, operand: &Operand) -> Result<MfmaSrcC, &'static str> {
     if let Some(Vop3Src::Inline(bits)) = vop3_src(operand) {
         return Ok(MfmaSrcC::Inline(bits));

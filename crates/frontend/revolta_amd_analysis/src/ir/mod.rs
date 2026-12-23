@@ -942,6 +942,36 @@ pub enum SdwaUnused {
     Preserve,
 }
 
+/// The byte of a scale register that a scaled MFMA reads as its E8M0 scale: `op_sel` gives the
+/// low bit of its index and `op_sel_hi` the high bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScaleByte {
+    B0,
+    B1,
+    B2,
+    B3,
+}
+
+impl ScaleByte {
+    pub(crate) fn from_selects(op_sel: bool, op_sel_hi: bool) -> Self {
+        match (op_sel_hi, op_sel) {
+            (false, false) => Self::B0,
+            (false, true) => Self::B1,
+            (true, false) => Self::B2,
+            (true, true) => Self::B3,
+        }
+    }
+
+    pub(crate) fn index(self) -> usize {
+        match self {
+            Self::B0 => 0,
+            Self::B1 => 1,
+            Self::B2 => 2,
+            Self::B3 => 3,
+        }
+    }
+}
+
 /// A 16-bit half of a 32-bit word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WordHalf {
@@ -1498,6 +1528,7 @@ pub enum LoweredInstr {
         src_b: [Vgpr; 8],
         src_c: MfmaSrcC,
         scales: [Vgpr; 2],
+        scale_bytes: [ScaleByte; 2],
     },
     MfmaScale32x32x64Fp8 {
         dst: LaneRegs<16>,

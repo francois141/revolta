@@ -1,9 +1,9 @@
 //! Matrix core instructions, which read their operands from every lane of a wave and write
 //! their result to every lane.
 
-use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
+use revolta_expr::symbolic_full::{ExprArena, ExprId, Real, Type, Width};
 
-use crate::ir::{LaneReg, LaneRegs, MfmaSrcC, Vgpr};
+use crate::ir::{LaneReg, LaneRegs, MfmaSrcC, ScaleByte, Vgpr};
 
 use super::EvalError;
 use super::wave::{WaveRegisters, concrete_word, f32_from_bits};
@@ -13,6 +13,8 @@ mod inputs;
 pub(super) use inputs::{
     execute_mfma_32x32x16_f16, execute_mfma_32x32x64_fp8, execute_mfma_scale_32x32x64_fp8,
 };
+
+const F32: Type = Type::Float(Width(32));
 
 /// `v_mfma_f32_16x16x4_f32`:
 /// D[i][j] = C[i][j] + sum_k A[i][k] * B[k][j].
@@ -234,6 +236,12 @@ pub(super) fn execute_mfma_16x16x32_fp8(
     mfma_16x16(arena, registers, dst, &a, &b, src_c)
 }
 
+/// `v_mfma_scale_f32_16x16x128_f8f6f4` on E4M3 sources: D[i][j] = C[i][j] plus, for each of the
+/// four 32-element K blocks, A[i][block] . B[block][j] times the E8M0 scales lanes
+/// `i + 16 * block` and `j + 16 * block` hold in their selected scale bytes. An 8-bit operand's
+/// lane `l` holds K from `16 * (l / 16)` in its first four registers and from
+/// `64 + 16 * (l / 16)` in its last four, sixteen each.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn execute_mfma_scale_16x16x128_fp8(
     arena: &mut ExprArena,
     registers: &mut WaveRegisters,
@@ -242,9 +250,65 @@ pub(super) fn execute_mfma_scale_16x16x128_fp8(
     src_b: [Vgpr; 8],
     src_c: MfmaSrcC,
     scales: [Vgpr; 2],
+    scale_bytes: [ScaleByte; 2],
 ) -> Result<(), EvalError> {
-    require_unit_scales(arena, registers, scales)?;
-    execute_mfma_16x16x128_fp8(arena, registers, dst, src_a, src_b, src_c)
+    let scale_a = read_e8m0_scales(arena, registers, scales[0], scale_bytes[0])?;
+    let scale_b = read_e8m0_scales(arena, registers, scales[1], scale_bytes[1])?;
+    let a = read_fp8_wave::<8, 32>(arena, registers, src_a)?;
+    let b = read_fp8_wave::<8, 32>(arena, registers, src_b)?;
+
+    const N: usize = 16;
+    const HALF: usize = 16;
+    let accumulator_location = |i: usize, j: usize| (N * (i / 4) + j, i % 4);
+    let c = read_accumulator(arena, registers, src_c)?;
+    let one = arena.real(Real::one());
+
+    let dst_regs = dst.regs();
+    for i in 0..N {
+        for j in 0..N {
+            let (lane, reg) = accumulator_location(i, j);
+            let mut sum = c[reg][lane];
+            for block in 0..4 {
+                let half = block / 2;
+                let first_group = 2 * (block % 2);
+                let terms = (first_group..first_group + 2).flat_map(|group| {
+                    let elements = half * HALF..(half + 1) * HALF;
+                    a[N * group + i][elements.clone()]
+                        .iter()
+                        .zip(&b[N * group + j][elements])
+                });
+                let scale = arena.mul(F32, scale_a[i + N * block], scale_b[j + N * block]);
+                if [scale_a[i + N * block], scale_b[j + N * block]] == [one, one] {
+                    for (&x, &y) in terms {
+                        sum = arena.fma(F32, x, y, sum);
+                    }
+                } else {
+                    let mut dot = arena.real(Real::zero());
+                    for (&x, &y) in terms {
+                        dot = arena.fma(F32, x, y, dot);
+                    }
+                    sum = arena.fma(F32, dot, scale, sum);
+                }
+            }
+            registers.write_lane_reg(lane, dst_regs[reg], sum)?;
+        }
+    }
+    Ok(())
+}
+
+/// `v_mfma_f32_16x16x128_f8f6f4` on E4M3 sources, which `v_mfma_scale_f32_16x16x128_f8f6f4`
+/// computes with unit scales.
+pub(super) fn execute_mfma_16x16x128_fp8(
+    arena: &mut ExprArena,
+    registers: &mut WaveRegisters,
+    dst: LaneRegs<4>,
+    src_a: [Vgpr; 8],
+    src_b: [Vgpr; 8],
+    src_c: MfmaSrcC,
+) -> Result<(), EvalError> {
+    let a: Vec<[ExprId; 32]> = read_fp8_wave(arena, registers, src_a)?;
+    let b: Vec<[ExprId; 32]> = read_fp8_wave(arena, registers, src_b)?;
+    mfma_16x16(arena, registers, dst, &a, &b, src_c)
 }
 
 /// Default OPSEL selects each scale register's low E8M0 byte. Only unit scales are modeled.
@@ -264,19 +328,50 @@ fn require_unit_scales(
     Ok(())
 }
 
-/// `v_mfma_f32_16x16x128_f8f6f4` on E4M3 sources, which `v_mfma_scale_f32_16x16x128_f8f6f4`
-/// computes with unit scales.
-pub(super) fn execute_mfma_16x16x128_fp8(
+/// Each lane's E8M0 scale in byte `byte` of `reg`: the power of two a concrete byte encodes,
+/// `2^(e - 127)`. The NaN encoding `0xff` and symbolic bytes are outside the model.
+fn read_e8m0_scales(
     arena: &mut ExprArena,
-    registers: &mut WaveRegisters,
-    dst: LaneRegs<4>,
-    src_a: [Vgpr; 8],
-    src_b: [Vgpr; 8],
+    registers: &WaveRegisters,
+    reg: Vgpr,
+    byte: ScaleByte,
+) -> Result<Vec<ExprId>, EvalError> {
+    let one = arena.real(Real::one());
+    (0..64)
+        .map(|lane| match registers.read_vgpr_word(lane, reg)? {
+            Word::Value(value) => {
+                let bits = concrete_word(arena, value).ok_or(EvalError::SymbolicWord { lane })?;
+                match (bits >> (8 * byte.index())) & 0xff {
+                    127 => Ok(one),
+                    0xff => Err(EvalError::UnsupportedInstruction),
+                    exponent => Ok(arena.real(
+                        Real::from_f64(f64::powi(2.0, exponent as i32 - 127))
+                            .expect("a power of two is not a NaN"),
+                    )),
+                }
+            }
+            Word::E4m3(_) | Word::Bf16 { .. } => Err(EvalError::UnsupportedInstruction),
+        })
+        .collect()
+}
+
+/// Each accumulator register of `src_c` over every lane, or its inline constant.
+fn read_accumulator(
+    arena: &mut ExprArena,
+    registers: &WaveRegisters,
     src_c: MfmaSrcC,
-) -> Result<(), EvalError> {
-    let a: Vec<[ExprId; 32]> = read_fp8_wave(arena, registers, src_a)?;
-    let b: Vec<[ExprId; 32]> = read_fp8_wave(arena, registers, src_b)?;
-    mfma_16x16(arena, registers, dst, &a, &b, src_c)
+) -> Result<Vec<Vec<ExprId>>, EvalError> {
+    match src_c {
+        MfmaSrcC::Regs(regs) => regs
+            .regs()
+            .into_iter()
+            .map(|reg| read_wave(arena, registers, reg, 64))
+            .collect(),
+        MfmaSrcC::Inline(bits) => {
+            let value = f32_from_bits(arena, bits).ok_or(EvalError::InvalidFloatConstant(bits))?;
+            Ok(vec![vec![value; 64]; 4])
+        }
+    }
 }
 
 /// Each lane's `E` E4M3 values in `R` registers, lowest byte first: an E4M3 word's reals, or
@@ -314,17 +409,7 @@ fn mfma_16x16<const PER_LANE: usize>(
     const LANES: usize = 64;
 
     let accumulator_location = |i: usize, j: usize| (N * (i / 4) + j, i % 4);
-    let c = match src_c {
-        MfmaSrcC::Regs(regs) => regs
-            .regs()
-            .into_iter()
-            .map(|reg| read_wave(arena, registers, reg, LANES))
-            .collect::<Result<Vec<_>, _>>()?,
-        MfmaSrcC::Inline(bits) => {
-            let value = f32_from_bits(arena, bits).ok_or(EvalError::InvalidFloatConstant(bits))?;
-            vec![vec![value; LANES]; 4]
-        }
-    };
+    let c = read_accumulator(arena, registers, src_c)?;
 
     let dst_regs = dst.regs();
     for i in 0..N {

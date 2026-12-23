@@ -73,11 +73,16 @@ pub(super) fn execute_bf16_pair_lane(
                 let Word::E4m3(high) = source_word(arena, registers, lane, high_src)? else {
                     return None;
                 };
-                let indices = selector.to_le_bytes();
-                if indices.iter().any(|&i| i >= 8) {
-                    return None;
+                // Selector 12 gives a zero byte (CDNA4 ISA, V_PERM_B32).
+                let zero = zero_half(arena);
+                let mut bytes = [zero; 4];
+                for (byte, index) in bytes.iter_mut().zip(selector.to_le_bytes()) {
+                    *byte = match index {
+                        0..8 => [low, high][usize::from(index / 4)][usize::from(index % 4)],
+                        12 => zero,
+                        _ => return None,
+                    };
                 }
-                let bytes = indices.map(|i| [low, high][usize::from(i / 4)][usize::from(i % 4)]);
                 return Some(registers.write_vgpr_word(lane, dst, Word::E4m3(bytes)));
             }
             let word = pack_truncated(arena, registers, lane, selector, [low_src, high_src])
@@ -239,6 +244,28 @@ pub(super) fn execute_bf16_pair_lane(
                 return None;
             }
             Some(registers.write_vgpr_word(lane, dst, Word::Bf16 { low, high }))
+        }
+        // A shift by whole bytes moves a word's E4M3 bytes, zero filling.
+        LoweredInstr::BinOp {
+            op: op @ (BinOp::LShrRev32 | BinOp::LShlRev32),
+            dst,
+            src0,
+            src1,
+        } if holds_e4m3(registers, lane, src1) => {
+            let Ok(Word::E4m3(bytes)) = registers.read_vgpr_word(lane, plain_vgpr(src1)?) else {
+                return None;
+            };
+            let bits = concrete_src(arena, registers, lane, src0)? & 31;
+            if !bits.is_multiple_of(8) {
+                return None;
+            }
+            let zero = zero_half(arena);
+            let shift = bits as usize / 8;
+            let shifted = std::array::from_fn(|i| match op {
+                BinOp::LShrRev32 => bytes.get(i + shift).copied().unwrap_or(zero),
+                _ => i.checked_sub(shift).map_or(zero, |from| bytes[from]),
+            });
+            Some(registers.write_vgpr_word(lane, dst, Word::E4m3(shifted)))
         }
         // `v_lshrrev_b32 dst, 16, vN` moves the high half down, zeroing the high half.
         LoweredInstr::BinOp {
@@ -590,6 +617,11 @@ fn plain_vgpr(src: ModifiedSrc) -> Option<Vgpr> {
         } => Some(reg),
         _ => None,
     }
+}
+
+/// Whether a source is a plain VGPR holding E4M3 bytes.
+fn holds_e4m3(registers: &WaveRegisters, lane: usize, src: ModifiedSrc) -> bool {
+    plain_vgpr(src).is_some_and(|reg| matches!(registers.read_vgpr_word(lane, reg), Ok(Word::E4m3(_))))
 }
 
 /// Whether a source is the inline constant `bits`, with no modifiers.
