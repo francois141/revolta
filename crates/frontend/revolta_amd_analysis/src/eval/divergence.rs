@@ -136,6 +136,7 @@ fn guard_kind(instruction: &LoweredInstr) -> GuardKind {
         | LoweredInstr::WriteLane { .. } => GuardKind::Scalar,
 
         LoweredInstr::ReadFirstLane { .. }
+        | LoweredInstr::MbcntExec { .. }
         | LoweredInstr::GlobalLoad { .. }
         | LoweredInstr::AtomicAddF32 { .. }
         | LoweredInstr::GlobalStore { .. }

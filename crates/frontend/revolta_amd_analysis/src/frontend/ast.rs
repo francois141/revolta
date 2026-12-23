@@ -24,6 +24,22 @@ pub struct Instruction {
     pub operands: Vec<Operand>,
 }
 
+/// The lanes one word of a 64-bit lane mask covers: 0 to 31, or 32 to 63.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaskHalf {
+    Low,
+    High,
+}
+
+impl MaskHalf {
+    pub fn of(self, mask: u64) -> u32 {
+        match self {
+            Self::Low => mask as u32,
+            Self::High => (mask >> 32) as u32,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegFile {
     Scalar,
@@ -63,6 +79,7 @@ pub enum Operand {
     Vcc,
     /// The mask of the wave's active lanes.
     Exec,
+    ExecHalf(MaskHalf),
     /// The scalar register M0, which holds an LDS address for loads to LDS.
     M0,
     /// A buffer load's `lds` flag: the data goes to LDS at M0 rather than to VGPRs.

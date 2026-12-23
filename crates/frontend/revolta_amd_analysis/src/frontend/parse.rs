@@ -6,7 +6,9 @@ mod macros;
 
 use std::collections::BTreeMap;
 
-use super::ast::{CachePolicy, Counter, DppSelect, Instruction, Kernel, Operand, RegFile, SdwaSel};
+use super::ast::{
+    CachePolicy, Counter, DppSelect, Instruction, Kernel, MaskHalf, Operand, RegFile, SdwaSel,
+};
 use crate::inline::{self, is_inline_float};
 
 /// A statement's first word and the rest.
@@ -40,6 +42,8 @@ fn operand(text: &str) -> Option<Operand> {
     match text {
         "vcc" => return Some(Operand::Vcc),
         "exec" => return Some(Operand::Exec),
+        "exec_lo" => return Some(Operand::ExecHalf(MaskHalf::Low)),
+        "exec_hi" => return Some(Operand::ExecHalf(MaskHalf::High)),
         "m0" => return Some(Operand::M0),
         "offen" => return Some(Operand::Offen),
         "off" => return Some(Operand::Off),
