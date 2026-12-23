@@ -29,6 +29,7 @@ shared_hbm = Member(f"{NKI_LANGUAGE}.shared_hbm")
 private_hbm = Member(f"{NKI_LANGUAGE}.private_hbm")
 HBM = (shared_hbm, private_hbm)
 ON_CHIP = {sbuf: "sbuf", psum: "psum"}
+NkiTensor = _trace.Views
 
 
 def __getattr__(name):
