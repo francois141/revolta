@@ -626,13 +626,15 @@ fn lower_as_written(
             src: src0_words(src)?,
         }),
         ("v_not_b32_e32", operands) => lower_unary_op(ir::UnaryOp::Not32, operands),
-        ("v_not_b32_e64", [dst, src]) => Ok(UnaryOp {
-            op: ir::UnaryOp::Not32,
-            dst: vgpr(dst).ok_or("expected one destination VGPR")?,
-            src: unmodified(
-                vop3_src(src).ok_or("expected a VGPR, an SGPR or an inline constant source")?,
-            ),
-        }),
+        ("v_not_b32_e64", operands) => lower_word_unary_op_e64(ir::UnaryOp::Not32, operands),
+        ("v_cvt_f32_i32_e64", operands) => {
+            lower_word_unary_op_e64(ir::UnaryOp::CvtF32I32, operands)
+        }
+        ("v_cvt_f32_u32_e64", operands) => {
+            lower_word_unary_op_e64(ir::UnaryOp::CvtF32U32, operands)
+        }
+        ("v_cvt_i32_f32_e64", operands) => lower_unary_op_e64(ir::UnaryOp::CvtI32F32, operands),
+        ("v_cvt_u32_f32_e64", operands) => lower_unary_op_e64(ir::UnaryOp::CvtU32F32, operands),
         ("v_bfrev_b32_e32", operands) => lower_unary_op(ir::UnaryOp::BfRev32, operands),
         ("v_cvt_f32_i32_e32", operands) => lower_unary_op(ir::UnaryOp::CvtF32I32, operands),
         ("v_cvt_f32_u32_e32", operands) => lower_unary_op(ir::UnaryOp::CvtF32U32, operands),
@@ -1355,7 +1357,6 @@ fn lower_as_written(
             | "v_div_fixup_f32"
             | "v_bitop3_b32"
             | "v_mov_b64_e32"
-            | "v_not_b32_e64"
             | "v_cndmask_b32_e64"
             | "v_mad_u64_u32"
             | "v_mad_i64_i32"
@@ -1552,6 +1553,23 @@ fn lower_word_bin_op_e64(
         dst: vgpr(dst).ok_or("expected one destination VGPR")?,
         src0: source(src0)?,
         src1: source(src1)?,
+    })
+}
+
+/// A unary operation's 64-bit encoding whose source is a word, so takes no input modifiers.
+fn lower_word_unary_op_e64(
+    op: ir::UnaryOp,
+    operands: &[Operand],
+) -> Result<LoweredInstr, &'static str> {
+    let [dst, src] = operands else {
+        return Err("unsupported operand count");
+    };
+    Ok(LoweredInstr::UnaryOp {
+        op,
+        dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+        src: unmodified(
+            vop3_src(src).ok_or("expected a VGPR, an SGPR or an inline constant source")?,
+        ),
     })
 }
 
