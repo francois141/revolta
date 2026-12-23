@@ -127,6 +127,11 @@ pub enum EvalError {
     GlobalWrite {
         address: u64,
     },
+    /// An atomic add to an output element the workgroup has not stored: its value before the
+    /// add is unknown.
+    AtomicAddToUnstoredOutput {
+        address: u64,
+    },
     InvalidFloatOutput {
         address: u64,
     },
@@ -327,6 +332,13 @@ impl fmt::Display for EvalError {
                 write!(
                     f,
                     "4-byte write at {address:#x} is not an element of an output array"
+                )
+            }
+            Self::AtomicAddToUnstoredOutput { address } => {
+                write!(
+                    f,
+                    "atomic add at {address:#x} to an output element this workgroup has not \
+                     stored, whose previous value is unknown"
                 )
             }
             Self::InvalidFloatOutput { address } => {

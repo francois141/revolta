@@ -1,7 +1,9 @@
 //! Raw buffer loads and stores for a single lane.
 //! A buffer resource defines the base address and bounds of each access to global memory.
 
-use crate::ir::{BufferAddress, BufferImmOffset, BufferLdsWidth, LaneReg, ScalarSrc, Sgpr};
+use crate::ir::{
+    BufferAddress, BufferAtomicAddData, BufferImmOffset, BufferLdsWidth, LaneReg, ScalarSrc, Sgpr,
+};
 
 use revolta_expr::symbolic_full::{ExprArena, Real};
 
@@ -262,6 +264,34 @@ impl Interpreter<'_> {
                 .store_dword(word_address, value, &mut self.arena)?;
         }
         Ok(())
+    }
+
+    /// Add a lane's data to the output word it addresses, unless the word is out of range.
+    pub(super) fn buffer_atomic_add(
+        &mut self,
+        wave: WaveId,
+        lane: usize,
+        address: BufferAddress,
+        data: BufferAtomicAddData,
+    ) -> Result<(), EvalError> {
+        let start = match self.buffer_range(wave, lane, address, 1)? {
+            BufferRange::Inside(start) => start,
+            BufferRange::Outside => return Ok(()),
+        };
+
+        let registers = &self.waves[wave].registers;
+        match data {
+            BufferAtomicAddData::F32(src) => {
+                let value = registers.read_f32(&mut self.arena, lane, src)?;
+                self.global.atomic_add_f32(&mut self.arena, start, value)
+            }
+            BufferAtomicAddData::PkBf16(src) => {
+                let [low, high] =
+                    registers.read_bf16_halves(&mut self.arena, lane, LaneReg::Vgpr(src))?;
+                self.global.atomic_add_bf16(&mut self.arena, start, low)?;
+                self.global.atomic_add_bf16(&mut self.arena, start + 2, high)
+            }
+        }
     }
 }
 

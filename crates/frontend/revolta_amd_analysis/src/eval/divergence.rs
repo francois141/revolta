@@ -141,6 +141,8 @@ fn guard_kind(instruction: &LoweredInstr) -> GuardKind {
         | LoweredInstr::MbcntExec { .. }
         | LoweredInstr::GlobalLoad { .. }
         | LoweredInstr::AtomicAddF32 { .. }
+        | LoweredInstr::AtomicAddReturnU32 { .. }
+        | LoweredInstr::BufferAtomicAdd { .. }
         | LoweredInstr::GlobalStore { .. }
         | LoweredInstr::ScratchLoad { .. }
         | LoweredInstr::ScratchStore { .. }
