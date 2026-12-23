@@ -43,6 +43,8 @@ fn operand(text: &str) -> Option<Operand> {
     match text {
         "vcc" => return Some(Operand::Vcc),
         "exec" => return Some(Operand::Exec),
+        "vcc_lo" => return Some(Operand::VccHalf(MaskHalf::Low)),
+        "vcc_hi" => return Some(Operand::VccHalf(MaskHalf::High)),
         "exec_lo" => return Some(Operand::ExecHalf(MaskHalf::Low)),
         "exec_hi" => return Some(Operand::ExecHalf(MaskHalf::High)),
         "clamp" => return Some(Operand::Clamp),

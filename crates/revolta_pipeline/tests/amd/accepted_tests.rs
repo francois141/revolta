@@ -654,7 +654,7 @@ fn the_accvgpr_kernel_writes_its_expected_outputs() {
 
 #[test]
 fn the_integer_ops_kernel_writes_its_expected_outputs() {
-    let out = array_of("out", 0x10000, 9 * 64, ArrayKind::Output(U32));
+    let out = array_of("out", 0x10000, 11 * 64, ArrayKind::Output(U32));
     common::amd::check_run("success/integer_ops", &[out]);
 }
 

@@ -94,6 +94,8 @@ pub enum MfmaSrcC<const N: usize = 4> {
 pub enum Vop3Src {
     Vgpr(Vgpr),
     Sgpr(Sgpr),
+    /// One word of VCC, readable while every bit of VCC is known.
+    VccHalf(MaskHalf),
     Inline(u32),
 }
 

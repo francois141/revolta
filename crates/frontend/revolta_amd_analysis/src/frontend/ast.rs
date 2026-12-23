@@ -79,6 +79,8 @@ pub enum Operand {
     Vcc,
     /// The mask of the wave's active lanes.
     Exec,
+    /// `vcc_lo`, `vcc_hi`, `exec_lo` or `exec_hi`: one word of a lane mask.
+    VccHalf(MaskHalf),
     ExecHalf(MaskHalf),
     /// A VOP3 instruction's `clamp` flag, which saturates an integer result.
     Clamp,

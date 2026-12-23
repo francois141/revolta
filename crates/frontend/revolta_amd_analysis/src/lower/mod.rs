@@ -1962,7 +1962,7 @@ fn lower_cvt_to_f64(
     };
     let src = with_modifiers(src, |source| match encoding {
         Encoding::E32 => first_source(source).ok(),
-        Encoding::E64 => vop3_src(source).map(src0_from_vop3),
+        Encoding::E64 => vop3_src(source).and_then(src0_from_vop3),
     })
     .ok_or("expected a VGPR, an SGPR or a constant source")?;
     if src.is_modified() && (op != ir::CvtToF64Op::F32 || matches!(encoding, Encoding::E32)) {
@@ -2085,7 +2085,7 @@ fn lower_packed_move(operands: &[Operand]) -> Result<LoweredInstr, &'static str>
         if matches!(word, Vop3Src::Inline(_)) && selectors[index] {
             return Err("expected the low-word selector for an inline constant");
         }
-        Ok(src0_from_vop3(word))
+        src0_from_vop3(word).ok_or("expected a register or an inline constant source")
     };
     Ok(LoweredInstr::Mov64 {
         dst: vgprs(dst).ok_or("expected an even-aligned VGPR destination pair")?,
@@ -2657,6 +2657,7 @@ fn vop3_src(operand: &Operand) -> Option<Vop3Src> {
     match operand {
         Operand::Imm(value) if (-16..=64).contains(value) => Some(Vop3Src::Inline(*value as u32)),
         Operand::InlineFloat(bits) => Some(Vop3Src::Inline(*bits)),
+        Operand::VccHalf(half) => Some(Vop3Src::VccHalf(*half)),
         _ => vgpr(operand)
             .map(Vop3Src::Vgpr)
             .or_else(|| sgpr(operand).map(Vop3Src::Sgpr)),
@@ -2688,12 +2689,13 @@ fn modified_src(operand: &Operand) -> Option<ModifiedSrc> {
     with_modifiers(operand, vop3_src)
 }
 
-/// A VOP3 source as the wider first-source type.
-fn src0_from_vop3(src: Vop3Src) -> Src0 {
+/// A VOP3 source as a first source, which no supported instruction reads from VCC.
+fn src0_from_vop3(src: Vop3Src) -> Option<Src0> {
     match src {
-        Vop3Src::Vgpr(reg) => Src0::Vgpr(reg),
-        Vop3Src::Sgpr(reg) => Src0::Sgpr(reg),
-        Vop3Src::Inline(bits) => Src0::Const(bits),
+        Vop3Src::Vgpr(reg) => Some(Src0::Vgpr(reg)),
+        Vop3Src::Sgpr(reg) => Some(Src0::Sgpr(reg)),
+        Vop3Src::Inline(bits) => Some(Src0::Const(bits)),
+        Vop3Src::VccHalf(_) => None,
     }
 }
 
