@@ -1,7 +1,7 @@
 //! Matrix core instructions, which read their operands from every lane of a wave and write
 //! their result to every lane.
 
-use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
+use revolta_expr::symbolic_full::{ExprArena, ExprId, Real, Type, Width};
 
 use crate::ir::{LaneReg, LaneRegs, MfmaSrcC, Vgpr};
 
@@ -220,21 +220,42 @@ pub(super) fn execute_mfma_scale_16x16x128_fp8(
         }
     }
 
-    let a = read_fp8_wave(registers, src_a)?;
-    let b = read_fp8_wave(registers, src_b)?;
+    execute_mfma_16x16x128_fp8(arena, registers, dst, src_a, src_b, src_c)
+}
+
+/// `v_mfma_f32_16x16x128_f8f6f4` on E4M3 sources, which `v_mfma_scale_f32_16x16x128_f8f6f4`
+/// computes with unit scales.
+pub(super) fn execute_mfma_16x16x128_fp8(
+    arena: &mut ExprArena,
+    registers: &mut WaveRegisters,
+    dst: LaneRegs<4>,
+    src_a: [Vgpr; 8],
+    src_b: [Vgpr; 8],
+    src_c: MfmaSrcC,
+) -> Result<(), EvalError> {
+    let a = read_fp8_wave(arena, registers, src_a)?;
+    let b = read_fp8_wave(arena, registers, src_b)?;
     mfma_16x16(arena, registers, dst, &a, &b, src_c)
 }
 
+/// Each lane's 32 E4M3 operand bytes. A concrete zero word, which an out-of-range buffer load
+/// returns, holds four +0 bytes.
 fn read_fp8_wave(
+    arena: &mut ExprArena,
     registers: &WaveRegisters,
     regs: [Vgpr; 8],
 ) -> Result<Vec<[ExprId; 32]>, EvalError> {
+    let zero = arena.real(Real::zero());
     (0..64)
         .map(|lane| {
             let mut values = [None; 8];
             for (word, reg) in values.iter_mut().zip(regs) {
-                let Word::E4m3(bytes) = registers.read_vgpr_word(lane, reg)? else {
-                    return Err(EvalError::UnsupportedInstruction);
+                let bytes = match registers.read_vgpr_word(lane, reg)? {
+                    Word::E4m3(bytes) => bytes,
+                    Word::Value(value) if concrete_word(arena, value) == Some(0) => [zero; 4],
+                    Word::Value(_) | Word::Bf16 { .. } => {
+                        return Err(EvalError::UnsupportedInstruction);
+                    }
                 };
                 *word = Some(bytes);
             }
