@@ -174,6 +174,12 @@ impl EventGraph {
                         OrderingKind::Commuting(group) => {
                             out.write_str(self.commuting_groups[group].dump_name)?
                         }
+                        OrderingKind::Atomic(AtomicUpdate::Commutative(operation)) => {
+                            write!(out, "atomic {operation}")?
+                        }
+                        OrderingKind::Atomic(AtomicUpdate::OrderSensitive) => {
+                            write!(out, "atomic order-sensitive")?
+                        }
                     }
 
                     write!(out, " {} by t{} ", a.space.name(), a.attributed.0)?;

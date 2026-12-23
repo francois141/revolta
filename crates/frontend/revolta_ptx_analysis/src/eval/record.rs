@@ -314,7 +314,7 @@ impl Interpreter<'_> {
         let space = graph_space(space)?;
         let mode = match effect {
             Effect::Read => AccessMode::Read,
-            Effect::Write(_) | Effect::CommutingWrite(_) => AccessMode::Write,
+            Effect::Write(_) | Effect::CommutingWrite(_) | Effect::Atomic(_) => AccessMode::Write,
         };
         let footprint = Footprint::Bytes {
             addr,

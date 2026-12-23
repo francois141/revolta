@@ -4,8 +4,9 @@ use std::fmt;
 use super::declared::InOrderPairs;
 use crate::happens_before::{HappensBefore, View};
 use crate::{
-    AccessMode, Column, CommutingGroupId, EventGraph, EventId, EventKind, ExecContext, Footprint,
-    Grid, MemAccess, OrderingKind, PropertyResult, Row, Space, Witness,
+    AccessMode, AtomicUpdate, Column, CommutingGroupId, EventGraph, EventId, EventKind,
+    ExecContext, Footprint, Grid, MemAccess, OrderingKind, PropertyResult, Row, Space, Unresolved,
+    Witness,
 };
 
 const RACE_CAP: usize = 4096;
@@ -105,12 +106,13 @@ enum Class {
     Read,
     Exclusive,
     Commuting(CommutingGroupId),
+    Atomic,
 }
 
 #[derive(Debug, Default, Clone)]
 struct Frontier {
     writes: Vec<EventId>,
-    group: Option<CommutingGroupId>,
+    group: Option<Class>,
     // Commuting writes can be unordered, so each must follow the group's predecessors.
     before: Vec<EventId>,
     reads: Vec<EventId>,
@@ -169,7 +171,7 @@ pub fn check_conflicts(order: &HappensBefore<'_>) -> RaceResult {
         false => every_race(order, &in_order, &racy),
     };
 
-    PropertyResult::from_findings(evidence, races, Vec::new())
+    PropertyResult::from_findings(evidence, races, order_dependent(order))
 }
 
 fn class(access: &MemAccess) -> Class {
@@ -177,13 +179,14 @@ fn class(access: &MemAccess) -> Class {
         (AccessMode::Read, _) => Class::Read,
         (AccessMode::Write, OrderingKind::Ordinary) => Class::Exclusive,
         (AccessMode::Write, OrderingKind::Commuting(group)) => Class::Commuting(group),
+        (AccessMode::Write, OrderingKind::Atomic(_)) => Class::Atomic,
     }
 }
 
 fn needed(frontier: &Frontier, class: Class) -> impl Iterator<Item = EventId> + '_ {
     let writes = match class {
-        Class::Commuting(group) if frontier.group == Some(group) => &frontier.before,
-        Class::Read | Class::Exclusive | Class::Commuting(_) => &frontier.writes,
+        Class::Commuting(_) | Class::Atomic if frontier.group == Some(class) => &frontier.before,
+        Class::Read | Class::Exclusive | Class::Commuting(_) | Class::Atomic => &frontier.writes,
     };
 
     let reads: &[EventId] = if class == Class::Read {
@@ -207,14 +210,16 @@ fn update(frontier: &mut Frontier, class: Class, b: EventId, view: &View<'_, '_>
                 ..Frontier::default()
             };
         }
-        Class::Commuting(group) if frontier.group == Some(group) => frontier.writes.push(b),
-        Class::Commuting(group) => {
+        Class::Commuting(_) | Class::Atomic if frontier.group == Some(class) => {
+            frontier.writes.push(b)
+        }
+        Class::Commuting(_) | Class::Atomic => {
             let mut before = std::mem::take(&mut frontier.writes);
             before.append(&mut frontier.reads);
 
             *frontier = Frontier {
                 writes: vec![b],
-                group: Some(group),
+                group: Some(class),
                 before,
                 reads: Vec::new(),
             };
@@ -283,7 +288,62 @@ fn every_race(
 }
 
 fn commute(a: OrderingKind, b: OrderingKind) -> bool {
-    matches!((a, b), (OrderingKind::Commuting(x), OrderingKind::Commuting(y)) if x == y)
+    match (a, b) {
+        (OrderingKind::Commuting(x), OrderingKind::Commuting(y)) => x == y,
+        (OrderingKind::Atomic(_), OrderingKind::Atomic(_)) => true,
+        _ => false,
+    }
+}
+
+/// The locations whose atomics give a different result in another order the program allows:
+/// the graph records one order, so nothing is known of the others.
+fn order_dependent(order: &HappensBefore<'_>) -> Vec<Unresolved> {
+    let graph = order.graph();
+    let mut at: BTreeMap<Location, Vec<(EventId, AtomicUpdate)>> = BTreeMap::new();
+
+    for (event, kind) in graph.events().iter().map(|(id, event)| (id, event.kind)) {
+        if let EventKind::Access(a) = kind
+            && let OrderingKind::Atomic(update) = graph.access(a).ordering
+        {
+            for location in locations(graph.access(a)) {
+                at.entry(location).or_default().push((event, update));
+            }
+        }
+    }
+
+    let mut reported = HashSet::new();
+    at.values()
+        .filter_map(|atomics| unordered_pair(order, atomics))
+        .filter(|&pair| reported.insert(pair))
+        .take(RACE_CAP)
+        .map(|(x, b)| {
+            let reason = "the result of two atomics depends on their order, which no \
+                          synchronization fixes: only the recorded order was checked";
+            Unresolved::between(x, b, reason)
+        })
+        .collect()
+}
+
+fn unordered_pair(
+    order: &HappensBefore<'_>,
+    atomics: &[(EventId, AtomicUpdate)],
+) -> Option<(EventId, EventId)> {
+    let (_, first) = *atomics.first()?;
+    let all_commute =
+        first != AtomicUpdate::OrderSensitive && atomics.iter().all(|&(_, update)| update == first);
+    if all_commute {
+        return None;
+    }
+
+    atomics.iter().enumerate().find_map(|(j, &(b, later))| {
+        let view = order.view(b);
+        let unordered = |&&(x, earlier): &&(EventId, AtomicUpdate)| {
+            let commute = earlier == later && later != AtomicUpdate::OrderSensitive;
+            !commute && !view.precedes(x)
+        };
+
+        atomics[..j].iter().find(unordered).map(|&(x, _)| (x, b))
+    })
 }
 
 // One async operation models a single instruction whose effects cannot race each other.
