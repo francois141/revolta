@@ -993,7 +993,15 @@ pub enum LoweredInstr {
         src_offset: i64,
     },
 
-    /// `cp.async.bulk.commit_group`: seal the thread's TMA stores since the
+    CpAsyncBulkStore {
+        dst_base: Operand,
+        dst_offset: i64,
+        src_base: Operand,
+        src_offset: i64,
+        size: Operand,
+    },
+
+    /// `cp.async.bulk.commit_group`: seal the thread's bulk stores since the
     /// last commit into a bulk async-group.
     CpAsyncBulkCommitGroup,
 
@@ -1281,6 +1289,7 @@ define_instr_kinds!(
     FenceProxyTensormap,
     CpAsyncBulkTensorLoad,
     CpAsyncBulkTensorStore,
+    CpAsyncBulkStore,
     CpAsyncBulkCommitGroup,
     CpAsyncBulkWaitGroup,
     CpAsyncBulkLoad,

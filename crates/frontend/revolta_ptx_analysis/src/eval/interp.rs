@@ -2044,6 +2044,19 @@ impl<'p> Interpreter<'p> {
                 self.threads[t].bulk_uncommitted.push(store);
             }
 
+            LoweredInstr::CpAsyncBulkStore {
+                dst_base,
+                dst_offset,
+                src_base,
+                src_offset,
+                size,
+            } => {
+                let dst = self.effective_addr(t, pc, dst_base, *dst_offset)?;
+                let src = self.effective_addr(t, pc, src_base, *src_offset)?;
+                let store = self.exec_cp_async_bulk_store(t, pc, dst, src, size)?;
+                self.threads[t].bulk_uncommitted.push(store);
+            }
+
             LoweredInstr::CpAsyncBulkCommitGroup => {
                 let uncommitted = std::mem::take(&mut self.threads[t].bulk_uncommitted);
                 self.threads[t].bulk_groups.push_back(uncommitted);

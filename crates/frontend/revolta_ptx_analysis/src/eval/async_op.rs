@@ -2,6 +2,8 @@
 pub(super) enum AsyncOpKind {
     CpAsync,
     BulkCopy,
+    BulkStoreRead,
+    BulkStoreWrite,
     TensorCopy,
     /// A bulk wait with `.read` completes the shared reads but leaves the global writes pending.
     TensorStoreRead,
@@ -19,6 +21,8 @@ impl AsyncOpKind {
         match self {
             Self::CpAsync => "cp.async",
             Self::BulkCopy => "cp.async.bulk",
+            Self::BulkStoreRead => "cp.async.bulk (store, shared reads)",
+            Self::BulkStoreWrite => "cp.async.bulk (store, global writes)",
             Self::TensorCopy => "cp.async.bulk.tensor",
             Self::TensorStoreRead => "cp.async.bulk.tensor (store, shared reads)",
             Self::TensorStoreWrite => "cp.async.bulk.tensor (store, global writes)",
@@ -35,6 +39,8 @@ impl AsyncOpKind {
         match self {
             Self::CpAsync => "cp-async",
             Self::BulkCopy => "bulk-copy",
+            Self::BulkStoreRead => "bulk-store-read",
+            Self::BulkStoreWrite => "bulk-store-write",
             Self::TensorCopy => "tensor-copy",
             Self::TensorStoreRead => "tensor-store-read",
             Self::TensorStoreWrite => "tensor-store-write",

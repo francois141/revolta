@@ -1,0 +1,31 @@
+.version 8.6
+.target sm_100a
+.address_size 64
+
+.visible .entry k(.param .u64 input, .param .u64 output)
+{
+    .reg .b64 %rd<3>;
+    .reg .b32 %r<2>;
+    .reg .f32 %f<10>;
+    .shared .align 16 .b8 tile[32];
+
+    ld.param.u64 %rd1, [input];
+    ld.param.u64 %rd2, [output];
+    ld.global.v4.f32 {%f1, %f2, %f3, %f4}, [%rd1];
+    ld.global.v4.f32 {%f5, %f6, %f7, %f8}, [%rd1+16];
+    st.shared.v4.f32 [tile], {%f1, %f2, %f3, %f4};
+    st.shared.v4.f32 [tile+16], {%f5, %f6, %f7, %f8};
+    fence.proxy.async.shared::cta;
+
+    mov.u32 %r1, 16;
+    cp.async.bulk.global.shared::cta.bulk_group [%rd2+16], [tile], %r1;
+    cp.async.bulk.commit_group;
+    cp.async.bulk.global.shared::cta.bulk_group [%rd2], [tile+16], %r1;
+    cp.async.bulk.commit_group;
+    cp.async.bulk.wait_group 0;
+
+    st.shared.f32 [tile], 0f00000000;
+    st.shared.f32 [tile+16], 0f00000000;
+    ld.global.f32 %f9, [%rd2];
+    ret;
+}

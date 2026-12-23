@@ -535,7 +535,7 @@ pub(super) fn lower_cp_async_bulk_tensor(
         ));
     }
 
-    let operands = strip_cache_policy(ctx, operands, cache_hint)?;
+    let operands = strip_cache_policy(ctx, NAME, operands, cache_hint)?;
     let (dst, tm, mbar, offsets) = match (load_mode, operands) {
         (LoadModeQualifier::Tile, [dst, tm, mbar]) => (dst, tm, mbar, None),
         (LoadModeQualifier::Im2col, [dst, tm, mbar, offsets]) => (dst, tm, mbar, Some(offsets)),
@@ -612,23 +612,22 @@ enum CacheHint {
 /// sets the L2 eviction priority, so it changes neither the data nor any order.
 fn strip_cache_policy<'a>(
     ctx: &LoweringContext,
+    name: &str,
     operands: &'a [AstOperand],
     cache_hint: CacheHint,
 ) -> LowerResult<&'a [AstOperand]> {
-    const NAME: &str = "cp.async.bulk.tensor";
-
     if cache_hint == CacheHint::Absent {
         return Ok(operands);
     }
     let Some((policy, rest)) = operands.split_last() else {
         return Err(LowerError::InvalidOperand {
-            instruction: NAME.to_string(),
+            instruction: name.to_string(),
             operand: format!("{:?}", operands),
             reason: ".L2::cache_hint needs a trailing cache-policy operand",
         });
     };
     let typed = ctx.resolve_operand_typed(policy)?;
-    ctx.check_operand_type(&typed, ScalarType::B64, NAME)?;
+    ctx.check_operand_type(&typed, ScalarType::B64, name)?;
 
     Ok(rest)
 }
@@ -683,7 +682,7 @@ fn lower_cp_async_bulk_tensor_store(
     } else {
         CacheHint::Absent
     };
-    let operands = strip_cache_policy(ctx, operands, cache_hint)?;
+    let operands = strip_cache_policy(ctx, NAME, operands, cache_hint)?;
 
     // `.tile` is the ISA's default load mode, so it may be omitted.
     let form = match given.as_slice() {
@@ -808,9 +807,6 @@ fn lower_bulk_group(
     ctx.emit(instr, predicate)
 }
 
-/// Lower global -> shared `cp.async.bulk...mbarrier::complete_tx::bytes`
-/// (PTX ISA 9.7.9.25.4.1); both destination spellings hit the one modeled
-/// CTA's shared memory. Other directions and qualifiers are rejected loudly.
 pub(super) fn lower_cp_async_bulk(
     ctx: &mut LoweringContext,
     modifiers: &[DottedIdent],
@@ -824,6 +820,10 @@ pub(super) fn lower_cp_async_bulk(
         Some("commit_group" | "wait_group")
     ) {
         return lower_bulk_group(ctx, &given, operands, predicate);
+    }
+
+    if given.first().map(String::as_str) == Some("global") {
+        return lower_cp_async_bulk_store(ctx, &given, operands, predicate);
     }
 
     let mut saw_shared = false;
@@ -899,4 +899,59 @@ pub(super) fn lower_cp_async_bulk(
         predicate,
     )?;
     Ok(())
+}
+
+fn lower_cp_async_bulk_store(
+    ctx: &mut LoweringContext,
+    given: &[String],
+    operands: &[AstOperand],
+    predicate: Option<Predicate>,
+) -> LowerResult<()> {
+    const NAME: &str = "cp.async.bulk";
+    let cache_hint = match given {
+        [global, shared, group, rest @ ..]
+            if global == "global" && shared == "shared::cta" && group == "bulk_group" =>
+        {
+            match rest {
+                [] => CacheHint::Absent,
+                [hint] if hint == "L2::cache_hint" => CacheHint::Present,
+                _ => {
+                    return Err(unsupported(
+                        NAME,
+                        format!("store form .{}", given.join(".")),
+                    ));
+                }
+            }
+        }
+        _ => {
+            return Err(unsupported(
+                NAME,
+                format!("store form .{}", given.join(".")),
+            ));
+        }
+    };
+    let operands = strip_cache_policy(ctx, NAME, operands, cache_hint)?;
+
+    let [dst, src, size] = operands else {
+        return Err(LowerError::InvalidOperand {
+            instruction: NAME.to_string(),
+            operand: format!("{operands:?}"),
+            reason: "expected [dstMem], [srcMem], size",
+        });
+    };
+    let (dst_base, dst_offset) = resolve_addr_operand(ctx, dst)?;
+    let (src_base, src_offset) = resolve_addr_operand(ctx, src)?;
+    let size = ctx.resolve_operand_typed(size)?;
+    ctx.check_operand_type(&size, ScalarType::B32, NAME)?;
+
+    ctx.emit(
+        LoweredInstr::CpAsyncBulkStore {
+            dst_base,
+            dst_offset,
+            src_base,
+            src_offset,
+            size: size.operand,
+        },
+        predicate,
+    )
 }

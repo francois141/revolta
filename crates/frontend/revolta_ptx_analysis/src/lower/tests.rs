@@ -1429,6 +1429,40 @@ fn test_tma_store_without_tile_lowers() {
     );
 }
 
+#[test]
+fn test_cp_async_bulk_store_rejects_unmodeled_modifiers() {
+    for modifiers in [
+        "global.shared::cluster.bulk_group",
+        "global.shared::cta.mbarrier::complete_tx::bytes",
+        "global.shared::cta.bulk_group.cp_mask",
+        "global.shared::cta.bulk_group.L2::cache_hint.cp_mask",
+    ] {
+        assert_rejected(
+            &format!("cp.async.bulk.{modifiers} [%rd1], [smem], 16;"),
+            "store form",
+        );
+    }
+}
+
+#[test]
+fn test_cp_async_bulk_store_validates_operands() {
+    for body in [
+        "cp.async.bulk.global.shared::cta.bulk_group [%rd1], [smem];",
+        "cp.async.bulk.global.shared::cta.bulk_group [%rd1], [smem], 16, %rd2;",
+        "cp.async.bulk.global.shared::cta.bulk_group.L2::cache_hint [%rd1], [smem], 16;",
+        "cp.async.bulk.global.shared::cta.bulk_group [%rd1], [smem], %rd2;",
+        "cp.async.bulk.global.shared::cta.bulk_group.L2::cache_hint [%rd1], [smem], 16, %r1;",
+    ] {
+        assert!(
+            matches!(
+                lower_body(body),
+                Err(LowerError::InvalidOperand { .. } | LowerError::TypeMismatch { .. })
+            ),
+            "{body}"
+        );
+    }
+}
+
 /// An `.im2col` load lowers for the ISA's 3-D to 5-D tensors with one 16-bit offset per
 /// spatial dimension, innermost first; other ranks, offset lists and the W-only modes do not.
 #[test]

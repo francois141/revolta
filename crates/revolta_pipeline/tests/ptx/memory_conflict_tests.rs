@@ -62,6 +62,66 @@ fn on_shared(w: &Witness) -> bool {
 
 use AccessMode::{Read, Write};
 
+#[test]
+fn test_cp_async_bulk_store_source_reuse_requires_commit_and_read_wait() {
+    let source = ptx!("success/cp_async_bulk_store");
+    for kernel in [
+        source.replace("cp.async.bulk.commit_group;", ""),
+        source.replace("cp.async.bulk.wait_group 0;", ""),
+        source.replace("cp.async.bulk.wait_group 0;", "bar.sync 0;"),
+        source.replace("wait_group 0", "wait_group.read 1"),
+    ] {
+        let ws = conflicts(&parse(&kernel), in_out_config(1, 8));
+        assert_any(&ws, "the pending bulk store reads the reused source", |w| {
+            w.kind == ConflictKind::ReadWrite
+                && w.location
+                    == ByteLocation {
+                        space: Space::Shared,
+                        addr: 16,
+                    }
+                && w.earlier == Side::effect(0, Read, "cp.async.bulk (store, shared reads)")
+                && w.later == Side::plain(0, Write)
+        });
+    }
+}
+
+#[test]
+fn test_cp_async_bulk_store_read_wait_does_not_complete_global_writes() {
+    let source = ptx!("success/cp_async_bulk_store").replace("wait_group 0", "wait_group.read 0");
+    let ws = conflicts(&parse(&source), in_out_config(1, 8));
+    assert_any(
+        &ws,
+        "the destination is read before its copy completes",
+        |w| {
+            w.kind == ConflictKind::WriteRead
+                && w.location.space == Space::Global
+                && w.earlier == Side::effect(0, Write, "cp.async.bulk (store, global writes)")
+                && w.later == Side::plain(0, Read)
+        },
+    );
+}
+
+#[test]
+fn test_cp_async_bulk_stores_without_an_intervening_wait_are_not_ordered() {
+    let source = ptx!("success/cp_async_bulk_store").replace("[%rd2+16], [tile]", "[%rd2], [tile]");
+    for kernel in [
+        source.clone(),
+        source.replacen("cp.async.bulk.commit_group;", "", 1),
+    ] {
+        let ws = conflicts(&parse(&kernel), in_out_config(1, 8));
+        assert_any(
+            &ws,
+            "overlapping bulk stores have no completion between them",
+            |w| {
+                w.kind == ConflictKind::WriteWrite
+                    && w.location.space == Space::Global
+                    && w.earlier == Side::effect(0, Write, "cp.async.bulk (store, global writes)")
+                    && w.later == Side::effect(0, Write, "cp.async.bulk (store, global writes)")
+            },
+        );
+    }
+}
+
 /// Two threads write the same shared address without synchronization.
 #[test]
 fn test_shared_write_write_race() {

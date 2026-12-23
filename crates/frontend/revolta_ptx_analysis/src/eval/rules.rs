@@ -45,8 +45,12 @@ const BARRIER_PREFIX: &str = "barrier prefix";
 /// copies, TMA loads and CLC responses of PTX ISA 9.7.9.25.2): its writes need no other.
 pub(in crate::eval) fn implies_proxy_fence(kind: AsyncOpKind) -> bool {
     match kind {
-        AsyncOpKind::BulkCopy | AsyncOpKind::TensorCopy | AsyncOpKind::ClcResponse => true,
+        AsyncOpKind::BulkCopy
+        | AsyncOpKind::BulkStoreWrite
+        | AsyncOpKind::TensorCopy
+        | AsyncOpKind::ClcResponse => true,
         AsyncOpKind::CpAsync
+        | AsyncOpKind::BulkStoreRead
         | AsyncOpKind::Wgmma
         | AsyncOpKind::TensorStoreRead
         | AsyncOpKind::TensorStoreWrite

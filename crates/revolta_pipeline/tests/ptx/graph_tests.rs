@@ -490,6 +490,34 @@ fn a_full_bulk_wait_tracks_both_parts_of_the_store() {
     }
 }
 
+#[test]
+fn a_non_tensor_bulk_store_read_wait_leaves_only_global_writes_pending() {
+    let source = ptx!("success/cp_async_bulk_store")
+        .replace("wait_group 0", "wait_group.read 0")
+        .replace("ld.global.f32 %f9, [%rd2];", "");
+    let result = run(&parse(&source), in_out_config(1, 8));
+    let graph = &result.graph;
+    assert_eq!(graph.async_ops().len(), 4);
+
+    for op in graph.async_ops().values() {
+        match op.kind {
+            "cp.async.bulk (store, shared reads)" => {
+                assert!(op.completion.is_some());
+                let wait = graph.generation(op.tracking[0]);
+                assert_eq!(
+                    wait.annotations.get(BULK_WAIT_SCOPE),
+                    Some(Value::text("reads"))
+                );
+            }
+            "cp.async.bulk (store, global writes)" => {
+                assert_eq!(op.completion, None);
+                assert!(op.tracking.is_empty());
+            }
+            other => panic!("unexpected operation {other}"),
+        }
+    }
+}
+
 fn operand_roles(graph: &EventGraph) -> HashSet<(Option<&'static str>, AccessMode, Value)> {
     assert_eq!(graph.terminal(), &Terminal::Completed);
     assert!(!OPERAND_ROLE.is_intrinsic());
