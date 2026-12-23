@@ -2,7 +2,7 @@
 //! `lgkmcnt` queue, which `Interpreter::wait_lgkm` completes. Their data moves at issue; a read's
 //! or lane exchange's destinations stay pending until it completes.
 
-use crate::ir::{BufferAddress, BufferLdsWidth, InstrId, LoweredInstr, Vgpr};
+use crate::ir::{BufferAddress, BufferLdsWidth, InstrId, LaneReg, LoweredInstr, Vgpr};
 
 use super::wave::{LgkmInFlight, LoadCounter, WaveId, active_lanes, lane_bit};
 use super::word::Word;
@@ -27,9 +27,9 @@ impl Interpreter<'_> {
             LoweredInstr::DsRead { accesses, .. } => accesses
                 .accesses()
                 .into_iter()
-                .flat_map(|(_, destination)| destination.regs().to_vec())
+                .flat_map(|(_, destination)| destination.regs())
                 .collect(),
-            LoweredInstr::DsReadTrB16 { dst, .. } => dst.to_vec(),
+            LoweredInstr::DsReadTrB16 { dst, .. } => dst.regs().to_vec(),
             LoweredInstr::DsWrite { .. } | LoweredInstr::DsWriteB16 { .. } => Vec::new(),
             _ => unreachable!("only DS instructions are issued to the LDS"),
         };
@@ -45,9 +45,9 @@ impl Interpreter<'_> {
     pub(super) fn execute_ds_bpermute(
         &mut self,
         wave: WaveId,
-        dst: Vgpr,
+        dst: LaneReg,
         addr: Vgpr,
-        src: Vgpr,
+        src: LaneReg,
         offset: u16,
     ) -> Result<(), EvalError> {
         let exec = self.waves[wave].exec;
@@ -61,7 +61,7 @@ impl Interpreter<'_> {
             let source_lane = ((address.wrapping_add(u32::from(offset)) >> 2) & 63) as usize;
             // EXEC applies to the source read as well: an inactive source lane delivers 0.
             let value = if lane_bit(exec, source_lane) {
-                registers.read_vgpr_word(source_lane, src)?
+                registers.read_lane_word(source_lane, src)?
             } else {
                 Word::Value(self.arena.int(0))
             };
@@ -79,7 +79,7 @@ impl Interpreter<'_> {
     pub(super) fn execute_ds_swizzle(
         &mut self,
         wave: WaveId,
-        dst: Vgpr,
+        dst: LaneReg,
         src: Vgpr,
         xor: u8,
     ) -> Result<(), EvalError> {

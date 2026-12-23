@@ -106,7 +106,7 @@ impl Interpreter<'_> {
     fn same_store(
         &mut self,
         wave: WaveId,
-        half: Option<(crate::ir::Vgpr, WordHalf)>,
+        half: Option<(LaneReg, WordHalf)>,
         (a, a_reg): (usize, LaneReg),
         (b, b_reg): (usize, LaneReg),
     ) -> Result<bool, EvalError> {
@@ -184,7 +184,7 @@ impl Interpreter<'_> {
                     words.push(LdsWord {
                         address: address as u32,
                         width: 2,
-                        source: Some((lane, LaneReg::Vgpr(src))),
+                        source: Some((lane, src)),
                     });
                 }
             }

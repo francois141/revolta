@@ -6,7 +6,7 @@ use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 use crate::ir::{LaneReg, LaneRegs, MfmaSrcC, Vgpr};
 
 use super::EvalError;
-use super::wave::{WaveRegisters, as_f32, concrete_word, f32_from_bits};
+use super::wave::{WaveRegisters, concrete_word, f32_from_bits};
 use super::word::Word;
 
 mod inputs;
@@ -101,15 +101,7 @@ fn read_wave(
     let mut values = Vec::with_capacity(lanes);
 
     for lane in 0..lanes {
-        let value = match reg {
-            LaneReg::Vgpr(reg) => registers.read_f32(arena, lane, reg)?,
-            LaneReg::Agpr(reg) => {
-                let value = registers.read_agpr(lane, reg)?;
-                as_f32(arena, value).ok_or(EvalError::InvalidFloatAgpr { lane, reg })?
-            }
-        };
-
-        values.push(value);
+        values.push(registers.read_lane_f32(arena, lane, reg)?);
     }
 
     Ok(values)

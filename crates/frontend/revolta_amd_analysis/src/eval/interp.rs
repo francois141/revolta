@@ -12,8 +12,8 @@ use super::declarations::declare_orders;
 
 use crate::ir::{
     Addend64, BranchCondition, BufferLoadDst, CarryOp, DppBound, DppControl, DppOp, DsReadDst,
-    DsWriteData, InstrId, LaneMask, LdsAccesses, LoweredInstr, LoweredKernel, ModifiedSrc, Sgpr,
-    Signedness, Src0, Vgpr, Vop3Src, WordHalf,
+    DsWriteData, InstrId, LaneMask, LaneReg, LaneRegs, LdsAccesses, LoweredInstr, LoweredKernel,
+    ModifiedSrc, Sgpr, Signedness, Src0, Vgpr, Vop3Src, WordHalf,
 };
 
 use super::EvalError;
@@ -314,6 +314,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::CndMask32E64 { .. }
             | LoweredInstr::AccvgprWrite32 { .. }
             | LoweredInstr::AccvgprRead32 { .. }
+            | LoweredInstr::AccvgprMov32 { .. }
             | LoweredInstr::FmaF32 { .. }
             | LoweredInstr::FmacF32 { .. }
             | LoweredInstr::DivFmasF32 { .. }
@@ -617,6 +618,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::SdwaWord { .. }
             | LoweredInstr::AccvgprWrite32 { .. }
             | LoweredInstr::AccvgprRead32 { .. }
+            | LoweredInstr::AccvgprMov32 { .. }
             | LoweredInstr::FmaF32 { .. }
             | LoweredInstr::FmacF32 { .. }
             | LoweredInstr::DivFmasF32 { .. }
@@ -947,7 +949,12 @@ impl<'a> Interpreter<'a> {
                 };
                 let mut data = [self.arena.real(Real::zero()); 4];
                 data[0] = bytes[(start & 3) as usize];
-                registers.start_vector_load(lane, &[*dst], &[Word::E4m3(data)], LoadCounter::Vm)
+                registers.start_vector_load(
+                    lane,
+                    &[LaneReg::Vgpr(*dst)],
+                    &[Word::E4m3(data)],
+                    LoadCounter::Vm,
+                )
             }
             LoweredInstr::CvtF32Fp8 { dst, src } => {
                 let value = registers.fp8_element(&mut self.arena, lane, *src, 0)?;
@@ -1070,12 +1077,18 @@ impl<'a> Interpreter<'a> {
                 registers.write_vgpr(lane, *dst, result)
             }
             LoweredInstr::AccvgprWrite32 { dst, src } => {
+                let dst = LaneReg::Agpr(*dst);
+                if let Vop3Src::Vgpr(src) = *src {
+                    return registers.copy_lane_reg(lane, dst, LaneReg::Vgpr(src));
+                }
                 let value = registers.read_src(&mut self.arena, lane, *src)?;
-                registers.write_agpr(lane, *dst, value)
+                registers.write_lane_reg(lane, dst, value)
             }
             LoweredInstr::AccvgprRead32 { dst, src } => {
-                let value = registers.read_agpr(lane, *src)?;
-                registers.write_vgpr(lane, *dst, value)
+                registers.copy_lane_reg(lane, LaneReg::Vgpr(*dst), LaneReg::Agpr(*src))
+            }
+            LoweredInstr::AccvgprMov32 { dst, src } => {
+                registers.copy_lane_reg(lane, LaneReg::Agpr(*dst), LaneReg::Agpr(*src))
             }
             LoweredInstr::DivFmasF32 { dst, srcs } => {
                 let vcc = registers.read_vcc(lane)?;
@@ -1135,7 +1148,7 @@ impl<'a> Interpreter<'a> {
                 registers.write_vgpr(lane, dst[1], high)
             }
             LoweredInstr::GlobalLoad { dst, address } => {
-                registers.global_load(&mut self.arena, &self.global, lane, dst.regs(), *address)
+                registers.global_load(&mut self.arena, &self.global, lane, &dst.regs(), *address)
             }
             LoweredInstr::GlobalStoreHigh16 { src, address } => {
                 let start = registers.global_address(&self.arena, lane, *address)?;
@@ -1161,7 +1174,7 @@ impl<'a> Interpreter<'a> {
                 Ok(())
             }
             LoweredInstr::ScratchLoad { dst, offset } => {
-                registers.scratch_load(lane, dst.regs(), *offset)
+                registers.scratch_load(lane, &dst.regs(), *offset)
             }
             LoweredInstr::ScratchStore { src, offset } => {
                 registers.scratch_store(lane, &src.regs(), *offset)?;
@@ -1197,7 +1210,7 @@ impl<'a> Interpreter<'a> {
                 address,
             } => self.buffer_load_ushort(wave, lane, *address, *dst),
             LoweredInstr::BufferLoad { dst, address } => {
-                self.buffer_load(wave, lane, *address, dst.regs())
+                self.buffer_load(wave, lane, *address, &dst.regs())
             }
             LoweredInstr::BufferStore { src, address } => {
                 match src {
@@ -1278,7 +1291,7 @@ impl<'a> Interpreter<'a> {
         wave: WaveId,
         address_reg: Vgpr,
         offset: u16,
-        src: Vgpr,
+        src: LaneReg,
         half: WordHalf,
     ) -> Result<(), EvalError> {
         let pc = self.waves[wave].pc;
@@ -1308,10 +1321,10 @@ impl<'a> Interpreter<'a> {
         &mut self,
         wave: WaveId,
         lane: usize,
-        src: Vgpr,
+        src: LaneReg,
         half: WordHalf,
     ) -> Result<ExprId, EvalError> {
-        let word = self.waves[wave].registers.read_vgpr_word(lane, src)?;
+        let word = self.waves[wave].registers.read_lane_word(lane, src)?;
         match half {
             WordHalf::Low => word.bf16_halves(&mut self.arena).map(|[low, _]| low),
             WordHalf::High => high_half(&mut self.arena, word),
@@ -1336,7 +1349,7 @@ impl<'a> Interpreter<'a> {
             let word_count = destination_regs.len() as u32;
             let loaded_values = self.lds.read(start_address, word_count)?;
 
-            destinations.extend_from_slice(destination_regs);
+            destinations.extend(destination_regs);
             values.extend(loaded_values);
         }
 
@@ -1354,7 +1367,7 @@ impl<'a> Interpreter<'a> {
     fn ds_read_tr_b16(
         &mut self,
         wave: WaveId,
-        dst: [Vgpr; 2],
+        dst: LaneRegs<2>,
         addr: Vgpr,
         offset: u16,
     ) -> Result<(), EvalError> {
@@ -1386,7 +1399,7 @@ impl<'a> Interpreter<'a> {
 
         let registers = &mut self.waves[wave].registers;
         for (lane, words) in loaded.into_iter().enumerate() {
-            registers.start_vector_load(lane, &dst, &words, LoadCounter::Lgkm)?;
+            registers.start_vector_load(lane, &dst.regs(), &words, LoadCounter::Lgkm)?;
         }
         Ok(())
     }

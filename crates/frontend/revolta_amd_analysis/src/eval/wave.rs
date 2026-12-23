@@ -8,8 +8,8 @@ use revolta_expr::symbolic_full::{ExprArena, ExprId, ExprNode, Type, Width};
 use revolta_graph::AsyncOpId;
 
 use crate::ir::{
-    Agpr, F64Src, GlobalAddress, GlobalBase, InstrId, LaneMask, LaneReg, ModifiedSrc, Sgpr, Src0,
-    Vgpr, Vop3Src,
+    F64Src, GlobalAddress, GlobalBase, InstrId, LaneMask, LaneReg, ModifiedSrc, Sgpr, Src0, Vgpr,
+    Vop3Src,
 };
 
 use super::EvalError;
@@ -74,7 +74,7 @@ pub(crate) enum LgkmInFlight {
     /// are pending in `lanes`, the lanes that ran it; a write has no destinations.
     Ds {
         op: AsyncOpId,
-        dst: Vec<Vgpr>,
+        dst: Vec<LaneReg>,
         lanes: u64,
     },
     /// A scalar load.
@@ -132,14 +132,13 @@ pub(crate) struct WaveRegisters {
 /// The SGPRs s0 to s101 and, at its encoding, M0; the encodings between are not storage.
 const SCALAR_SLOTS: usize = Sgpr::M0.0 as usize + 1;
 
-/// A register location: a scalar register, SCC, or one lane's VGPR, AGPR, VCC bit or private
+/// A register location: a scalar register, SCC, or one lane's vector register, VCC bit or private
 /// (scratch) dword.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Slot {
     Scalar(u8),
     Scc,
-    Vector { lane: u8, reg: u8 },
-    Agpr { lane: u8, reg: u8 },
+    Vector { lane: u8, reg: LaneReg },
     Vcc(u8),
     Scratch { lane: u8, dword: u16 },
 }
@@ -150,7 +149,6 @@ enum Stored {
     Scalar(ScalarValue),
     Scc(Option<bool>),
     Vector(VectorValue),
-    Agpr(Option<ExprId>),
     Vcc(Option<ExprId>),
     Scratch(Option<Word>),
 }
@@ -198,19 +196,43 @@ pub(crate) struct GuardedLanes {
 #[derive(Debug, Clone)]
 struct LaneRegisters {
     values: [VectorValue; 256],
-    accumulators: [Option<ExprId>; 256],
+    accumulators: [VectorValue; 256],
     vcc: Option<ExprId>,
     /// The lane's private dwords, by byte offset over 4, each once stored.
     scratch: Vec<Option<Word>>,
     pending_loads: VecDeque<VmLoad>,
 }
 
-/// A lane's pending `vmcnt` operation: a load's VGPRs, the event graph's operation of a load to
+impl LaneRegisters {
+    fn register(&self, reg: LaneReg) -> VectorValue {
+        match reg {
+            LaneReg::Vgpr(reg) => self.values[usize::from(reg.0)],
+            LaneReg::Agpr(reg) => self.accumulators[usize::from(reg.0)],
+        }
+    }
+
+    fn register_mut(&mut self, reg: LaneReg) -> &mut VectorValue {
+        match reg {
+            LaneReg::Vgpr(reg) => &mut self.values[usize::from(reg.0)],
+            LaneReg::Agpr(reg) => &mut self.accumulators[usize::from(reg.0)],
+        }
+    }
+
+    fn registers(&self) -> impl Iterator<Item = &VectorValue> {
+        self.values.iter().chain(&self.accumulators)
+    }
+
+    fn registers_mut(&mut self) -> impl Iterator<Item = &mut VectorValue> {
+        self.values.iter_mut().chain(&mut self.accumulators)
+    }
+}
+
+/// A lane's pending `vmcnt` operation: a load's registers, the event graph's operation of a load to
 /// LDS, which completes once no lane that issued it has it pending, or a store, which gfx9
 /// counts in `vmcnt` too (CDNA4 ISA §4.4) and whose completion writes nothing.
 #[derive(Debug, Clone, PartialEq)]
 enum VmLoad {
-    Registers(Vec<Vgpr>),
+    Registers(Vec<LaneReg>),
     Lds(AsyncOpId),
     Store,
 }
@@ -220,7 +242,7 @@ impl Default for WaveRegisters {
     fn default() -> Self {
         let lane = LaneRegisters {
             values: [VectorValue::Word(RegValue::Uninitialized); 256],
-            accumulators: [None; 256],
+            accumulators: [VectorValue::Word(RegValue::Uninitialized); 256],
             vcc: None,
             scratch: Vec::new(),
             pending_loads: VecDeque::new(),
@@ -259,7 +281,7 @@ impl WaveRegisters {
         for &lane in lanes {
             let condition = conditions[lane];
             let before = self.vector[lane].clone();
-            for value in &mut self.vector[lane].values {
+            for value in self.vector[lane].registers_mut() {
                 if let VectorValue::Word(RegValue::Ready(Word::Value(v))) = *value
                     && let ExprNode::Select(q, x, y) = *arena.node(v)
                 {
@@ -308,18 +330,13 @@ impl WaveRegisters {
             let condition = conditions[*lane];
             let now = &mut self.vector[*lane];
 
-            for ((new, old), read) in now.values.iter_mut().zip(&old.values).zip(&read.values) {
+            let earlier = old.registers().zip(read.registers());
+            for (new, (old, read)) in now.registers_mut().zip(earlier) {
                 *new = if new == read {
                     *old
                 } else {
                     guarded_vector(arena, condition, *old, *new)?
                 };
-            }
-            for (new, old) in now.accumulators.iter_mut().zip(&old.accumulators) {
-                if let (Some(n), true) = (*new, new != old) {
-                    let o = old.unwrap_or_else(|| arena.undefined());
-                    *new = Some(arena.select(Type::Bits(Width(32)), condition, n, o));
-                }
             }
             now.vcc = match now.vcc {
                 _ if now.vcc == read.vcc => old.vcc,
@@ -511,31 +528,19 @@ impl WaveRegisters {
         }
     }
 
-    fn vector_at(&self, lane: usize, reg: Vgpr) -> Result<VectorValue, EvalError> {
+    fn vector_at(&self, lane: usize, reg: LaneReg) -> Result<VectorValue, EvalError> {
         let registers = self.vector.get(lane).ok_or(EvalError::InvalidLane(lane))?;
         match self.varying_state(vector_slot(lane, reg))? {
             Some(Stored::Vector(value)) => Ok(*value),
-            _ => Ok(registers.values[usize::from(reg.0)]),
+            _ => Ok(registers.register(reg)),
         }
     }
 
-    fn vector_for_write(&self, lane: usize, reg: Vgpr) -> Result<VectorValue, EvalError> {
+    fn vector_for_write(&self, lane: usize, reg: LaneReg) -> Result<VectorValue, EvalError> {
         let registers = self.vector.get(lane).ok_or(EvalError::InvalidLane(lane))?;
         match self.state_for_write(vector_slot(lane, reg)) {
             Some(Stored::Vector(value)) => Ok(*value),
-            _ => Ok(registers.values[usize::from(reg.0)]),
-        }
-    }
-
-    fn agpr_at(&self, lane: usize, reg: Agpr) -> Result<Option<ExprId>, EvalError> {
-        let registers = self.vector.get(lane).ok_or(EvalError::InvalidLane(lane))?;
-        let slot = Slot::Agpr {
-            lane: lane as u8,
-            reg: reg.0,
-        };
-        match self.varying_state(slot)? {
-            Some(Stored::Agpr(value)) => Ok(*value),
-            _ => Ok(registers.accumulators[usize::from(reg.0)]),
+            _ => Ok(registers.register(reg)),
         }
     }
 
@@ -561,13 +566,8 @@ impl WaveRegisters {
                 self.vector
                     .get(usize::from(lane))
                     .map_or(VectorValue::Word(RegValue::Uninitialized), |registers| {
-                        registers.values[usize::from(reg)]
+                        registers.register(reg)
                     }),
-            ),
-            Slot::Agpr { lane, reg } => Stored::Agpr(
-                self.vector
-                    .get(usize::from(lane))
-                    .and_then(|registers| registers.accumulators[usize::from(reg)]),
             ),
             Slot::Vcc(lane) => Stored::Vcc(
                 self.vector
@@ -594,12 +594,7 @@ impl WaveRegisters {
             (Slot::Scc, Stored::Scc(value)) => self.scc = value,
             (Slot::Vector { lane, reg }, Stored::Vector(value)) => {
                 if let Some(registers) = self.vector.get_mut(usize::from(lane)) {
-                    registers.values[usize::from(reg)] = value;
-                }
-            }
-            (Slot::Agpr { lane, reg }, Stored::Agpr(value)) => {
-                if let Some(registers) = self.vector.get_mut(usize::from(lane)) {
-                    registers.accumulators[usize::from(reg)] = value;
+                    *registers.register_mut(reg) = value;
                 }
             }
             (Slot::Vcc(lane), Stored::Vcc(value)) => {
@@ -774,7 +769,7 @@ fn same_state(arena: &ExprArena, a: &Stored, b: &Stored) -> bool {
         | (Stored::Vector(VectorValue::F64High(a)), Stored::Vector(VectorValue::F64High(b))) => {
             same_value(arena, *a, *b)
         }
-        (Stored::Agpr(a), Stored::Agpr(b)) | (Stored::Vcc(a), Stored::Vcc(b)) => same_option(a, b),
+        (Stored::Vcc(a), Stored::Vcc(b)) => same_option(a, b),
         (Stored::Scratch(a), Stored::Scratch(b)) => match (a, b) {
             (Some(a), Some(b)) => same_word(arena, *a, *b),
             (None, None) => true,
@@ -784,10 +779,10 @@ fn same_state(arena: &ExprArena, a: &Stored, b: &Stored) -> bool {
     }
 }
 
-fn vector_slot(lane: usize, reg: Vgpr) -> Slot {
+fn vector_slot(lane: usize, reg: LaneReg) -> Slot {
     Slot::Vector {
         lane: lane as u8,
-        reg: reg.0,
+        reg,
     }
 }
 
@@ -1014,21 +1009,15 @@ impl WaveRegisters {
     ) -> Result<ExprId, EvalError> {
         self.read_vgpr_word(lane, reg)?
             .value(arena)
-            .ok_or(EvalError::Bf16Halves { lane, reg })
+            .ok_or(EvalError::Bf16Halves {
+                lane,
+                reg: LaneReg::Vgpr(reg),
+            })
     }
 
     /// Read a lane's vector register as a word in either form, as moves and stores do.
     pub(super) fn read_vgpr_word(&self, lane: usize, reg: Vgpr) -> Result<Word, EvalError> {
-        match self.vector_at(lane, reg)? {
-            VectorValue::Word(RegValue::Ready(word)) => Ok(word),
-            VectorValue::Word(RegValue::Pending(_)) => Err(EvalError::PendingVgpr { lane, reg }),
-            VectorValue::Word(RegValue::Uninitialized) => {
-                Err(EvalError::UninitializedVgpr { lane, reg })
-            }
-            VectorValue::F64Low(_) | VectorValue::F64High(_) => {
-                Err(EvalError::F64Half { lane, reg })
-            }
-        }
+        self.read_lane_word(lane, LaneReg::Vgpr(reg))
     }
 
     /// A lane's register as two bf16 halves, low first.
@@ -1042,12 +1031,37 @@ impl WaveRegisters {
         word.bf16_halves(arena).ok_or(EvalError::NotBf16 { lane })
     }
 
-    /// A lane's VGPR or AGPR as a word in either form; AGPRs hold single values.
+    /// A lane's VGPR or AGPR as a word in either form.
     pub(super) fn read_lane_word(&self, lane: usize, reg: LaneReg) -> Result<Word, EvalError> {
-        match reg {
-            LaneReg::Vgpr(reg) => self.read_vgpr_word(lane, reg),
-            LaneReg::Agpr(reg) => self.read_agpr(lane, reg).map(Word::Value),
+        match self.vector_at(lane, reg)? {
+            VectorValue::Word(RegValue::Ready(word)) => Ok(word),
+            VectorValue::Word(RegValue::Pending(_)) => Err(pending(lane, reg)),
+            VectorValue::Word(RegValue::Uninitialized) => Err(match reg {
+                LaneReg::Vgpr(reg) => EvalError::UninitializedVgpr { lane, reg },
+                LaneReg::Agpr(reg) => EvalError::UninitializedAgpr { lane, reg },
+            }),
+            VectorValue::F64Low(_) | VectorValue::F64High(_) => {
+                Err(EvalError::F64Half { lane, reg })
+            }
         }
+    }
+
+    /// Copy a register between or within the VGPR and AGPR files, in whatever form it is held.
+    pub(super) fn copy_lane_reg(
+        &mut self,
+        lane: usize,
+        dst: LaneReg,
+        src: LaneReg,
+    ) -> Result<(), EvalError> {
+        let value = match self.vector_at(lane, src)? {
+            half @ (VectorValue::F64Low(_) | VectorValue::F64High(_)) => half,
+            VectorValue::Word(_) => {
+                VectorValue::Word(RegValue::Ready(self.read_lane_word(lane, src)?))
+            }
+        };
+        self.check_vector_destination(lane, dst)?;
+        self.set_vector(lane, dst, value);
+        Ok(())
     }
 
     /// `lane`'s `reg` as an f32 operand: a concrete word is the float its bits encode, and a
@@ -1058,13 +1072,24 @@ impl WaveRegisters {
         lane: usize,
         reg: Vgpr,
     ) -> Result<ExprId, EvalError> {
-        let value = self.read_vgpr(arena, lane, reg)?;
-        as_f32(arena, value).ok_or(EvalError::InvalidFloatVgpr { lane, reg })
+        self.read_lane_f32(arena, lane, LaneReg::Vgpr(reg))
     }
 
-    pub fn read_agpr(&self, lane: usize, reg: Agpr) -> Result<ExprId, EvalError> {
-        self.agpr_at(lane, reg)?
-            .ok_or(EvalError::UninitializedAgpr { lane, reg })
+    /// `read_f32` for a register of either file.
+    pub fn read_lane_f32(
+        &self,
+        arena: &mut ExprArena,
+        lane: usize,
+        reg: LaneReg,
+    ) -> Result<ExprId, EvalError> {
+        let value = self
+            .read_lane_word(lane, reg)?
+            .value(arena)
+            .ok_or(EvalError::Bf16Halves { lane, reg })?;
+        as_f32(arena, value).ok_or(match reg {
+            LaneReg::Vgpr(reg) => EvalError::InvalidFloatVgpr { lane, reg },
+            LaneReg::Agpr(reg) => EvalError::InvalidFloatAgpr { lane, reg },
+        })
     }
 
     /// `lane`'s value of a first source, as its 32 bits.
@@ -1156,8 +1181,8 @@ impl WaveRegisters {
     ) -> Result<ExprId, EvalError> {
         let bits = match src {
             F64Src::Vgprs(pair) => {
-                let low = self.vector_at(lane, pair[0])?;
-                let high = self.vector_at(lane, pair[1])?;
+                let low = self.vector_at(lane, LaneReg::Vgpr(pair[0]))?;
+                let high = self.vector_at(lane, LaneReg::Vgpr(pair[1]))?;
                 if let (VectorValue::F64Low(value), VectorValue::F64High(other)) = (low, high)
                     && value == other
                 {
@@ -1260,6 +1285,15 @@ impl WaveRegisters {
         reg: Vgpr,
         word: Word,
     ) -> Result<(), EvalError> {
+        self.write_lane_word(lane, LaneReg::Vgpr(reg), word)
+    }
+
+    pub(super) fn write_lane_word(
+        &mut self,
+        lane: usize,
+        reg: LaneReg,
+        word: Word,
+    ) -> Result<(), EvalError> {
         self.check_vector_destination(lane, reg)?;
         self.set_vector(lane, reg, VectorValue::Word(RegValue::Ready(word)));
         Ok(())
@@ -1268,6 +1302,7 @@ impl WaveRegisters {
     /// Overwrite a vector register in one lane with a value the model does not know, so that
     /// reading it is an error.
     pub fn write_unknown_vgpr(&mut self, lane: usize, reg: Vgpr) -> Result<(), EvalError> {
+        let reg = LaneReg::Vgpr(reg);
         self.check_vector_destination(lane, reg)?;
         self.set_vector(lane, reg, VectorValue::Word(RegValue::Uninitialized));
         Ok(())
@@ -1280,6 +1315,7 @@ impl WaveRegisters {
         dst: [Vgpr; 2],
         value: ExprId,
     ) -> Result<(), EvalError> {
+        let dst = dst.map(LaneReg::Vgpr);
         self.check_vector_destination(lane, dst[0])?;
         self.check_vector_destination(lane, dst[1])?;
         self.set_vector(lane, dst[1], VectorValue::F64High(value));
@@ -1298,6 +1334,7 @@ impl WaveRegisters {
     ) -> Result<(), EvalError> {
         let low = self.move_source(arena, lane, src[0])?;
         let high = self.move_source(arena, lane, src[1])?;
+        let dst = dst.map(LaneReg::Vgpr);
         self.check_vector_destination(lane, dst[0])?;
         self.check_vector_destination(lane, dst[1])?;
         self.set_vector(lane, dst[1], high);
@@ -1313,7 +1350,7 @@ impl WaveRegisters {
         src: Src0,
     ) -> Result<VectorValue, EvalError> {
         if let Src0::Vgpr(reg) = src {
-            let value = self.vector_at(lane, reg)?;
+            let value = self.vector_at(lane, LaneReg::Vgpr(reg))?;
             if matches!(value, VectorValue::F64Low(_) | VectorValue::F64High(_)) {
                 return Ok(value);
             }
@@ -1335,24 +1372,7 @@ impl WaveRegisters {
         reg: LaneReg,
         value: ExprId,
     ) -> Result<(), EvalError> {
-        match reg {
-            LaneReg::Vgpr(reg) => self.write_vgpr(lane, reg, value),
-            LaneReg::Agpr(reg) => self.write_agpr(lane, reg, value),
-        }
-    }
-
-    /// AGPRs are never a load's destination, so a write needs no pending check.
-    pub fn write_agpr(&mut self, lane: usize, reg: Agpr, value: ExprId) -> Result<(), EvalError> {
-        if lane >= self.vector.len() {
-            return Err(EvalError::InvalidLane(lane));
-        }
-        let slot = Slot::Agpr {
-            lane: lane as u8,
-            reg: reg.0,
-        };
-        self.note_write(slot);
-        self.assign(slot, Stored::Agpr(Some(value)));
-        Ok(())
+        self.write_lane_word(lane, reg, Word::Value(value))
     }
 
     /// Load one input word per register of `dst` from consecutive addresses, keeping the results
@@ -1362,7 +1382,7 @@ impl WaveRegisters {
         arena: &mut ExprArena,
         global: &GlobalMemory,
         lane: usize,
-        dst: &[Vgpr],
+        dst: &[LaneReg],
         address: GlobalAddress,
     ) -> Result<(), EvalError> {
         let start = self.global_address(arena, lane, address)?;
@@ -1379,7 +1399,7 @@ impl WaveRegisters {
     pub(super) fn start_vector_load(
         &mut self,
         lane: usize,
-        dst: &[Vgpr],
+        dst: &[LaneReg],
         values: &[Word],
         counter: LoadCounter,
     ) -> Result<(), EvalError> {
@@ -1434,15 +1454,15 @@ impl WaveRegisters {
     }
 
     /// Reject an invalid lane, or a register a load is still writing.
-    fn check_vector_destination(&self, lane: usize, reg: Vgpr) -> Result<(), EvalError> {
+    fn check_vector_destination(&self, lane: usize, reg: LaneReg) -> Result<(), EvalError> {
         match self.vector_for_write(lane, reg)? {
-            VectorValue::Word(RegValue::Pending(_)) => Err(EvalError::PendingVgpr { lane, reg }),
+            VectorValue::Word(RegValue::Pending(_)) => Err(pending(lane, reg)),
             _ => Ok(()),
         }
     }
 
     /// Write `reg` in a lane that `check_vector_destination` accepted.
-    fn set_vector(&mut self, lane: usize, reg: Vgpr, value: VectorValue) {
+    fn set_vector(&mut self, lane: usize, reg: LaneReg, value: VectorValue) {
         let slot = vector_slot(lane, reg);
         self.note_write(slot);
         self.assign(slot, Stored::Vector(value));
@@ -1490,12 +1510,19 @@ impl WaveRegisters {
 
     /// A completed DS read or lane exchange makes `dst` readable in `lanes`, the lanes that ran
     /// it. In another lane, `dst` may be pending on a load this completion does not cover.
-    pub(super) fn finish_ds_load(&mut self, dst: &[Vgpr], lanes: u64) {
+    pub(super) fn finish_ds_load(&mut self, dst: &[LaneReg], lanes: u64) {
         for lane in active_lanes(lanes) {
             for &reg in dst {
                 self.finish_slot(vector_slot(lane, reg));
             }
         }
+    }
+}
+
+fn pending(lane: usize, reg: LaneReg) -> EvalError {
+    match reg {
+        LaneReg::Vgpr(reg) => EvalError::PendingVgpr { lane, reg },
+        LaneReg::Agpr(reg) => EvalError::PendingAgpr { lane, reg },
     }
 }
 

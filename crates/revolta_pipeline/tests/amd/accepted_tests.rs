@@ -9,7 +9,7 @@ use revolta_amd_analysis::OutputType::{F32, U32};
 use revolta_amd_analysis::frontend::ast::Operand;
 use revolta_amd_analysis::frontend::parse::parse_kernel;
 use revolta_amd_analysis::{
-    ArrayDef, ArrayKind, Element, EvalError, InstrId, StoreConflict, Terminal, Vgpr, WaveId,
+    Agpr, ArrayDef, ArrayKind, Element, EvalError, InstrId, StoreConflict, Terminal, Vgpr, WaveId,
     WorkgroupLaunch, analyze_grid,
 };
 use revolta_expr::SymbolicOutputs;
@@ -650,6 +650,30 @@ fn the_accvgpr_kernel_writes_its_expected_outputs() {
             array("back", 0x30000, ArrayKind::Output(F32)),
         ],
     );
+}
+
+// Test that memory instructions load and store accumulation registers, and that copying one
+// before the wait that completes its load is rejected.
+#[test]
+fn memory_instructions_access_accumulation_registers() {
+    let arrays = [
+        array("input", 0x10000, ArrayKind::Input),
+        array("output", 0x20000, ArrayKind::Output(F32)),
+    ];
+    common::amd::check_run("success/agpr_memory", &arrays);
+
+    let expected = Terminal::Aborted {
+        wave: WaveId(0),
+        pc: InstrId(4),
+        error: EvalError::PendingAgpr {
+            lane: 0,
+            reg: Agpr(1),
+        },
+    };
+    let kernel = "agpr_read_before_wait";
+    common::amd::check_rejected_kernel("success/agpr_memory", kernel, &arrays, |result| {
+        result.as_ref().is_ok_and(|run| run.terminal == expected)
+    });
 }
 
 /// The four waves of a 32 x 32 product with an inner dimension of 8, each one 16 x 16 tile.

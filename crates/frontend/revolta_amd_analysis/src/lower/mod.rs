@@ -627,13 +627,13 @@ fn lower_as_written(
         ("ds_write_b16", [address, data, modifiers @ ..]) => Ok(DsWriteB16 {
             addr: vgpr(address).ok_or("expected one address VGPR")?,
             offset: lds_offset(modifiers)?,
-            src: vgpr(data).ok_or("expected one data VGPR")?,
+            src: lane_reg(data).ok_or("expected one data VGPR or AGPR")?,
             half: ir::WordHalf::Low,
         }),
         ("ds_write_b16_d16_hi", [address, data, modifiers @ ..]) => Ok(DsWriteB16 {
             addr: vgpr(address).ok_or("expected one address VGPR")?,
             offset: lds_offset(modifiers)?,
-            src: vgpr(data).ok_or("expected one data VGPR")?,
+            src: lane_reg(data).ok_or("expected one data VGPR or AGPR")?,
             half: ir::WordHalf::High,
         }),
         ("v_mov_b64_e32", [dst, src]) => Ok(Mov64 {
@@ -819,6 +819,10 @@ fn lower_as_written(
         }),
         ("v_accvgpr_read_b32", [dst, src]) => Ok(AccvgprRead32 {
             dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+            src: agpr(src).ok_or("expected one source AGPR")?,
+        }),
+        ("v_accvgpr_mov_b32", [dst, src]) => Ok(AccvgprMov32 {
+            dst: agpr(dst).ok_or("expected one destination AGPR")?,
             src: agpr(src).ok_or("expected one source AGPR")?,
         }),
         ("v_fma_f32", [dst, src0, src1, src2]) => Ok(FmaF32 {
@@ -1147,7 +1151,7 @@ fn lower_as_written(
             src: vgpr(src).ok_or("expected one source VGPR")?,
         }),
         ("ds_read_b64_tr_b16", [dst, addr, modifiers @ ..]) => Ok(DsReadTrB16 {
-            dst: vgprs(dst).ok_or("expected an even-aligned VGPR destination pair")?,
+            dst: lane_regs(dst).ok_or("expected an even-aligned VGPR or AGPR destination pair")?,
             addr: vgpr(addr).ok_or("expected one address VGPR")?,
             offset: lds_offset(modifiers)?,
         }),
@@ -1164,18 +1168,20 @@ fn lower_as_written(
             })
         }
         ("scratch_load_dword", [dst, vaddr, saddr, offset @ ..]) => Ok(ScratchLoad {
-            dst: GlobalLoadDst::Dword(vgpr(dst).ok_or("expected one destination VGPR")?),
+            dst: GlobalLoadDst::Dword(
+                lane_reg(dst).ok_or("expected one destination VGPR or AGPR")?,
+            ),
             offset: scratch_offset(vaddr, saddr, offset)?,
         }),
         ("scratch_load_dwordx2", [dst, vaddr, saddr, offset @ ..]) => Ok(ScratchLoad {
             dst: GlobalLoadDst::Dwordx2(
-                vgprs(dst).ok_or("expected an even-aligned VGPR destination pair")?,
+                lane_regs(dst).ok_or("expected an even-aligned VGPR or AGPR destination pair")?,
             ),
             offset: scratch_offset(vaddr, saddr, offset)?,
         }),
         ("scratch_load_dwordx4", [dst, vaddr, saddr, offset @ ..]) => Ok(ScratchLoad {
             dst: GlobalLoadDst::Dwordx4(
-                vgprs(dst).ok_or("expected an even-aligned four-VGPR destination")?,
+                lane_regs(dst).ok_or("expected an even-aligned four-VGPR or AGPR destination")?,
             ),
             offset: scratch_offset(vaddr, saddr, offset)?,
         }),
@@ -1200,7 +1206,7 @@ fn lower_as_written(
             address: global_address(vaddr, saddr, offset)?,
         }),
         ("global_load_ushort", [dst, vaddr, saddr, offset @ ..]) => Ok(GlobalLoadUshort {
-            dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+            dst: lane_reg(dst).ok_or("expected one destination VGPR or AGPR")?,
             address: global_address(vaddr, saddr, offset)?,
         }),
         ("global_store_short", [vaddr, src, saddr, offset @ ..]) => Ok(GlobalStoreShort {
@@ -1208,24 +1214,26 @@ fn lower_as_written(
             address: global_address(vaddr, saddr, offset)?,
         }),
         ("global_load_dword", [dst, vaddr, saddr, offset @ ..]) => Ok(GlobalLoad {
-            dst: GlobalLoadDst::Dword(vgpr(dst).ok_or("expected one destination VGPR")?),
+            dst: GlobalLoadDst::Dword(
+                lane_reg(dst).ok_or("expected one destination VGPR or AGPR")?,
+            ),
             address: global_address(vaddr, saddr, offset)?,
         }),
         ("global_load_dwordx2", [dst, vaddr, saddr, offset @ ..]) => Ok(GlobalLoad {
             dst: GlobalLoadDst::Dwordx2(
-                vgprs(dst).ok_or("expected an even-aligned VGPR destination pair")?,
+                lane_regs(dst).ok_or("expected an even-aligned VGPR or AGPR destination pair")?,
             ),
             address: global_address(vaddr, saddr, offset)?,
         }),
         ("global_load_dwordx3", [dst, vaddr, saddr, offset @ ..]) => Ok(GlobalLoad {
             dst: GlobalLoadDst::Dwordx3(
-                vgprs(dst).ok_or("expected an even-aligned three-VGPR destination")?,
+                lane_regs(dst).ok_or("expected an even-aligned three-VGPR or AGPR destination")?,
             ),
             address: global_address(vaddr, saddr, offset)?,
         }),
         ("global_load_dwordx4", [dst, vaddr, saddr, offset @ ..]) => Ok(GlobalLoad {
             dst: GlobalLoadDst::Dwordx4(
-                vgprs(dst).ok_or("expected an even-aligned four-VGPR destination")?,
+                lane_regs(dst).ok_or("expected an even-aligned four-VGPR or AGPR destination")?,
             ),
             address: global_address(vaddr, saddr, offset)?,
         }),
@@ -1256,28 +1264,32 @@ fn lower_as_written(
             address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
         }),
         ("buffer_load_ushort", [dst, vaddr, rsrc, soffset, modifiers @ ..]) => Ok(BufferLoad {
-            dst: BufferLoadDst::Ushort(vgpr(dst).ok_or("expected one destination VGPR")?),
+            dst: BufferLoadDst::Ushort(
+                lane_reg(dst).ok_or("expected one destination VGPR or AGPR")?,
+            ),
             address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
         }),
         ("buffer_load_dword", [dst, vaddr, rsrc, soffset, modifiers @ ..]) => Ok(BufferLoad {
-            dst: BufferLoadDst::Dword(vgpr(dst).ok_or("expected one destination VGPR")?),
+            dst: BufferLoadDst::Dword(
+                lane_reg(dst).ok_or("expected one destination VGPR or AGPR")?,
+            ),
             address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
         }),
         ("buffer_load_dwordx2", [dst, vaddr, rsrc, soffset, modifiers @ ..]) => Ok(BufferLoad {
             dst: BufferLoadDst::Dwordx2(
-                vgprs(dst).ok_or("expected an even-aligned VGPR destination pair")?,
+                lane_regs(dst).ok_or("expected an even-aligned VGPR or AGPR destination pair")?,
             ),
             address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
         }),
         ("buffer_load_dwordx3", [dst, vaddr, rsrc, soffset, modifiers @ ..]) => Ok(BufferLoad {
             dst: BufferLoadDst::Dwordx3(
-                vgprs(dst).ok_or("expected an even-aligned three-VGPR destination")?,
+                lane_regs(dst).ok_or("expected an even-aligned three-VGPR or AGPR destination")?,
             ),
             address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
         }),
         ("buffer_load_dwordx4", [dst, vaddr, rsrc, soffset, modifiers @ ..]) => Ok(BufferLoad {
             dst: BufferLoadDst::Dwordx4(
-                vgprs(dst).ok_or("expected an even-aligned four-VGPR destination")?,
+                lane_regs(dst).ok_or("expected an even-aligned four-VGPR or AGPR destination")?,
             ),
             address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
         }),
@@ -1304,17 +1316,25 @@ fn lower_as_written(
             address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
         }),
         ("ds_swizzle_b32", [dst, src, Operand::SwizzleSwap(xor)]) => Ok(DsSwizzle {
-            dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+            dst: lane_reg(dst).ok_or("expected one destination VGPR or AGPR")?,
             src: vgpr(src).ok_or("expected one source VGPR")?,
             xor: *xor,
         }),
         ("ds_swizzle_b32", _) => Err("expected a swizzle in swap mode, offset:swizzle(SWAP,n)"),
-        ("ds_bpermute_b32", [dst, addr, src, modifiers @ ..]) => Ok(DsBPermute {
-            dst: vgpr(dst).ok_or("expected one destination VGPR")?,
-            addr: vgpr(addr).ok_or("expected one address VGPR")?,
-            src: vgpr(src).ok_or("expected one source VGPR")?,
-            offset: lds_offset(modifiers)?,
-        }),
+        ("ds_bpermute_b32", [dst, addr, src, modifiers @ ..]) => {
+            let (Some(dst), Some(src)) = (lane_reg(dst), lane_reg(src)) else {
+                return Err("expected one VGPR or AGPR destination and source");
+            };
+            if matches!(dst, LaneReg::Vgpr(_)) != matches!(src, LaneReg::Vgpr(_)) {
+                return Err("expected the source in the destination's register file");
+            }
+            Ok(DsBPermute {
+                dst,
+                addr: vgpr(addr).ok_or("expected one address VGPR")?,
+                src,
+                offset: lds_offset(modifiers)?,
+            })
+        }
         ("ds_bpermute_b32", _) => Err("unsupported operand count"),
         (mnemonic, operands) if mnemonic.starts_with("ds_") => lower_ds(mnemonic, operands),
         ("s_waitcnt", operands) => lower_wait(operands),
@@ -1384,6 +1404,7 @@ fn lower_as_written(
             | "v_cndmask_b32_e32"
             | "v_accvgpr_write_b32"
             | "v_accvgpr_read_b32"
+            | "v_accvgpr_mov_b32"
             | "v_fma_f32"
             | "v_fmaak_f32"
             | "v_fmamk_f32"
@@ -2378,25 +2399,24 @@ fn ds_write_data(width: DsWidth, operand: &Operand) -> Result<DsWriteData, &'sta
 
 fn ds_read_dst(width: DsWidth, operand: &Operand) -> Result<DsReadDst, &'static str> {
     match width {
-        DsWidth::B32 => vgpr(operand).map(DsReadDst::B32),
-        DsWidth::B64 => vgprs(operand).map(DsReadDst::B64),
-        DsWidth::B96 => vgprs(operand).map(DsReadDst::B96),
-        DsWidth::B128 => vgprs(operand).map(DsReadDst::B128),
+        DsWidth::B32 => lane_reg(operand).map(DsReadDst::B32),
+        DsWidth::B64 => lane_regs(operand).map(DsReadDst::B64),
+        DsWidth::B96 => lane_regs(operand).map(DsReadDst::B96),
+        DsWidth::B128 => lane_regs(operand).map(DsReadDst::B128),
     }
-    .ok_or("expected a VGPR destination of the access width, an even-aligned tuple if wider")
+    .ok_or(
+        "expected a VGPR or AGPR destination of the access width, an even-aligned tuple if wider",
+    )
 }
 
 /// A `read2` destination is one tuple, whose halves the two accesses load.
 fn ds_read2_dst(width: DsWidth, operand: &Operand) -> Result<[DsReadDst; 2], &'static str> {
     match width {
-        DsWidth::B32 => {
-            vgprs(operand).map(|[low, high]| [DsReadDst::B32(low), DsReadDst::B32(high)])
-        }
-        DsWidth::B64 => vgprs(operand)
-            .map(|[r0, r1, r2, r3]| [DsReadDst::B64([r0, r1]), DsReadDst::B64([r2, r3])]),
+        DsWidth::B32 => lane_regs::<2>(operand).map(|regs| regs.regs().map(DsReadDst::B32)),
+        DsWidth::B64 => lane_regs::<4>(operand).map(|regs| regs.halves().map(DsReadDst::B64)),
         DsWidth::B96 | DsWidth::B128 => None,
     }
-    .ok_or("expected an even-aligned VGPR destination of twice the access width")
+    .ok_or("expected an even-aligned VGPR or AGPR destination of twice the access width")
 }
 
 fn lds_offset(modifiers: &[Operand]) -> Result<u16, &'static str> {

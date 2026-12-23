@@ -3,7 +3,7 @@
 use std::fmt;
 
 use crate::eval::LdsRace;
-use crate::ir::{Agpr, Sgpr, Vgpr};
+use crate::ir::{Agpr, LaneReg, Sgpr, Vgpr};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum EvalError {
@@ -67,6 +67,10 @@ pub enum EvalError {
         lane: usize,
         reg: Vgpr,
     },
+    PendingAgpr {
+        lane: usize,
+        reg: Agpr,
+    },
     InvalidAddressRegister(Sgpr),
     InvalidAddressVgpr {
         lane: usize,
@@ -85,12 +89,12 @@ pub enum EvalError {
     /// A word instruction read one half of an f64 held across a register pair.
     F64Half {
         lane: usize,
-        reg: Vgpr,
+        reg: LaneReg,
     },
     /// An instruction that reads whole words read two bf16 halves.
     Bf16Halves {
         lane: usize,
-        reg: Vgpr,
+        reg: LaneReg,
     },
     /// An instruction that reads bf16 halves read a symbolic word, whose bits are unknown.
     NotBf16 {
@@ -226,6 +230,13 @@ impl fmt::Display for EvalError {
                     reg.0
                 )
             }
+            Self::PendingAgpr { lane, reg } => {
+                write!(
+                    f,
+                    "accumulation register a{} in lane {lane} has a pending load",
+                    reg.0
+                )
+            }
             Self::InvalidAddressRegister(reg) => {
                 write!(
                     f,
@@ -262,12 +273,11 @@ impl fmt::Display for EvalError {
                 )
             }
             Self::F64Half { lane, reg } => {
-                write!(f, "v{} in lane {lane} holds one half of an f64", reg.0)
+                write!(f, "{reg} in lane {lane} holds one half of an f64")
             }
             Self::Bf16Halves { lane, reg } => write!(
                 f,
-                "v{} in lane {lane} holds two bf16 halves, which this instruction does not read",
-                reg.0
+                "{reg} in lane {lane} holds two bf16 halves, which this instruction does not read"
             ),
             Self::NotBf16 { lane } => write!(
                 f,

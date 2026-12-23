@@ -10,7 +10,7 @@ use revolta_expr::symbolic_full::{
 };
 
 use crate::ir::{
-    BinOp, CmpOp, CmpPredicate, CvtFromF64Op, CvtToF64Op, DppOp, F64Op, F64Src, LaneMask,
+    BinOp, CmpOp, CmpPredicate, CvtFromF64Op, CvtToF64Op, DppOp, F64Op, F64Src, LaneMask, LaneReg,
     ModifiedSrc, PackedF32Op, Signedness, Src0, TernaryOp, UnaryOp, Vgpr, Vop3BinOp, Vop3Src,
     WordHalf,
 };
@@ -139,7 +139,7 @@ pub(super) fn evaluate_dpp_lane(
     let Some(value) = src0.value(arena) else {
         return Err(EvalError::Bf16Halves {
             lane,
-            reg: modifiers.src,
+            reg: LaneReg::Vgpr(modifiers.src),
         });
     };
     let (a, b) = match operand_type(bin_op) {

@@ -1,6 +1,7 @@
 //! Typed AMD instructions between lowering and execution.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use id_collections::{IdVec, id_type};
 use revolta_expr::arithmetic::encoding::F8Format;
@@ -29,19 +30,28 @@ impl Sgpr {
 }
 
 /// A physical 32-bit vector register, with a separate value in each lane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Vgpr(pub u8);
 
 /// A physical 32-bit accumulation register, with a separate value in each lane. The matrix core
-/// reads and writes AGPRs like VGPRs, and memory instructions store them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// reads and writes AGPRs like VGPRs, and memory instructions load and store them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Agpr(pub u8);
 
 /// A register with a separate value in each lane: a VGPR or an AGPR.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum LaneReg {
     Vgpr(Vgpr),
     Agpr(Agpr),
+}
+
+impl fmt::Display for LaneReg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Vgpr(Vgpr(index)) => write!(f, "v{index}"),
+            Self::Agpr(Agpr(index)) => write!(f, "a{index}"),
+        }
+    }
 }
 
 /// `N` consecutive registers of one per-lane file, as a tuple operand names them.
@@ -56,6 +66,16 @@ impl<const N: usize> LaneRegs<N> {
         match self {
             Self::Vgprs(regs) => regs.map(LaneReg::Vgpr),
             Self::Agprs(regs) => regs.map(LaneReg::Agpr),
+        }
+    }
+}
+
+impl LaneRegs<4> {
+    /// The low and the high register pair.
+    pub fn halves(self) -> [LaneRegs<2>; 2] {
+        match self {
+            Self::Vgprs([a, b, c, d]) => [[a, b], [c, d]].map(LaneRegs::Vgprs),
+            Self::Agprs([a, b, c, d]) => [[a, b], [c, d]].map(LaneRegs::Agprs),
         }
     }
 }
@@ -437,44 +457,43 @@ impl DsWriteData {
     }
 }
 
-/// The VGPRs a DS read loads from one address, one per dword: a single VGPR, or consecutive
-/// VGPRs of an even-aligned tuple.
+/// The registers a DS read loads from one address, one per dword: a single VGPR or AGPR, or an
+/// even-aligned tuple of two, three or four of one file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DsReadDst {
-    B32(Vgpr),
-    B64([Vgpr; 2]),
-    B96([Vgpr; 3]),
-    B128([Vgpr; 4]),
+    B32(LaneReg),
+    B64(LaneRegs<2>),
+    B96(LaneRegs<3>),
+    B128(LaneRegs<4>),
 }
 
 impl DsReadDst {
-    pub fn regs(&self) -> &[Vgpr] {
+    pub fn regs(self) -> Vec<LaneReg> {
         match self {
-            Self::B32(reg) => std::slice::from_ref(reg),
-            Self::B64(regs) => regs,
-            Self::B96(regs) => regs,
-            Self::B128(regs) => regs,
+            Self::B32(reg) => vec![reg],
+            Self::B64(regs) => regs.regs().to_vec(),
+            Self::B96(regs) => regs.regs().to_vec(),
+            Self::B128(regs) => regs.regs().to_vec(),
         }
     }
 }
 
-/// The VGPRs a global load writes, one per dword: a single VGPR, or an even-aligned tuple of
-/// three or four.
+/// The registers a global load writes, as `DsReadDst`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlobalLoadDst {
-    Dword(Vgpr),
-    Dwordx2([Vgpr; 2]),
-    Dwordx3([Vgpr; 3]),
-    Dwordx4([Vgpr; 4]),
+    Dword(LaneReg),
+    Dwordx2(LaneRegs<2>),
+    Dwordx3(LaneRegs<3>),
+    Dwordx4(LaneRegs<4>),
 }
 
 impl GlobalLoadDst {
-    pub fn regs(&self) -> &[Vgpr] {
+    pub fn regs(self) -> Vec<LaneReg> {
         match self {
-            Self::Dword(reg) => std::slice::from_ref(reg),
-            Self::Dwordx2(regs) => regs,
-            Self::Dwordx3(regs) => regs,
-            Self::Dwordx4(regs) => regs,
+            Self::Dword(reg) => vec![reg],
+            Self::Dwordx2(regs) => regs.regs().to_vec(),
+            Self::Dwordx3(regs) => regs.regs().to_vec(),
+            Self::Dwordx4(regs) => regs.regs().to_vec(),
         }
     }
 }
@@ -500,25 +519,24 @@ impl GlobalStoreSrc {
     }
 }
 
-/// The VGPRs a buffer load writes, one per dword: a single VGPR, or an even-aligned tuple of
-/// two, three or four.
+/// The registers a buffer load writes, as `DsReadDst`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BufferLoadDst {
     /// 16 bits, zero-extended: a bf16 element in the low half and +0 in the high one.
-    Ushort(Vgpr),
-    Dword(Vgpr),
-    Dwordx2([Vgpr; 2]),
-    Dwordx3([Vgpr; 3]),
-    Dwordx4([Vgpr; 4]),
+    Ushort(LaneReg),
+    Dword(LaneReg),
+    Dwordx2(LaneRegs<2>),
+    Dwordx3(LaneRegs<3>),
+    Dwordx4(LaneRegs<4>),
 }
 
 impl BufferLoadDst {
-    pub fn regs(&self) -> &[Vgpr] {
+    pub fn regs(self) -> Vec<LaneReg> {
         match self {
-            Self::Ushort(reg) | Self::Dword(reg) => std::slice::from_ref(reg),
-            Self::Dwordx2(regs) => regs,
-            Self::Dwordx3(regs) => regs,
-            Self::Dwordx4(regs) => regs,
+            Self::Ushort(reg) | Self::Dword(reg) => vec![reg],
+            Self::Dwordx2(regs) => regs.regs().to_vec(),
+            Self::Dwordx3(regs) => regs.regs().to_vec(),
+            Self::Dwordx4(regs) => regs.regs().to_vec(),
         }
     }
 }
@@ -1129,7 +1147,7 @@ pub enum LoweredInstr {
     DsWriteB16 {
         addr: Vgpr,
         offset: u16,
-        src: Vgpr,
+        src: LaneReg,
         half: WordHalf,
     },
     /// `dst = (src << shift) + addend` over concrete unsigned 64-bit words, the shift taken
@@ -1232,6 +1250,11 @@ pub enum LoweredInstr {
     /// Copy an AGPR's word into a VGPR.
     AccvgprRead32 {
         dst: Vgpr,
+        src: Agpr,
+    },
+    /// Copy an AGPR's word into another AGPR.
+    AccvgprMov32 {
+        dst: Agpr,
         src: Agpr,
     },
     /// `dst = src0 * src1 + src2`.
@@ -1406,7 +1429,7 @@ pub enum LoweredInstr {
     },
     /// `global_load_ushort`: 16 bits zero-extended, as `buffer_load_ushort` loads them.
     GlobalLoadUshort {
-        dst: Vgpr,
+        dst: LaneReg,
         address: GlobalAddress,
     },
     /// `global_store_short`: store the low 16 bits of `src`, one bf16 element.
@@ -1458,22 +1481,23 @@ pub enum LoweredInstr {
     /// A transposing read of 16-bit elements: each lane addresses 8 bytes at its address VGPR
     /// plus `offset`, and receives four elements gathered across its group of lanes.
     DsReadTrB16 {
-        dst: [Vgpr; 2],
+        dst: LaneRegs<2>,
         addr: Vgpr,
         offset: u16,
     },
     /// `ds_swizzle_b32` in its swap mode: each active lane reads `src` of lane `lane ^ xor`,
     /// an LDS lane exchange that accesses no LDS memory.
     DsSwizzle {
-        dst: Vgpr,
+        dst: LaneReg,
         src: Vgpr,
         xor: u8,
     },
-    /// Each lane reads `src` from the lane selected by its byte address plus `offset`.
+    /// Each lane reads `src` from the lane selected by its byte address plus `offset`;
+    /// `dst` and `src` are of one file.
     DsBPermute {
-        dst: Vgpr,
+        dst: LaneReg,
         addr: Vgpr,
-        src: Vgpr,
+        src: LaneReg,
         offset: u16,
     },
     /// An omitted counter is unconstrained, not an implicit wait for zero.
@@ -1554,6 +1578,7 @@ impl LoweredInstr {
             },
             Self::AccvgprWrite32 { .. } => "v_accvgpr_write_b32",
             Self::AccvgprRead32 { .. } => "v_accvgpr_read_b32",
+            Self::AccvgprMov32 { .. } => "v_accvgpr_mov_b32",
             Self::FmaF32 { .. } => "v_fma_f32",
             Self::FmacF32 { .. } => "v_fmac_f32",
             Self::CvtPkF8F32 { format, .. } => match format {
