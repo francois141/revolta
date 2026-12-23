@@ -1571,6 +1571,12 @@ fn lower_word_bin_op_e64(
 ) -> Result<LoweredInstr, &'static str> {
     let (op, dst, src0, src1) = match (op, operands) {
         (_, [dst, src0, src1]) => (op, dst, src0, src1),
+        (ir::BinOp::AddU32, [dst, src0, src1, Operand::Clamp]) => {
+            (ir::BinOp::AddSatU32, dst, src0, src1)
+        }
+        (ir::BinOp::SubU32, [dst, src0, src1, Operand::Clamp]) => {
+            (ir::BinOp::SubSatU32, dst, src0, src1)
+        }
         _ => return Err("unsupported operand count"),
     };
 

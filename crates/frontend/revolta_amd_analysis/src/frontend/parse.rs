@@ -45,6 +45,7 @@ fn operand(text: &str) -> Option<Operand> {
         "exec" => return Some(Operand::Exec),
         "exec_lo" => return Some(Operand::ExecHalf(MaskHalf::Low)),
         "exec_hi" => return Some(Operand::ExecHalf(MaskHalf::High)),
+        "clamp" => return Some(Operand::Clamp),
         "m0" => return Some(Operand::M0),
         "offen" => return Some(Operand::Offen),
         "off" => return Some(Operand::Off),

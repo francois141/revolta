@@ -62,7 +62,9 @@ fn operand_type(op: BinOp) -> OperandType {
         | BinOp::MinI16
         | BinOp::MaxI16
         | BinOp::MinU16
-        | BinOp::MaxU16 => OperandType::Word,
+        | BinOp::MaxU16
+        | BinOp::AddSatU32
+        | BinOp::SubSatU32 => OperandType::Word,
         BinOp::AddF32
         | BinOp::SubF32
         | BinOp::SubRevF32
@@ -266,6 +268,8 @@ fn bin_op_values(
         BinOp::MaxU16 => fold_concrete_words(arena, lane, [a, b], |[a, b]| {
             u32::from((a as u16).max(b as u16))
         })?,
+        BinOp::AddSatU32 => fold_concrete_words(arena, lane, [a, b], |[a, b]| a.saturating_add(b))?,
+        BinOp::SubSatU32 => fold_concrete_words(arena, lane, [a, b], |[a, b]| a.saturating_sub(b))?,
         BinOp::AddF32 => arena.add(F32, a, b),
         BinOp::SubF32 => arena.sub(F32, a, b),
         BinOp::SubRevF32 => arena.sub(F32, b, a),

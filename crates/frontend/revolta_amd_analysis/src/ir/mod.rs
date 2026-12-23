@@ -597,6 +597,9 @@ pub enum BinOp {
     SubU32,
     /// The low word of `src1 - src0`.
     SubRevU32,
+    /// `src0 + src1` and `src0 - src1` clamped to the u32 range.
+    AddSatU32,
+    SubSatU32,
     /// The arithmetic `src1 >> src0`.
     AShrRevI32,
     /// `!(src0 ^ src1)`.
