@@ -337,18 +337,42 @@ fn lower_as_written(
         ("s_cmp_lg_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LgU32, operands),
         ("s_cmp_ge_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GeU32, operands),
         // SOPK compares: the same comparisons with a 16-bit immediate second source.
-        ("s_cmpk_lt_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LtI32, operands),
-        ("s_cmpk_eq_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::EqI32, operands),
-        ("s_cmpk_le_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LeI32, operands),
-        ("s_cmpk_gt_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GtI32, operands),
-        ("s_cmpk_lg_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LgI32, operands),
-        ("s_cmpk_ge_i32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GeI32, operands),
-        ("s_cmpk_lt_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LtU32, operands),
-        ("s_cmpk_eq_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::EqU32, operands),
-        ("s_cmpk_le_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LeU32, operands),
-        ("s_cmpk_gt_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GtU32, operands),
-        ("s_cmpk_lg_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::LgU32, operands),
-        ("s_cmpk_ge_u32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::GeU32, operands),
+        ("s_cmpk_lt_i32", operands) => {
+            lower_scalar_cmpk(ir::ScalarCmpOp::LtI32, ir::Signedness::Signed, operands)
+        }
+        ("s_cmpk_eq_i32", operands) => {
+            lower_scalar_cmpk(ir::ScalarCmpOp::EqI32, ir::Signedness::Signed, operands)
+        }
+        ("s_cmpk_le_i32", operands) => {
+            lower_scalar_cmpk(ir::ScalarCmpOp::LeI32, ir::Signedness::Signed, operands)
+        }
+        ("s_cmpk_gt_i32", operands) => {
+            lower_scalar_cmpk(ir::ScalarCmpOp::GtI32, ir::Signedness::Signed, operands)
+        }
+        ("s_cmpk_lg_i32", operands) => {
+            lower_scalar_cmpk(ir::ScalarCmpOp::LgI32, ir::Signedness::Signed, operands)
+        }
+        ("s_cmpk_ge_i32", operands) => {
+            lower_scalar_cmpk(ir::ScalarCmpOp::GeI32, ir::Signedness::Signed, operands)
+        }
+        ("s_cmpk_lt_u32", operands) => {
+            lower_scalar_cmpk(ir::ScalarCmpOp::LtU32, ir::Signedness::Unsigned, operands)
+        }
+        ("s_cmpk_eq_u32", operands) => {
+            lower_scalar_cmpk(ir::ScalarCmpOp::EqU32, ir::Signedness::Unsigned, operands)
+        }
+        ("s_cmpk_le_u32", operands) => {
+            lower_scalar_cmpk(ir::ScalarCmpOp::LeU32, ir::Signedness::Unsigned, operands)
+        }
+        ("s_cmpk_gt_u32", operands) => {
+            lower_scalar_cmpk(ir::ScalarCmpOp::GtU32, ir::Signedness::Unsigned, operands)
+        }
+        ("s_cmpk_lg_u32", operands) => {
+            lower_scalar_cmpk(ir::ScalarCmpOp::LgU32, ir::Signedness::Unsigned, operands)
+        }
+        ("s_cmpk_ge_u32", operands) => {
+            lower_scalar_cmpk(ir::ScalarCmpOp::GeU32, ir::Signedness::Unsigned, operands)
+        }
         ("s_cmp_eq_u64", operands) => lower_scalar_cmp64(ir::ScalarCmp64Op::EqU64, operands),
         ("s_cmp_lg_u64", operands) => lower_scalar_cmp64(ir::ScalarCmp64Op::LgU64, operands),
         ("s_bitcmp0_b32", operands) => lower_scalar_cmp(ir::ScalarCmpOp::BitCmp0B32, operands),
@@ -1915,6 +1939,25 @@ fn lower_scalar_cmp(op: ScalarCmpOp, operands: &[Operand]) -> Result<LoweredInst
     Ok(LoweredInstr::ScalarCmp { op, src0, src1 })
 }
 
+/// A signed comparison sign-extends its 16-bit immediate, and an unsigned one zero-extends it.
+fn lower_scalar_cmpk(
+    op: ScalarCmpOp,
+    signedness: ir::Signedness,
+    operands: &[Operand],
+) -> Result<LoweredInstr, &'static str> {
+    let [src, immediate] = operands else {
+        return Err("unsupported operand count");
+    };
+    let src0 = scalar_source(src).ok_or("expected an SGPR first source")?;
+    let sign_extended = simm16(immediate).ok_or("expected a 16-bit integer")?;
+
+    let src1 = ScalarSrc::Const(match signedness {
+        ir::Signedness::Signed => sign_extended,
+        ir::Signedness::Unsigned => sign_extended & 0xffff,
+    });
+    Ok(LoweredInstr::ScalarCmp { op, src0, src1 })
+}
+
 /// A SOP2 or SOPC encoding holds at most one 32-bit literal.
 fn scalar_sources(src0: &Operand, src1: &Operand) -> Result<(ScalarSrc, ScalarSrc), &'static str> {
     let src0 = scalar_source(src0).ok_or("expected an SGPR or a 32-bit constant first source")?;
@@ -2540,7 +2583,7 @@ fn immediate(operand: &Operand, max: u32) -> Option<u32> {
     }
 }
 
-/// `s_movk_i32`'s 16-bit immediate, sign-extended to 32 bits; the assembly may print it unsigned.
+/// A SOPK 16-bit immediate, sign-extended to 32 bits; the assembly may print it unsigned.
 fn simm16(operand: &Operand) -> Option<u32> {
     match operand {
         Operand::Imm(value) if (-0x8000..=0xffff).contains(value) => {

@@ -862,6 +862,16 @@ fn the_scalar_alu_ops_kernel_writes_its_expected_outputs() {
     );
 }
 
+// Test that a signed scalar comparison sign-extends its 16-bit immediate, which the assembly may
+// print unsigned, and that an unsigned one zero-extends it.
+#[test]
+fn scalar_compare_immediates_follow_the_signedness_of_the_comparison() {
+    common::amd::check_run(
+        "success/scalar_compare_immediates",
+        &[array_of("out", 0x10000, 64 * 2, ArrayKind::Output(U32))],
+    );
+}
+
 /// Each work-item writes its results to a row of 32 words.
 const EXEC_OPS_ROW: u64 = 32;
 
