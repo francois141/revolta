@@ -289,7 +289,8 @@ impl Interpreter<'_> {
                 let [low, high] =
                     registers.read_bf16_halves(&mut self.arena, lane, LaneReg::Vgpr(src))?;
                 self.global.atomic_add_bf16(&mut self.arena, start, low)?;
-                self.global.atomic_add_bf16(&mut self.arena, start + 2, high)
+                self.global
+                    .atomic_add_bf16(&mut self.arena, start + 2, high)
             }
         }
     }
