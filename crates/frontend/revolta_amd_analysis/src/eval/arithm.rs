@@ -987,6 +987,13 @@ pub(super) fn evaluate_cvt_pk_f8_f32(
         return Err(EvalError::UnmodeledFp8 { lane });
     }
     let mut bytes = kept_e4m3_bytes(arena, old);
+    for &value in &values {
+        if let ExprNode::RealConst(real) = arena.value_node(value) {
+            FloatFormat::E4m3
+                .encode(real)
+                .ok_or(EvalError::UnmodeledFp8 { lane })?;
+        }
+    }
     let first = match half {
         WordHalf::Low => 0,
         WordHalf::High => 2,

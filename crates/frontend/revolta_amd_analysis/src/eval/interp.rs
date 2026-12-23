@@ -29,7 +29,7 @@ use super::global::{ArrayDef, GlobalMemory, OutputArrays, OutputConflict};
 use super::launch::{WorkgroupLaunch, grid_workgroups, initialize_waves, vary_workgroup_ids};
 use super::lds::{Lds, LdsLaneAccess, LdsRace};
 use super::mfma::{
-    execute_mfma_16x16x128_fp8, execute_mfma_16x16x32_bf16, execute_mfma_16x16x4_f32, execute_mfma_32x32x16_bf16, execute_mfma_32x32x16_f16, execute_mfma_32x32x64_fp8, execute_mfma_scale_16x16x128_fp8, execute_mfma_scale_32x32x64_fp8,
+    execute_mfma_16x16x128_fp8, execute_mfma_16x16x16_bf16, execute_mfma_16x16x32_bf16, execute_mfma_16x16x32_fp8, execute_mfma_16x16x4_f32, execute_mfma_32x32x16_bf16, execute_mfma_32x32x16_f16, execute_mfma_32x32x64_fp8, execute_mfma_scale_16x16x128_fp8, execute_mfma_scale_32x32x64_fp8,
 };
 use super::scalar::KernargBuffer;
 use super::wave::{
@@ -256,6 +256,7 @@ impl<'a> Interpreter<'a> {
             }
             // Every other instruction computes register values or accesses global memory.
             LoweredInstr::ScalarLoad { .. }
+            | LoweredInstr::ScalarBufferLoad { .. }
             | LoweredInstr::MovRelative { .. }
             | LoweredInstr::MovScalar32 { .. }
             | LoweredInstr::MovScalar64 { .. }
@@ -288,6 +289,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Mfma32x32x16Bf16 { .. }
             | LoweredInstr::Mfma16x16x32Bf16 { .. }
             | LoweredInstr::Mfma16x16x128Fp8 { .. }
+            | LoweredInstr::Mfma16x16x16Bf16 { .. }
+            | LoweredInstr::Mfma16x16x32Fp8 { .. }
             | LoweredInstr::MfmaScale16x16x128Fp8 { .. }
             | LoweredInstr::MfmaScale32x32x64Fp8 { .. }
             | LoweredInstr::Dot2F32F16 { .. }
@@ -420,6 +423,7 @@ impl<'a> Interpreter<'a> {
     fn execute_value(&mut self, wave: WaveId, instruction: &LoweredInstr) -> Result<(), EvalError> {
         match instruction {
             LoweredInstr::ScalarLoad { .. }
+            | LoweredInstr::ScalarBufferLoad { .. }
             | LoweredInstr::MovRelative { .. }
             | LoweredInstr::MovScalar32 { .. }
             | LoweredInstr::MovScalar64 { .. }
@@ -509,6 +513,32 @@ impl<'a> Interpreter<'a> {
                 src_b,
                 src_c,
             } => execute_mfma_16x16x128_fp8(
+                &mut self.arena,
+                &mut self.waves[wave].registers,
+                *dst,
+                *src_a,
+                *src_b,
+                *src_c,
+            ),
+            LoweredInstr::Mfma16x16x16Bf16 {
+                dst,
+                src_a,
+                src_b,
+                src_c,
+            } => execute_mfma_16x16x16_bf16(
+                &mut self.arena,
+                &mut self.waves[wave].registers,
+                *dst,
+                *src_a,
+                *src_b,
+                *src_c,
+            ),
+            LoweredInstr::Mfma16x16x32Fp8 {
+                dst,
+                src_a,
+                src_b,
+                src_c,
+            } => execute_mfma_16x16x32_fp8(
                 &mut self.arena,
                 &mut self.waves[wave].registers,
                 *dst,

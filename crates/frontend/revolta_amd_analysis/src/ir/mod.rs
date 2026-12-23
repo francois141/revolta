@@ -911,6 +911,9 @@ pub enum SdwaOp {
     /// The selected half shifted left by `src1`: `v_lshlrev_b32_sdwa`, its operands swapped so
     /// the selected one comes first.
     LShl32,
+    /// `(src0 & src1) << 16`: a `v_and_b32_sdwa` writing `dst_sel:WORD_1` with
+    /// `dst_unused:UNUSED_PAD`, which keeps the low half of the result in the high half.
+    AndToHigh32,
 }
 
 /// How an SDWA source's selected 16-bit half widens to a word: `sext(...)` sign-extends it.
@@ -1017,6 +1020,14 @@ pub enum LoweredInstr {
         dst: ScalarLoadDst,
         base: [Sgpr; 2],
         offset: u32,
+    },
+    /// `s_buffer_load_dword*`: words of the buffer `rsrc` describes from byte offset
+    /// `soffset + imm_offset`, each word past the buffer's `num_records` zero.
+    ScalarBufferLoad {
+        dst: ScalarLoadDst,
+        rsrc: [Sgpr; 4],
+        soffset: ScalarSrc,
+        imm_offset: u32,
     },
     MovRelative {
         dst: Sgpr,
@@ -1380,6 +1391,24 @@ pub enum LoweredInstr {
         src_b: LaneRegs<4>,
         src_c: MfmaSrcC,
     },
+    /// The wave's `D = A * B + C` for a 16 x 16 bf16 `A`, a 16 x 16 bf16 `B` and 16 x 16 f32 `C`
+    /// and `D`: lane `l` holds `A[l % 16][4 * (l / 16) + j]` and `B[4 * (l / 16) + j][l % 16]` as
+    /// its `j`th bf16, and accumulator register `r` holds `C[4 * (l / 16) + r][l % 16]`.
+    Mfma16x16x16Bf16 {
+        dst: LaneRegs<4>,
+        src_a: LaneRegs<2>,
+        src_b: LaneRegs<2>,
+        src_c: MfmaSrcC,
+    },
+    /// The wave's `D = A * B + C` for a 16 x 32 E4M3 `A`, a 32 x 16 E4M3 `B` and 16 x 16 f32 `C`
+    /// and `D`: lane `l` holds `A[l % 16][8 * (l / 16) + j]` and `B[8 * (l / 16) + j][l % 16]` as
+    /// its `j`th byte, and accumulator register `r` holds `C[4 * (l / 16) + r][l % 16]`.
+    Mfma16x16x32Fp8 {
+        dst: LaneRegs<4>,
+        src_a: [Vgpr; 2],
+        src_b: [Vgpr; 2],
+        src_c: MfmaSrcC,
+    },
     /// The wave's `D = A * B + C` over bf16 `A` and `B` and f32 `C` and `D`, for a 32 x 16 `A`,
     /// a 16 x 32 `B` and 32 x 32 `C` and `D`: lane `l` holds `A[l % 32][8 * (l / 32) + j]` and
     /// `B[8 * (l / 32) + j][l % 32]` as the `j`th bf16 of its source registers, low half first,
@@ -1591,6 +1620,7 @@ impl LoweredInstr {
     pub fn name(&self) -> &'static str {
         match self {
             Self::ScalarLoad { .. } => "s_load",
+            Self::ScalarBufferLoad { .. } => "s_buffer_load",
             Self::MovRelative { .. } => "s_movreld_b32",
             Self::SetGprIndex(Some(_)) => "s_set_gpr_idx_on",
             Self::SetGprIndex(None) => "s_set_gpr_idx_off",
@@ -1673,6 +1703,8 @@ impl LoweredInstr {
             Self::Mfma32x32x16Bf16 { .. } => "v_mfma_f32_32x32x16_bf16",
             Self::Mfma16x16x32Bf16 { .. } => "v_mfma_f32_16x16x32_bf16",
             Self::Mfma16x16x128Fp8 { .. } => "v_mfma_f32_16x16x128_f8f6f4",
+            Self::Mfma16x16x16Bf16 { .. } => "v_mfma_f32_16x16x16_bf16",
+            Self::Mfma16x16x32Fp8 { .. } => "v_mfma_f32_16x16x32_fp8_fp8",
             Self::MfmaScale16x16x128Fp8 { .. } => "v_mfma_scale_f32_16x16x128_f8f6f4",
             Self::MfmaScale32x32x64Fp8 { .. } => "v_mfma_scale_f32_32x32x64_f8f6f4",
             Self::Dot2F32F16 { .. } => "v_dot2_f32_f16",

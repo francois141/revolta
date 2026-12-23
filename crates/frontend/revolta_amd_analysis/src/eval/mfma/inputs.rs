@@ -46,8 +46,8 @@ pub(in crate::eval) fn execute_mfma_32x32x64_fp8(
     src_b: [Vgpr; 8],
     src_c: MfmaSrcC<16>,
 ) -> Result<(), EvalError> {
-    let a = read_fp8_wave(arena, registers, src_a)?;
-    let b = read_fp8_wave(arena, registers, src_b)?;
+    let a: Vec<[ExprId; 32]> = read_fp8_wave(arena, registers, src_a)?;
+    let b: Vec<[ExprId; 32]> = read_fp8_wave(arena, registers, src_b)?;
     accumulate(arena, registers, dst, &a, &b, src_c)
 }
 

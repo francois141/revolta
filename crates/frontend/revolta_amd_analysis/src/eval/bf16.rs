@@ -388,6 +388,32 @@ pub(super) fn execute_sdwa_lane(
             let word = select_word(arena, lane, condition, sources)?;
             registers.write_vgpr_word(lane, dst, word)
         }
+        // Clearing a bf16's sign bit gives its absolute value.
+        SdwaOp::AndToHigh32 => {
+            let mask = registers.read_src(arena, lane, src1)?;
+            let mask = concrete_word(arena, mask).ok_or(EvalError::SymbolicWord { lane })? & 0xffff;
+            let word = match src0 {
+                Word::E4m3(_) => return Err(EvalError::UnsupportedInstruction),
+                Word::Value(bits) => {
+                    let bits =
+                        concrete_word(arena, bits).ok_or(EvalError::SymbolicWord { lane })?;
+                    Word::Value(arena.int(i64::from((bits & mask) << 16)))
+                }
+                Word::Bf16 { low, .. } => {
+                    let high = match mask {
+                        0 => zero_half(arena),
+                        0x7fff => arena.abs(BF16, low),
+                        0xffff => low,
+                        _ => return Err(EvalError::SymbolicWord { lane }),
+                    };
+                    Word::Bf16 {
+                        low: zero_half(arena),
+                        high,
+                    }
+                }
+            };
+            registers.write_vgpr_word(lane, dst, word)
+        }
         // Integer bits only: a bf16 pair has no known bits to flip.
         SdwaOp::Xor32 => {
             let other = registers.read_src(arena, lane, src1)?;

@@ -506,6 +506,30 @@ fn lower_as_written(
             base,
             offset,
         ),
+        ("s_buffer_load_dword", [dst, rsrc, soffset, imm @ ..]) => lower_scalar_buffer_load(
+            sgpr(dst)
+                .map(ScalarLoadDst::Dword)
+                .ok_or("expected one destination SGPR")?,
+            rsrc,
+            soffset,
+            imm,
+        ),
+        ("s_buffer_load_dwordx2", [dst, rsrc, soffset, imm @ ..]) => lower_scalar_buffer_load(
+            sgprs(dst)
+                .map(ScalarLoadDst::Dwordx2)
+                .ok_or("expected an aligned SGPR destination pair")?,
+            rsrc,
+            soffset,
+            imm,
+        ),
+        ("s_buffer_load_dwordx4", [dst, rsrc, soffset, imm @ ..]) => lower_scalar_buffer_load(
+            sgprs(dst)
+                .map(ScalarLoadDst::Dwordx4)
+                .ok_or("expected an aligned four-SGPR destination")?,
+            rsrc,
+            soffset,
+            imm,
+        ),
         ("s_movreld_b32", [dst, src]) => Ok(MovRelative {
             dst: sgpr(dst).ok_or("expected a base SGPR")?,
             src: scalar_source(src).ok_or("expected an SGPR or a constant")?,
@@ -978,6 +1002,25 @@ fn lower_as_written(
                 src_c: mfma_src_c(dst, src_c)?,
             })
         }
+        ("v_mfma_f32_16x16x16_bf16", [dst, src_a, src_b, src_c]) => {
+            let dst =
+                lane_regs(dst).ok_or("expected an aligned four-VGPR or four-AGPR destination")?;
+            Ok(Mfma16x16x16Bf16 {
+                dst,
+                src_a: lane_regs(src_a).ok_or("expected an aligned two-register A source")?,
+                src_b: lane_regs(src_b).ok_or("expected an aligned two-register B source")?,
+                src_c: mfma_src_c(dst, src_c)?,
+            })
+        }
+        ("v_mfma_f32_16x16x32_fp8_fp8", [dst, a, b, c]) => {
+            let dst = lane_regs(dst).ok_or("expected four aligned destination registers")?;
+            Ok(Mfma16x16x32Fp8 {
+                dst,
+                src_a: vgprs(a).ok_or("expected 2 aligned VGPRs for A")?,
+                src_b: vgprs(b).ok_or("expected 2 aligned VGPRs for B")?,
+                src_c: mfma_src_c(dst, c)?,
+            })
+        }
         ("v_mfma_f32_32x32x16_f16", [dst, a, b, c]) => {
             let dst = lane_regs(dst).ok_or("expected sixteen aligned destination registers")?;
             Ok(Mfma32x32x16F16 {
@@ -1409,6 +1452,9 @@ fn lower_as_written(
         ("s_endpgm", []) => Ok(EndPgm),
         (
             "s_load_dword"
+            | "s_buffer_load_dword"
+            | "s_buffer_load_dwordx2"
+            | "s_buffer_load_dwordx4"
             | "s_load_dwordx2"
             | "s_load_dwordx4"
             | "s_load_dwordx8"
@@ -1462,6 +1508,8 @@ fn lower_as_written(
             | "v_mfma_f32_16x16x128_f8f6f4"
             | "v_mfma_f32_32x32x16_bf16"
             | "v_mfma_f32_16x16x32_bf16"
+            | "v_mfma_f32_16x16x16_bf16"
+            | "v_mfma_f32_16x16x32_fp8_fp8"
             | "v_cvt_pk_bf16_f32"
             | "v_permlane32_swap_b32_e32"
             | "v_permlane32_swap_b32_e64"
@@ -1552,6 +1600,29 @@ fn lower_scalar_load(
         dst,
         base: sgprs(base).ok_or("expected an aligned SGPR base pair")?,
         offset: immediate(offset, 0xfffff).ok_or("expected a nonnegative 20-bit byte offset")?,
+    })
+}
+
+/// The buffer offset of an `s_buffer_load`: an SGPR or a constant, and an optional `offset:`.
+fn lower_scalar_buffer_load(
+    dst: ScalarLoadDst,
+    rsrc: &Operand,
+    soffset: &Operand,
+    imm: &[Operand],
+) -> Result<LoweredInstr, &'static str> {
+    let imm_offset = match imm {
+        [] => 0,
+        [Operand::Offset(offset)] => u32::try_from(*offset)
+            .ok()
+            .filter(|&offset| offset <= 0xfffff)
+            .ok_or("expected a nonnegative 20-bit byte offset")?,
+        _ => return Err("unsupported operand count"),
+    };
+    Ok(LoweredInstr::ScalarBufferLoad {
+        dst,
+        rsrc: sgprs(rsrc).ok_or("expected an aligned four-SGPR buffer resource")?,
+        soffset: scalar_source(soffset).ok_or("expected an SGPR or a constant offset")?,
+        imm_offset,
     })
 }
 
@@ -1741,6 +1812,19 @@ fn lower_sdwa(op: ir::SdwaOp, operands: &[Operand]) -> Result<LoweredInstr, &'st
             Operand::Src0Sel(SdwaSel::Dword),
             Operand::Src1Sel(sel @ (SdwaSel::Word0 | SdwaSel::Word1)),
         ] => (swapped, half(sel)?, src1, src0),
+        // Only the result's low half reaches `dst`, and of a whole source that is its low half.
+        [
+            Operand::SdwaDstWord1,
+            Operand::SdwaDstUnusedPad,
+            Operand::Src0Sel(SdwaSel::Dword),
+            Operand::Src1Sel(sel),
+        ] if op == ir::SdwaOp::And32 => {
+            let half = match sel {
+                SdwaSel::Word1 => ir::WordHalf::High,
+                SdwaSel::Word0 | SdwaSel::Dword => ir::WordHalf::Low,
+            };
+            (ir::SdwaOp::AndToHigh32, half, src1, src0)
+        }
         _ => {
             return Err(
                 "expected dst_sel:DWORD dst_unused:UNUSED_PAD and one source selecting a half",

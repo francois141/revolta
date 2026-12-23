@@ -35,6 +35,19 @@ impl Word {
         }
     }
 
+    /// The word's four E4M3 values, lowest byte first: a quad's reals, or the values a concrete
+    /// word's bytes encode; `None` for a symbolic value, a pair, or a NaN byte.
+    pub fn e4m3_bytes(self, arena: &mut ExprArena) -> Option<[ExprId; 4]> {
+        match self {
+            Word::E4m3(bytes) => Some(bytes),
+            Word::Bf16 { .. } => None,
+            Word::Value(value) => {
+                let bits = u32::try_from(arena.as_int_const(value)?).ok()?;
+                e4m3_reals(arena, bits)
+            }
+        }
+    }
+
     /// The single value the word holds: its value, or the f32 a pair with a zero low half
     /// encodes, its high half widened (`v_lshlrev_b32 16` of a bf16). Revolta's reals have no
     /// signed zero, so a zero half is +0's bits.
@@ -54,6 +67,16 @@ impl Word {
             Word::Bf16 { low, high } => StoredValue::Pair(low, high),
         }
     }
+}
+
+/// The reals a concrete word's four E4M3 bytes encode, lowest byte first; `None` for a NaN byte.
+pub(crate) fn e4m3_reals(arena: &mut ExprArena, bits: u32) -> Option<[ExprId; 4]> {
+    let mut bytes = [None; 4];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        let code = u64::from((bits >> (8 * i)) & 0xff);
+        *byte = Some(encoding::constant(arena, FloatFormat::E4m3, code)?);
+    }
+    Some(bytes.map(|byte| byte.expect("every byte was decoded")))
 }
 
 /// Whether a bf16 half is the real 0.
