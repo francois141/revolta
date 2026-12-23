@@ -303,6 +303,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::CvtF32Fp8 { .. }
             | LoweredInstr::CvtPkF32Fp8 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
+            | LoweredInstr::CvtPkF16F32 { .. }
             | LoweredInstr::GlobalLoadUbyte { .. }
             | LoweredInstr::CvtPkBf16F32 { .. }
             | LoweredInstr::Permlane32Swap { .. }
@@ -718,6 +719,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::CvtF32Fp8 { .. }
             | LoweredInstr::CvtPkF32Fp8 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
+            | LoweredInstr::CvtPkF16F32 { .. }
             | LoweredInstr::GlobalLoadUbyte { .. }
             | LoweredInstr::CvtPkBf16F32 { .. }
             | LoweredInstr::DsRead { .. } => {
@@ -1039,7 +1041,7 @@ impl<'a> Interpreter<'a> {
                 registers.write_vgpr(lane, dst[0], a)?;
                 registers.write_vgpr(lane, dst[1], b)
             }
-            LoweredInstr::CvtPkRtzF16F32 { dst, srcs } => {
+            LoweredInstr::CvtPkRtzF16F32 { dst, srcs } | LoweredInstr::CvtPkF16F32 { dst, srcs } => {
                 let low = registers.read_f32(&mut self.arena, lane, srcs[0])?;
                 let high = registers.read_f32(&mut self.arena, lane, srcs[1])?;
                 registers.write_vgpr_word(lane, *dst, Word::pack_f16(&mut self.arena, low, high))

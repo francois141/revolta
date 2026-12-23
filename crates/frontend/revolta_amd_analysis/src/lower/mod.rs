@@ -1229,6 +1229,10 @@ fn lower_as_written(
             dst: single_vgpr(dst)?,
             srcs: [single_vgpr(a)?, single_vgpr(b)?],
         }),
+        ("v_cvt_pk_f16_f32", [dst, a, b]) => Ok(CvtPkF16F32 {
+            dst: single_vgpr(dst)?,
+            srcs: [single_vgpr(a)?, single_vgpr(b)?],
+        }),
         ("global_load_ubyte", [dst, vaddr, saddr, offset @ ..]) => Ok(GlobalLoadUbyte {
             dst: single_vgpr(dst)?,
             address: global_address(vaddr, saddr, offset)?,
