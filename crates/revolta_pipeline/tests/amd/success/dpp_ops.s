@@ -100,6 +100,38 @@ dpp_ops:
 	s_mov_b64 exec, s[4:5]
 	;;#ASMEND
 	global_store_dwordx2 v1, v[2:3], s[0:1] offset:60
+	v_mov_b32_e32 v3, 7
+	;;#ASMSTART
+	v_mov_b32_dpp v3, v4 row_newbcast:5 row_mask:0xf bank_mask:0xf
+	;;#ASMEND
+	global_store_dword v1, v3, s[0:1] offset:68
+	;;#ASMSTART
+	ds_swizzle_b32 v3, v4 offset:swizzle(BROADCAST,8,5)
+	s_waitcnt lgkmcnt(0)
+	;;#ASMEND
+	global_store_dword v1, v3, s[0:1] offset:72
+	;;#ASMSTART
+	ds_swizzle_b32 v3, v4 offset:swizzle(REVERSE,8)
+	s_waitcnt lgkmcnt(0)
+	;;#ASMEND
+	global_store_dword v1, v3, s[0:1] offset:76
+	;;#ASMSTART
+	ds_swizzle_b32 v3, v4 offset:swizzle(BITMASK_PERM,"01pip")
+	s_waitcnt lgkmcnt(0)
+	;;#ASMEND
+	global_store_dword v1, v3, s[0:1] offset:80
+	;;#ASMSTART
+	ds_swizzle_b32 v3, v4 offset:swizzle(QUAD_PERM,3,1,0,2)
+	s_waitcnt lgkmcnt(0)
+	;;#ASMEND
+	global_store_dword v1, v3, s[0:1] offset:84
+	v_lshrrev_b32_e32 v5, 6, v1
+	v_and_b32_e32 v5, -4, v5
+	;;#ASMSTART
+	ds_permute_b32 v3, v5, v4
+	s_waitcnt lgkmcnt(0)
+	;;#ASMEND
+	global_store_dword v1, v3, s[0:1] offset:88
 	s_endpgm
 	.section	.rodata,"a",@progbits
 	.p2align	6, 0x0
@@ -122,7 +154,7 @@ dpp_ops:
 		.amdhsa_system_sgpr_workgroup_id_z 0
 		.amdhsa_system_sgpr_workgroup_info 0
 		.amdhsa_system_vgpr_workitem_id 0
-		.amdhsa_next_free_vgpr 5
+		.amdhsa_next_free_vgpr 6
 		.amdhsa_next_free_sgpr 6
 		.amdhsa_accum_offset 8
 		.amdhsa_reserve_vcc 0
@@ -304,7 +336,7 @@ amdhsa.kernels:
     .symbol:         dpp_ops.kd
     .uniform_work_group_size: 1
     .uses_dynamic_stack: false
-    .vgpr_count:     5
+    .vgpr_count:     6
     .vgpr_spill_count: 0
     .wavefront_size: 64
 amdhsa.target:   'amdgcn-amd-amdhsa--gfx950:xnack-'

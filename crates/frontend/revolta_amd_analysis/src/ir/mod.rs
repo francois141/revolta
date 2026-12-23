@@ -6,7 +6,7 @@ use std::fmt;
 use id_collections::{IdVec, id_type};
 use revolta_expr::arithmetic::encoding::F8Format;
 
-pub use crate::frontend::ast::{DppSelect, MaskHalf};
+pub use crate::frontend::ast::{DppSelect, MaskHalf, SwizzlePattern};
 
 /// An instruction's position in its kernel body.
 #[id_type]
@@ -829,6 +829,14 @@ impl WordByte {
     }
 }
 
+/// Whether a lane's address in `ds_bpermute_b32` names the lane it reads (`Backward`), or in
+/// `ds_permute_b32` the lane it writes (`Forward`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermuteDirection {
+    Backward,
+    Forward,
+}
+
 /// What a DPP lane whose source lane is out of range or inactive does: keep its destination,
 /// or read 0 as its first source (`bound_ctrl:1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1594,16 +1602,17 @@ pub enum LoweredInstr {
         offset: u16,
         element: TransposeElement,
     },
-    /// `ds_swizzle_b32` in its swap mode: each active lane reads `src` of lane `lane ^ xor`,
-    /// an LDS lane exchange that accesses no LDS memory.
+    /// `ds_swizzle_b32`: each active lane reads `src` of the lane `pattern` selects, an LDS
+    /// lane exchange that accesses no LDS memory.
     DsSwizzle {
         dst: LaneReg,
         src: Vgpr,
-        xor: u8,
+        pattern: SwizzlePattern,
     },
-    /// Each lane reads `src` from the lane selected by its byte address plus `offset`;
-    /// `dst` and `src` are of one file.
-    DsBPermute {
+    /// A lane exchange in which each lane's byte address plus `offset` selects a lane: the lane
+    /// it reads `src` from, or the lane it writes its `src` to; `dst` and `src` are of one file.
+    DsPermute {
+        direction: PermuteDirection,
         dst: LaneReg,
         addr: Vgpr,
         src: LaneReg,
@@ -1750,7 +1759,14 @@ impl LoweredInstr {
             Self::BufferStore { .. } => "buffer_store",
             Self::DsWrite { .. } => "ds_write",
             Self::DsRead { .. } => "ds_read",
-            Self::DsBPermute { .. } => "ds_bpermute_b32",
+            Self::DsPermute {
+                direction: PermuteDirection::Backward,
+                ..
+            } => "ds_bpermute_b32",
+            Self::DsPermute {
+                direction: PermuteDirection::Forward,
+                ..
+            } => "ds_permute_b32",
             Self::DsSwizzle { .. } => "ds_swizzle_b32",
             Self::WaitCnt { .. } => "s_waitcnt",
             Self::Nop => "s_nop",

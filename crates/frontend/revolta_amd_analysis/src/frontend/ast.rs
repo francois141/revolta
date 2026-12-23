@@ -95,8 +95,8 @@ pub enum Operand {
     BankMask(u8),
     /// A branch target.
     Label(String),
-    /// `ds_swizzle_b32`'s `offset:swizzle(SWAP,n)`: each lane reads lane `lane ^ n`.
-    SwizzleSwap(u8),
+    /// `ds_swizzle_b32`'s `offset:swizzle(...)` lane pattern.
+    Swizzle(SwizzlePattern),
     /// A buffer instruction's `offen` flag: its address VGPR is a byte offset.
     Offen,
     /// A memory instruction's `off` in place of an address register.
@@ -162,6 +162,8 @@ pub enum DppSelect {
     RowHalfMirror,
     RowBcast15,
     RowBcast31,
+    /// `row_newbcast:n` (gfx90a and later): every lane of a row reads its row's lane `n`.
+    RowNewBcast(u8),
 }
 
 impl DppSelect {
@@ -181,6 +183,28 @@ impl DppSelect {
             Self::RowHalfMirror => Some((lane & !7) + 7 - lane % 8),
             Self::RowBcast15 => (lane >= 16).then(|| row - 1),
             Self::RowBcast31 => (lane >= 32).then_some(31),
+            Self::RowNewBcast(n) => Some(row + usize::from(n)),
+        }
+    }
+}
+
+/// The lane each lane of a `ds_swizzle_b32` reads (CDNA4 ISA §12.12, "DS_SWIZZLE_B32"): in its
+/// bit-mask mode lane `i` of each 32 lanes reads lane `((i & and) | or) ^ xor` of them, and in its
+/// quad mode the lane of its quad that `perm` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwizzlePattern {
+    BitMask { and: u8, or: u8, xor: u8 },
+    QuadPerm([u8; 4]),
+}
+
+impl SwizzlePattern {
+    pub fn source_lane(self, lane: usize) -> usize {
+        match self {
+            Self::BitMask { and, or, xor } => {
+                let in_half = ((lane % 32) & usize::from(and)) | usize::from(or);
+                (lane & !31) | (in_half ^ usize::from(xor))
+            }
+            Self::QuadPerm(perm) => (lane & !3) | usize::from(perm[lane % 4]),
         }
     }
 }

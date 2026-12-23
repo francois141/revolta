@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use super::ast::{
     CachePolicy, Counter, DppSelect, Instruction, Kernel, MaskHalf, Operand, RegFile, SdwaSel,
+    SwizzlePattern,
 };
 
 /// A statement's first word and the rest.
@@ -82,13 +83,12 @@ fn operand(text: &str) -> Option<Operand> {
     if text.starts_with(".L") {
         return Some(Operand::Label(text.into()));
     }
-    if let Some(n) = text
-        .strip_prefix("offset:swizzle(SWAP,")
+    if let Some(pattern) = text
+        .strip_prefix("offset:swizzle(")
         .and_then(|rest| rest.strip_suffix(')'))
-        .and_then(|n| n.parse::<u8>().ok())
-        .filter(|n| n.is_power_of_two() && *n <= 16)
+        .and_then(swizzle_pattern)
     {
-        return Some(Operand::SwizzleSwap(n));
+        return Some(Operand::Swizzle(pattern));
     }
     if let Some(operand) = dpp_operand(text) {
         return Some(operand);
@@ -196,6 +196,53 @@ fn register_index(text: &str) -> Option<u32> {
     })
 }
 
+/// A `ds_swizzle_b32` offset in the symbolic forms LLVM prints: `SWAP,n`, `REVERSE,n`,
+/// `BROADCAST,size,lane`, `QUAD_PERM,a,b,c,d`, or `BITMASK_PERM,"..."`, whose five characters
+/// force a lane bit to 0 or 1, or preserve (`p`) or invert (`i`) it, from bit 4 down.
+fn swizzle_pattern(text: &str) -> Option<SwizzlePattern> {
+    let (mode, args) = text.split_once(',')?;
+    let numbers = args
+        .split(',')
+        .map(|n| n.parse::<u8>().ok())
+        .collect::<Option<Vec<_>>>();
+    let bit_mask = |and, or, xor| Some(SwizzlePattern::BitMask { and, or, xor });
+    let group = |size: u8| size.is_power_of_two() && (2..=32).contains(&size);
+    match (mode, numbers.as_deref()) {
+        ("SWAP", Some(&[n])) if n.is_power_of_two() && n <= 16 => bit_mask(31, 0, n),
+        ("REVERSE", Some(&[size])) if group(size) => bit_mask(31, 0, size - 1),
+        ("BROADCAST", Some(&[size, lane])) if group(size) && lane < size => {
+            bit_mask(32 - size, lane, 0)
+        }
+        ("QUAD_PERM", Some(&[a, b, c, d])) if [a, b, c, d].iter().all(|&lane| lane < 4) => {
+            Some(SwizzlePattern::QuadPerm([a, b, c, d]))
+        }
+        ("BITMASK_PERM", None) => {
+            let bits: [u8; 5] = args
+                .strip_prefix('"')?
+                .strip_suffix('"')?
+                .as_bytes()
+                .try_into()
+                .ok()?;
+            let (mut and, mut or, mut xor) = (0, 0, 0);
+            for (position, bit) in bits.into_iter().enumerate() {
+                let mask = 1 << (4 - position);
+                match bit {
+                    b'0' => {}
+                    b'1' => or |= mask,
+                    b'p' => and |= mask,
+                    b'i' => {
+                        and |= mask;
+                        xor |= mask;
+                    }
+                    _ => return None,
+                }
+            }
+            bit_mask(and, or, xor)
+        }
+        _ => None,
+    }
+}
+
 fn dpp_operand(text: &str) -> Option<Operand> {
     let select = match text {
         "wave_shl:1" => DppSelect::WaveShl1,
@@ -223,6 +270,7 @@ fn dpp_operand(text: &str) -> Option<Operand> {
                     "row_shl" if (1..16).contains(&value) => DppSelect::RowShl(value),
                     "row_shr" if (1..16).contains(&value) => DppSelect::RowShr(value),
                     "row_ror" if (1..16).contains(&value) => DppSelect::RowRor(value),
+                    "row_newbcast" if value < 16 => DppSelect::RowNewBcast(value),
                     _ => return None,
                 }
             }

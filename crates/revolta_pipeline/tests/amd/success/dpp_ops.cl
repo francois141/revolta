@@ -8,6 +8,14 @@
     row[column] = moved; \
 } while (0)
 
+// Read `i + 100` from the lane a ds_swizzle pattern selects.
+#define SWIZZLE(pattern, column) do { \
+    unsigned moved; \
+    __asm__ volatile("ds_swizzle_b32 %0, %1 offset:swizzle(" pattern ")\n\t" \
+                     "s_waitcnt lgkmcnt(0)" : "=v"(moved) : "v"(i + 100)); \
+    row[column] = moved; \
+} while (0)
+
 __kernel void dpp_ops(__global unsigned *out) {
     unsigned i = __builtin_amdgcn_workitem_id_x();
     __global unsigned *row = out + 32 * i;
@@ -50,4 +58,17 @@ __kernel void dpp_ops(__global unsigned *out) {
         : "+v"(kept), "+v"(zeroed), "=&s"(saved) : "s"(odd), "v"(i + 100));
     row[15] = kept;
     row[16] = zeroed;
+
+    DPP_MOV("row_newbcast:5 row_mask:0xf bank_mask:0xf", 17);
+    SWIZZLE("BROADCAST,8,5", 18);
+    SWIZZLE("REVERSE,8", 19);
+    SWIZZLE("BITMASK_PERM,\"01pip\"", 20);
+    SWIZZLE("QUAD_PERM,3,1,0,2", 21);
+
+    // A forward permute writes lane i's value to lane i / 2: of its two writers the higher lane
+    // wins, and a lane no lane writes reads 0.
+    unsigned permuted;
+    __asm__ volatile("ds_permute_b32 %0, %1, %2\n\t"
+                     "s_waitcnt lgkmcnt(0)" : "=v"(permuted) : "v"((i >> 1) << 2), "v"(i + 100));
+    row[22] = permuted;
 }

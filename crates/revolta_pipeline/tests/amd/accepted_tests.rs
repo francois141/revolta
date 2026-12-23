@@ -455,8 +455,9 @@ fn the_large_lds_kernel_writes_its_expected_outputs() {
     );
 }
 
-// Test every DPP lane selection, bound_ctrl, the row and bank masks, a VOP2 operation and
-// inactive source lanes against the expected outputs in dpp_ops.out.
+// Test every DPP lane selection, bound_ctrl, the row and bank masks, a VOP2 operation,
+// inactive source lanes, the ds_swizzle lane patterns and a forward ds_permute against the
+// expected outputs in dpp_ops.out.
 #[test]
 fn the_dpp_ops_kernel_writes_its_expected_outputs() {
     common::amd::check_run(

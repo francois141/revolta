@@ -1427,27 +1427,32 @@ fn lower_as_written(
             ),
             address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
         }),
-        ("ds_swizzle_b32", [dst, src, Operand::SwizzleSwap(xor)]) => Ok(DsSwizzle {
+        ("ds_swizzle_b32", [dst, src, Operand::Swizzle(pattern)]) => Ok(DsSwizzle {
             dst: lane_reg(dst).ok_or("expected one destination VGPR or AGPR")?,
             src: vgpr(src).ok_or("expected one source VGPR")?,
-            xor: *xor,
+            pattern: *pattern,
         }),
-        ("ds_swizzle_b32", _) => Err("expected a swizzle in swap mode, offset:swizzle(SWAP,n)"),
-        ("ds_bpermute_b32", [dst, addr, src, modifiers @ ..]) => {
+        ("ds_swizzle_b32", _) => Err("expected a lane pattern, offset:swizzle(...)"),
+        ("ds_bpermute_b32" | "ds_permute_b32", [dst, addr, src, modifiers @ ..]) => {
             let (Some(dst), Some(src)) = (lane_reg(dst), lane_reg(src)) else {
                 return Err("expected one VGPR or AGPR destination and source");
             };
             if matches!(dst, LaneReg::Vgpr(_)) != matches!(src, LaneReg::Vgpr(_)) {
                 return Err("expected the source in the destination's register file");
             }
-            Ok(DsBPermute {
+            let direction = match opcode {
+                "ds_bpermute_b32" => ir::PermuteDirection::Backward,
+                _ => ir::PermuteDirection::Forward,
+            };
+            Ok(DsPermute {
+                direction,
                 dst,
                 addr: vgpr(addr).ok_or("expected one address VGPR")?,
                 src,
                 offset: lds_offset(modifiers)?,
             })
         }
-        ("ds_bpermute_b32", _) => Err("unsupported operand count"),
+        ("ds_bpermute_b32" | "ds_permute_b32", _) => Err("unsupported operand count"),
         (mnemonic, operands) if mnemonic.starts_with("ds_") => lower_ds(mnemonic, operands),
         ("s_waitcnt", operands) => lower_wait(operands),
         ("s_nop", [wait_states]) => {

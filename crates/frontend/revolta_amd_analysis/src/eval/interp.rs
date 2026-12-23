@@ -245,7 +245,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::DsWriteB16 { .. }
             | LoweredInstr::DsRead { .. }
             | LoweredInstr::DsReadTr { .. }
-            | LoweredInstr::DsBPermute { .. }
+            | LoweredInstr::DsPermute { .. }
             | LoweredInstr::DsSwizzle { .. } => {
                 self.reject_under_predicate(wave, instruction)?;
                 self.execute_ds(wave, pc, instruction)?;
@@ -662,15 +662,16 @@ impl<'a> Interpreter<'a> {
                 src,
                 half,
             } => self.ds_write_b16(wave, *addr, *offset, *src, *half),
-            LoweredInstr::DsSwizzle { dst, src, xor } => {
-                self.execute_ds_swizzle(wave, *dst, *src, *xor)
+            LoweredInstr::DsSwizzle { dst, src, pattern } => {
+                self.execute_ds_swizzle(wave, *dst, *src, *pattern)
             }
-            LoweredInstr::DsBPermute {
+            LoweredInstr::DsPermute {
+                direction,
                 dst,
                 addr,
                 src,
                 offset,
-            } => self.execute_ds_bpermute(wave, *dst, *addr, *src, *offset),
+            } => self.execute_ds_permute(wave, *direction, *dst, *addr, *src, *offset),
             // Only the active lanes run these instructions. An inactive lane keeps its registers
             // and accesses no memory (CDNA4 §3.3).
             LoweredInstr::BinOp { .. }
