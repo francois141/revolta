@@ -2,8 +2,8 @@
 ; and the wave waits until at most one of them is in flight.
 	.amdgcn_target "amdgcn-amd-amdhsa--gfx950:xnack-"
 	.text
-; The write, the read and the second write: the wait completes the first two, so the read's
-; register is ready.
+; The write, the read, a scalar load and the second write: LDS instructions return in order, so the
+; wait completes the first two and the read's register is ready.
 	.globl	partial_wait
 	.p2align	8
 	.type	partial_wait,@function
@@ -15,6 +15,7 @@ partial_wait:
 	s_waitcnt vmcnt(0)
 	ds_write_b32 v1, v2
 	ds_read_b32 v3, v1
+	s_load_dword s4, s[0:1], 0x0
 	ds_write_b32 v1, v2
 	s_waitcnt lgkmcnt(1)
 	global_store_dword v1, v3, s[2:3]
@@ -64,7 +65,7 @@ partial_wait:
 .Lfunc_end0:
 	.size	partial_wait, .Lfunc_end0-partial_wait
 
-; A scalar load in flight at the wait: it may be the one that has not returned.
+; The scalar load returns in any order, so the read may be the one that has not returned.
 	.globl	partial_wait_with_scalar_load
 	.p2align	8
 	.type	partial_wait_with_scalar_load,@function
