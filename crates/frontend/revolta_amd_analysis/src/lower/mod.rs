@@ -6,9 +6,12 @@ use std::fmt;
 use id_collections::IdVec;
 use revolta_expr::arithmetic::encoding::F8Format;
 
-use crate::frontend::ast::{Counter, Instruction, Kernel, MaskHalf, Operand, RegFile, SdwaSel};
+use crate::frontend::ast::{
+    CachePolicy, Counter, Instruction, Kernel, MaskHalf, Operand, RegFile, SdwaSel,
+};
 use crate::ir::{
-    self, Agpr, BranchCondition, BufferAddress, BufferImmOffset, BufferLoadDst, BufferStoreSrc,
+    self, Agpr, BranchCondition, BufferAddress, BufferAtomicAddData, BufferImmOffset,
+    BufferLoadDst, BufferStoreSrc,
     DsReadDst, DsWriteData, F64Op, F64Src, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId,
     LaneMask, LaneReg, LaneRegs, LdsAccesses, LoweredInstr, LoweredKernel, MfmaSrcC, ModifiedSrc,
     PackedF32Op, ScalarCmpOp, ScalarDst64, ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Src0, Vgpr,
@@ -216,7 +219,10 @@ fn lower_as_written(
 
     match (opcode, instruction.operands.as_slice()) {
         ("s_movk_i32", [dst, src]) => Ok(MovScalar32 {
-            dst: sgpr(dst).ok_or("expected one destination SGPR")?,
+            dst: match dst {
+                Operand::M0 => Sgpr::M0,
+                _ => sgpr(dst).ok_or("expected one destination SGPR or m0")?,
+            },
             src: ScalarSrc::Const(simm16(src).ok_or("expected a 16-bit integer")?),
         }),
         ("s_mov_b64", [dst, src]) => Ok(MovScalar64 {
@@ -543,6 +549,33 @@ fn lower_as_written(
             address: global_address(vaddr, saddr, offset)?,
             src: single_vgpr(src)?,
         }),
+        ("global_atomic_add", [dst, vaddr, src, saddr, modifiers @ ..])
+            if returns_pre_op_value(modifiers) =>
+        {
+            Ok(AtomicAddReturnU32 {
+                dst: single_vgpr(dst)?,
+                address: global_address(vaddr, saddr, modifiers)?,
+                src: single_vgpr(src)?,
+            })
+        }
+        ("buffer_atomic_add_f32", [src, vaddr, rsrc, soffset, modifiers @ ..]) => {
+            lower_buffer_atomic_add(BufferAtomicAddData::F32, [src, vaddr, rsrc, soffset], modifiers)
+        }
+        ("buffer_atomic_pk_add_bf16", [src, vaddr, rsrc, soffset, modifiers @ ..]) => {
+            lower_buffer_atomic_add(
+                BufferAtomicAddData::PkBf16,
+                [src, vaddr, rsrc, soffset],
+                modifiers,
+            )
+        }
+        // Invalidating a cache changes no value of a sequentially consistent memory.
+        ("buffer_inv", policy)
+            if policy
+                .iter()
+                .all(|bit| matches!(bit, Operand::CachePolicy(_))) =>
+        {
+            Ok(Nop)
+        }
         ("s_mov_b32", [dst, src]) => Ok(MovScalar32 {
             dst: match dst {
                 Operand::M0 => Sgpr::M0,
@@ -2634,6 +2667,26 @@ fn buffer_address(
         rsrc: sgprs(rsrc).ok_or("expected an aligned four-SGPR buffer resource")?,
         soffset,
         imm_offset,
+    })
+}
+
+/// gfx940 and later name the bit that makes an atomic return the word's previous value `sc0`.
+fn returns_pre_op_value(modifiers: &[Operand]) -> bool {
+    modifiers.contains(&Operand::CachePolicy(CachePolicy::Sc0))
+}
+
+/// Only the non-returning form: a returning one also writes its data register.
+fn lower_buffer_atomic_add(
+    data: fn(Vgpr) -> BufferAtomicAddData,
+    [src, vaddr, rsrc, soffset]: [&Operand; 4],
+    modifiers: &[Operand],
+) -> Result<LoweredInstr, &'static str> {
+    if returns_pre_op_value(modifiers) {
+        return Err("unsupported returning buffer atomic (sc0)");
+    }
+    Ok(LoweredInstr::BufferAtomicAdd {
+        data: data(vgpr(src).ok_or("expected one source VGPR")?),
+        address: buffer_address(vaddr, rsrc, soffset, modifiers)?,
     })
 }
 

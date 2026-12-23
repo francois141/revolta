@@ -26,6 +26,10 @@ pub enum ArrayKind {
     /// A read-only input of concrete words, one per `Element::Word` element: integer data
     /// such as counts and indices, which symbolic elements cannot address or divide.
     Integers(Arc<[u32]>),
+    /// Concrete words, one per `Element::Word` element, that the kernel may also store and
+    /// atomically add to, such as the flags and counters of a protocol between workgroups.
+    /// A workgroup reads its own concrete writes over these initial words.
+    Flags(Arc<[u32]>),
     Output(OutputType),
 }
 
@@ -104,6 +108,8 @@ pub(super) struct GlobalMemory {
     kernarg: (u64, Vec<u8>),
     /// Each workgroup's written output elements by address; a selected workgroup's run has one.
     written: Vec<BTreeMap<u64, ExprId>>,
+    /// Each workgroup's writes to `Flags` words by address.
+    flag_writes: Vec<BTreeMap<u64, u32>>,
     /// The workgroup a store applies to; `None` applies it to every workgroup.
     selected: Option<usize>,
 }
@@ -136,7 +142,7 @@ impl GlobalMemory {
                     "{label} holds bf16 reals, not u32 words"
                 )));
             }
-            if let ArrayKind::Integers(words) = &array.kind
+            if let ArrayKind::Integers(words) | ArrayKind::Flags(words) = &array.kind
                 && (array.element != Element::Word || words.len() as u64 != array.len)
             {
                 let label = array_label(array);
@@ -162,6 +168,7 @@ impl GlobalMemory {
             regions,
             kernarg: (kernarg.address, kernarg.bytes.to_vec()),
             written: vec![BTreeMap::new(); workgroups],
+            flag_writes: vec![BTreeMap::new(); workgroups],
             selected: None,
         })
     }
@@ -174,6 +181,10 @@ impl GlobalMemory {
             };
             if let ArrayKind::Integers(words) = &region.kind {
                 return Ok(Word::Value(arena.int(i64::from(words[index as usize]))));
+            }
+            if let ArrayKind::Flags(words) = &region.kind {
+                let word = self.flag_word(address, words[index as usize]);
+                return Ok(Word::Value(arena.int(i64::from(word))));
             }
             if region.kind == ArrayKind::Input {
                 return Ok(match region.element {
@@ -244,30 +255,114 @@ impl GlobalMemory {
         Ok(())
     }
 
-    // A non-returning atomic sum with a zero initial value. The selected CTA's
-    // contribution is independent of the order of additions over the reals.
+    // A non-returning atomic sum onto the value this workgroup stored to the word or, in an
+    // `AtomicSumF32` output, onto zero. The selected CTA's contribution is independent of the
+    // order of additions over the reals.
     pub fn atomic_add_f32(
         &mut self,
         arena: &mut ExprArena,
         address: u64,
         value: ExprId,
     ) -> Result<(), EvalError> {
-        use revolta_expr::symbolic_full::{Type, Width};
-        if self.written.len() != 1
-            || !self.regions.iter().any(|r| {
-                r.kind == ArrayKind::Output(OutputType::AtomicSumF32)
-                    && r.element_at(address).is_some()
-            })
-        {
+        let initially_zero = self.regions.iter().any(|r| {
+            r.kind == ArrayKind::Output(OutputType::AtomicSumF32) && r.element_at(address).is_some()
+        });
+        let stored_f32 = self.regions.iter().any(|r| {
+            r.kind == ArrayKind::Output(OutputType::F32)
+                && r.element == Element::Word
+                && r.element_at(address).is_some()
+        });
+        if !initially_zero && !stored_f32 {
             return Err(EvalError::GlobalWrite { address });
         }
-        self.written[0]
-            .entry(address)
-            .and_modify(|sum| {
-                *sum = arena.add(Type::Float(Width(32)), *sum, value);
-            })
-            .or_insert(value);
+        self.add_to_written(arena, address, value, initially_zero)
+    }
+
+    /// `atomic_add_f32` for the bf16 element at the 2-byte aligned `address`, onto the value
+    /// this workgroup stored to it.
+    pub fn atomic_add_bf16(
+        &mut self,
+        arena: &mut ExprArena,
+        address: u64,
+        value: ExprId,
+    ) -> Result<(), EvalError> {
+        let is_bf16_output = |region: &Region| {
+            matches!(region.kind, ArrayKind::Output(OutputType::F32))
+                && region.element == Element::Bf16
+                && region.index_of_element(address).is_some()
+        };
+        if !self.regions.iter().any(is_bf16_output) {
+            return Err(EvalError::GlobalWrite { address });
+        }
+        self.add_to_written(arena, address, value, false)
+    }
+
+    /// Add `value` to the single analyzed workgroup's written element at `address`, which
+    /// starts at zero when `initially_zero` and must otherwise have been stored.
+    fn add_to_written(
+        &mut self,
+        arena: &mut ExprArena,
+        address: u64,
+        value: ExprId,
+        initially_zero: bool,
+    ) -> Result<(), EvalError> {
+        use revolta_expr::symbolic_full::{Type, Width};
+        let [written] = self.written.as_mut_slice() else {
+            return Err(EvalError::GlobalWrite { address });
+        };
+        match written.get_mut(&address) {
+            Some(sum) => *sum = arena.add(Type::Float(Width(32)), *sum, value),
+            None if initially_zero => {
+                written.insert(address, value);
+            }
+            None => return Err(EvalError::AtomicAddToUnstoredOutput { address }),
+        }
         Ok(())
+    }
+
+    /// A `Flags` word as the analyzed workgroup last wrote it, or its initial value.
+    fn flag_word(&self, address: u64, initial: u32) -> u32 {
+        let written = self.flag_writes.get(self.selected.unwrap_or(0));
+        written
+            .and_then(|written| written.get(&address))
+            .copied()
+            .unwrap_or(initial)
+    }
+
+    fn is_flag(&self, address: u64) -> bool {
+        self.regions.iter().any(|region| {
+            matches!(region.kind, ArrayKind::Flags(_)) && region.element_at(address).is_some()
+        })
+    }
+
+    /// Store a concrete word to the `Flags` word at `address`.
+    fn store_flag(&mut self, address: u64, word: u32) {
+        let workgroups = match self.selected {
+            Some(workgroup) => workgroup..workgroup + 1,
+            None => 0..self.flag_writes.len(),
+        };
+        for workgroup in workgroups {
+            if let Some(written) = self.flag_writes.get_mut(workgroup) {
+                written.insert(address, word);
+            }
+        }
+    }
+
+    /// Add `addend` to the `Flags` word at `address`, wrapping, and return its previous value.
+    pub fn atomic_add_u32(&mut self, address: u64, addend: u32) -> Result<u32, EvalError> {
+        let initial = self
+            .regions
+            .iter()
+            .find_map(|region| match &region.kind {
+                ArrayKind::Flags(words) => region
+                    .element_at(address)
+                    .map(|index| words[index as usize]),
+                _ => None,
+            })
+            .ok_or(EvalError::GlobalWrite { address })?;
+        let previous = self.flag_word(address, initial);
+        self.store_flag(address, previous.wrapping_add(addend));
+        Ok(previous)
     }
 
     /// Interpret a stored word according to the output's elements and record their
@@ -278,6 +373,14 @@ impl GlobalMemory {
         word: Word,
         arena: &mut ExprArena,
     ) -> Result<(), EvalError> {
+        if self.is_flag(address) {
+            let flag = word
+                .value(arena)
+                .and_then(|value| concrete_word(arena, value))
+                .ok_or(EvalError::InvalidIntegerOutput { address })?;
+            self.store_flag(address, flag);
+            return Ok(());
+        }
         let (element, output_type) = self
             .regions
             .iter()

@@ -19,7 +19,9 @@
 //!
 //! Only `block`, the workgroup, is required; `workgroup` picks the analyzed workgroup of
 //! `grid`, (0, 0, 0) by default. An array holds 32-bit words or pairs of 16-bit reals.
-//! Symbolic inputs may also hold four E4M3 values per word. Outputs are read as reals.
+//! Symbolic inputs may also hold four E4M3 values per word. Outputs are read as reals. An
+//! `inout` array of integer `contents` holds flags and counters the kernel may also store and
+//! atomically add to.
 //! The parameters fill the argument buffer at `0x1000`
 //! as clang lays out kernel arguments, each at the next offset aligned to its size: a 64-bit
 //! array base (`ptr`), a 32-bit integer (`int`) or an f32 (`float`).
@@ -124,8 +126,17 @@ fn array(array: PlacedArray) -> Result<ArrayDef, String> {
         }
         (LaunchKind::In, None) => ArrayKind::Input,
         (LaunchKind::Out, _) => ArrayKind::Output(OutputType::F32),
-        (LaunchKind::Inout | LaunchKind::Index, _) => {
-            return Err(format!("array '{}' must be `in` or `out`", array.name));
+        (LaunchKind::Inout, Some(contents)) => {
+            ArrayKind::Flags(contents.into_iter().map(|bits| bits as u32).collect())
+        }
+        (LaunchKind::Inout, None) => {
+            return Err(format!(
+                "array '{}' is `inout`, which needs its initial integer `contents`",
+                array.name
+            ));
+        }
+        (LaunchKind::Index, _) => {
+            return Err(format!("array '{}' must be `in`, `out` or `inout`", array.name));
         }
     };
 

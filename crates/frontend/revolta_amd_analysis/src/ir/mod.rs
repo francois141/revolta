@@ -575,6 +575,15 @@ impl BufferStoreSrc {
     }
 }
 
+/// What a buffer atomic add adds to the word it addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BufferAtomicAddData {
+    /// One f32 (`buffer_atomic_add_f32`).
+    F32(Vgpr),
+    /// One bf16 per half of the word (`buffer_atomic_pk_add_bf16`).
+    PkBf16(Vgpr),
+}
+
 /// A global instruction's address in each lane: its base plus a signed 13-bit immediate byte
 /// offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1054,6 +1063,19 @@ pub enum LoweredInstr {
     AtomicAddF32 {
         address: GlobalAddress,
         src: Vgpr,
+    },
+    /// `global_atomic_add` with `sc0`: adds `src` to the 32-bit word at the address and
+    /// returns the word's previous value to `dst`, as a load `vmcnt` counts.
+    AtomicAddReturnU32 {
+        dst: Vgpr,
+        address: GlobalAddress,
+        src: Vgpr,
+    },
+    /// A non-returning atomic add to the buffer word each active lane addresses; a word out of
+    /// the buffer's range is dropped, as a store's is.
+    BufferAtomicAdd {
+        data: BufferAtomicAddData,
+        address: BufferAddress,
     },
     MovScalar32 {
         dst: Sgpr,
@@ -1664,6 +1686,15 @@ impl LoweredInstr {
             Self::SetGprIndex(None) => "s_set_gpr_idx_off",
             Self::Swap32(..) => "v_swap_b32",
             Self::AtomicAddF32 { .. } => "global_atomic_add_f32",
+            Self::AtomicAddReturnU32 { .. } => "global_atomic_add",
+            Self::BufferAtomicAdd {
+                data: BufferAtomicAddData::F32(_),
+                ..
+            } => "buffer_atomic_add_f32",
+            Self::BufferAtomicAdd {
+                data: BufferAtomicAddData::PkBf16(_),
+                ..
+            } => "buffer_atomic_pk_add_bf16",
             Self::MovScalar32 { .. } => "s_mov_b32",
             Self::MovScalar64 { .. } => "s_mov_b64",
             Self::ScalarUnary32 { op, .. } => op.name(),

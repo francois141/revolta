@@ -337,6 +337,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::PackedF32 { .. }
             | LoweredInstr::GlobalLoad { .. }
             | LoweredInstr::AtomicAddF32 { .. }
+            | LoweredInstr::AtomicAddReturnU32 { .. }
+            | LoweredInstr::BufferAtomicAdd { .. }
             | LoweredInstr::Swap32(..)
             | LoweredInstr::GlobalStore { .. }
             | LoweredInstr::ScratchLoad { .. }
@@ -709,6 +711,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::PackedF32 { .. }
             | LoweredInstr::GlobalLoad { .. }
             | LoweredInstr::AtomicAddF32 { .. }
+            | LoweredInstr::AtomicAddReturnU32 { .. }
+            | LoweredInstr::BufferAtomicAdd { .. }
             | LoweredInstr::Swap32(..)
             | LoweredInstr::GlobalStore { .. }
             | LoweredInstr::ScratchLoad { .. }
@@ -1296,6 +1300,20 @@ impl<'a> Interpreter<'a> {
                 let value = registers.read_f32(&mut self.arena, lane, *src)?;
                 self.global.atomic_add_f32(&mut self.arena, start, value)?;
                 registers.count_vm_store(lane);
+                Ok(())
+            }
+            LoweredInstr::AtomicAddReturnU32 { dst, address, src } => {
+                let start = registers.global_address(&self.arena, lane, *address)?;
+                let addend = registers.read_vgpr(&self.arena, lane, *src)?;
+                let addend =
+                    concrete_word(&self.arena, addend).ok_or(EvalError::SymbolicWord { lane })?;
+                let previous = self.global.atomic_add_u32(start, addend)?;
+                let previous = Word::Value(self.arena.int(i64::from(previous)));
+                registers.start_vector_load(lane, &[LaneReg::Vgpr(*dst)], &[previous], LoadCounter::Vm)
+            }
+            LoweredInstr::BufferAtomicAdd { data, address } => {
+                self.buffer_atomic_add(wave, lane, *address, *data)?;
+                self.waves[wave].registers.count_vm_store(lane);
                 Ok(())
             }
             LoweredInstr::GlobalStore { src, address } => {
