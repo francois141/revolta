@@ -73,6 +73,32 @@ fn amd_bf16_mfma_matmul_matches_its_specification() {
 }
 
 #[test]
+fn amd_fp8_mfma_matmul_matches_its_specification() {
+    let [m, n, k] = [16, 16, 128];
+    let arrays = [
+        ("A", A_BASE, m * k, ArrayKind::Input, Element::E4m3),
+        ("B", B_BASE, n * k, ArrayKind::Input, Element::E4m3),
+        ("C", C_BASE, m * n, ArrayKind::Output(F32), Element::Word),
+    ]
+    .map(|(name, base, len, kind, element)| ArrayDef {
+        name: name.into(),
+        base,
+        len,
+        kind,
+        element,
+    });
+    let verdict = check_kernel_spec(
+        "mfma_fp8_matmul",
+        64,
+        &arrays,
+        None,
+        "matmul_transposed",
+        &[("M", m), ("N", n), ("K", k)],
+    );
+    assert_eq!(verdict.unwrap(), CanonicalCoverage::Full { total: 256 });
+}
+
+#[test]
 fn amd_softmax_matches_specification_and_refutes_wrong_row_width() {
     let arrays = [
         ("input", A_BASE, ArrayKind::Input),
