@@ -110,6 +110,11 @@ pub enum EvalError {
     },
     /// A lane exchange that needs every lane active ran with some inactive.
     InactiveLanes,
+    /// An active lane of a lane swap has an inactive partner.
+    InactiveSwapPartner {
+        lane: usize,
+        partner: usize,
+    },
     /// A VGPR pair read as an f64 holds neither one f64 value nor two concrete words.
     InvalidF64Vgpr {
         lane: usize,
@@ -306,6 +311,10 @@ impl fmt::Display for EvalError {
                     "the lane exchange requires every lane of the wave to be active"
                 )
             }
+            Self::InactiveSwapPartner { lane, partner } => write!(
+                f,
+                "lane {lane} swaps with lane {partner}, which is inactive"
+            ),
             Self::InvalidF64Vgpr { lane, reg } => write!(
                 f,
                 "VGPR pair at v{} in lane {lane} holds neither an f64 value nor two concrete words",
