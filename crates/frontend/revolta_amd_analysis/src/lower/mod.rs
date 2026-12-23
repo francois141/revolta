@@ -2756,17 +2756,20 @@ fn lower_wait(operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
     if operands.is_empty() {
         return Err("expected vmcnt(n) or lgkmcnt(n)");
     }
+    const NO_VM_WAIT: u64 = 63;
+    const NO_LGKM_WAIT: u64 = 15;
+
     let (mut vmcnt, mut lgkmcnt) = (None, None);
     for operand in operands {
         let (slot, value) = match operand {
             Operand::Wait {
                 counter: Counter::Vm,
                 value,
-            } if *value <= 63 => (&mut vmcnt, *value),
+            } if *value <= NO_VM_WAIT => (&mut vmcnt, *value),
             Operand::Wait {
                 counter: Counter::Lgkm,
                 value,
-            } if *value <= 15 => (&mut lgkmcnt, *value),
+            } if *value <= NO_LGKM_WAIT => (&mut lgkmcnt, *value),
             // No modeled instruction issues an export, so the counter is always zero.
             Operand::Wait {
                 counter: Counter::Exp,
@@ -2774,9 +2777,19 @@ fn lower_wait(operands: &[Operand]) -> Result<LoweredInstr, &'static str> {
             } if *value <= 7 => continue,
             _ => return Err("unsupported wait counter or value"),
         };
-        if slot.replace(value as u8).is_some() {
+        if slot.replace(value).is_some() {
             return Err("duplicate wait counter");
         }
     }
-    Ok(LoweredInstr::WaitCnt { vmcnt, lgkmcnt })
+
+    // A counter at its largest value encodes the absence of a wait on it.
+    let waited = |count: Option<u64>, no_wait| {
+        count
+            .filter(|&count| count != no_wait)
+            .map(|count| count as u8)
+    };
+    Ok(LoweredInstr::WaitCnt {
+        vmcnt: waited(vmcnt, NO_VM_WAIT),
+        lgkmcnt: waited(lgkmcnt, NO_LGKM_WAIT),
+    })
 }
