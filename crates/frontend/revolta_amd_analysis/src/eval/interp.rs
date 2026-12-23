@@ -262,6 +262,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::MovScalar64 { .. }
             | LoweredInstr::ScalarUnary32 { .. }
             | LoweredInstr::ScalarBitCount64 { .. }
+            | LoweredInstr::ScalarFindBit64 { .. }
             | LoweredInstr::ScalarBitSet32 { .. }
             | LoweredInstr::ScalarOp32 { .. }
             | LoweredInstr::ScalarOp64 { .. }
@@ -422,6 +423,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::MovScalar64 { .. }
             | LoweredInstr::ScalarUnary32 { .. }
             | LoweredInstr::ScalarBitCount64 { .. }
+            | LoweredInstr::ScalarFindBit64 { .. }
             | LoweredInstr::ScalarBitSet32 { .. }
             | LoweredInstr::ScalarOp32 { .. }
             | LoweredInstr::ScalarOp64 { .. }

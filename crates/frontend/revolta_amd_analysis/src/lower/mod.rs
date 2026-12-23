@@ -220,6 +220,16 @@ fn lower_as_written(
             dst: sgpr(dst).ok_or("expected one destination SGPR")?,
             src: scalar_source64(src)?,
         }),
+        ("s_ff1_i32_b64", [dst, src]) => Ok(ScalarFindBit64 {
+            dst: sgpr(dst).ok_or("expected one destination SGPR")?,
+            src: scalar_source64(src)?,
+        }),
+        ("s_ff1_i32_b32", [dst, src]) => {
+            lower_scalar_unary32(ir::ScalarUnaryOp32::Ff1B32, dst, src)
+        }
+        ("s_flbit_i32_b32", [dst, src]) => {
+            lower_scalar_unary32(ir::ScalarUnaryOp32::FlbitB32, dst, src)
+        }
         (mnemonic @ ("s_bitset0_b32" | "s_bitset1_b32"), [dst, bit]) => Ok(ScalarBitSet32 {
             dst: sgpr(dst).ok_or("expected one destination SGPR")?,
             bit: scalar_source(bit).ok_or("expected an SGPR or a 32-bit constant bit index")?,

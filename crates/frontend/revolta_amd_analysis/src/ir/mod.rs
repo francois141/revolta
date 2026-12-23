@@ -647,6 +647,10 @@ pub enum ScalarUnaryOp32 {
     AbsI32,
     /// The source's 32 bits in reverse order; SCC is unchanged.
     BRevB32,
+    /// The index of the lowest set bit, or -1 for zero; SCC is unchanged.
+    Ff1B32,
+    /// The number of zero bits above the highest set bit, or -1 for zero; SCC is unchanged.
+    FlbitB32,
 }
 
 impl ScalarUnaryOp32 {
@@ -654,6 +658,8 @@ impl ScalarUnaryOp32 {
         match self {
             Self::AbsI32 => "s_abs_i32",
             Self::BRevB32 => "s_brev_b32",
+            Self::Ff1B32 => "s_ff1_i32_b32",
+            Self::FlbitB32 => "s_flbit_i32_b32",
         }
     }
 }
@@ -1015,6 +1021,11 @@ pub enum LoweredInstr {
     },
     /// `dst` = the number of set bits of a 64-bit source; SCC is whether it is nonzero.
     ScalarBitCount64 {
+        dst: Sgpr,
+        src: ScalarSrc64,
+    },
+    /// `dst` = the index of a 64-bit source's lowest set bit, or -1 for zero, leaving SCC.
+    ScalarFindBit64 {
         dst: Sgpr,
         src: ScalarSrc64,
     },
@@ -1544,6 +1555,7 @@ impl LoweredInstr {
             Self::MovScalar64 { .. } => "s_mov_b64",
             Self::ScalarUnary32 { op, .. } => op.name(),
             Self::ScalarBitCount64 { .. } => "s_bcnt1_i32_b64",
+            Self::ScalarFindBit64 { .. } => "s_ff1_i32_b64",
             Self::ScalarBitSet32 { value, .. } => {
                 if *value {
                     "s_bitset1_b32"

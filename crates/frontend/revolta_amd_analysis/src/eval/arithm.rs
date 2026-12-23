@@ -718,6 +718,22 @@ fn fold_concrete_words<const N: usize>(
     Ok(arena.int(i64::from(op(words))))
 }
 
+/// The index of the lowest set bit, or -1 for zero.
+pub(super) fn lowest_set_bit(value: u64) -> u32 {
+    match value {
+        0 => u32::MAX,
+        _ => value.trailing_zeros(),
+    }
+}
+
+/// The number of zero bits above the highest set bit, or -1 for zero.
+pub(super) fn zeros_above_highest_bit(word: u32) -> u32 {
+    match word {
+        0 => u32::MAX,
+        _ => word.leading_zeros(),
+    }
+}
+
 fn mul_u24(a: u32, b: u32) -> u64 {
     u64::from(a & 0xff_ffff) * u64::from(b & 0xff_ffff)
 }
