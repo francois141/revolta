@@ -29,7 +29,7 @@ impl Interpreter<'_> {
                 .into_iter()
                 .flat_map(|(_, destination)| destination.regs())
                 .collect(),
-            LoweredInstr::DsReadTrB16 { dst, .. } => dst.regs().to_vec(),
+            LoweredInstr::DsReadTr { dst, .. } => dst.regs().to_vec(),
             LoweredInstr::DsWrite { .. } | LoweredInstr::DsWriteB16 { .. } => Vec::new(),
             _ => unreachable!("only DS instructions are issued to the LDS"),
         };

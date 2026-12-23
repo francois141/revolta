@@ -941,7 +941,8 @@ pub(super) fn evaluate_ldexp_f32(
 }
 
 /// `v_cvt_pk_{fp8,bf8}_f32` in `lane`: `dst`'s word with `half` replaced by the sources'
-/// `format` codes.
+/// `format` values. Constants pack into a concrete word as codes. An E4M3 conversion of a
+/// symbolic f32 keeps its real exactly, as `v_cvt_pk_bf16_f32` keeps its rounding.
 pub(super) fn evaluate_cvt_pk_f8_f32(
     arena: &mut ExprArena,
     registers: &WaveRegisters,
@@ -950,26 +951,66 @@ pub(super) fn evaluate_cvt_pk_f8_f32(
     dst: Vgpr,
     srcs: [Src0; 2],
     half: WordHalf,
-) -> Result<ExprId, EvalError> {
-    let mut codes = [0; 2];
-    for (code, src) in codes.iter_mut().zip(srcs) {
-        let value = registers.read_f32_src0(arena, lane, src)?;
-        let ExprNode::RealConst(real) = arena.value_node(value) else {
-            return Err(EvalError::UnmodeledFp8 { lane });
-        };
-        let bits = FloatFormat::from(format)
-            .encode(real)
-            .ok_or(EvalError::UnmodeledFp8 { lane })?;
-        *code = u8::try_from(bits).expect("an fp8 code is one byte");
-    }
-    let old = registers.read_vgpr(arena, lane, dst)?;
-    let old = word_bits(arena, old).ok_or(EvalError::SymbolicWord { lane })?;
-    let packed = u32::from(codes[0]) | (u32::from(codes[1]) << 8);
-    let word = match half {
-        WordHalf::Low => (old & 0xffff_0000) | packed,
-        WordHalf::High => (old & 0x0000_ffff) | (packed << 16),
+) -> Result<Word, EvalError> {
+    let values = [
+        registers.read_f32_src0(arena, lane, srcs[0])?,
+        registers.read_f32_src0(arena, lane, srcs[1])?,
+    ];
+    let old = match registers.read_vgpr_word(lane, dst) {
+        Err(EvalError::UninitializedVgpr { .. }) => None,
+        old => Some(old?),
     };
-    Ok(arena.int(i64::from(word)))
+    let constants = values.map(|value| match arena.value_node(value) {
+        ExprNode::RealConst(real) => Some(real.clone()),
+        _ => None,
+    });
+    let old_bits = match old {
+        Some(Word::Value(value)) => word_bits(arena, value),
+        _ => None,
+    };
+    if let ([Some(low), Some(high)], Some(old_bits)) = (constants, old_bits) {
+        let mut codes = [0u32; 2];
+        for (code, real) in codes.iter_mut().zip([low, high]) {
+            let bits = FloatFormat::from(format)
+                .encode(&real)
+                .ok_or(EvalError::UnmodeledFp8 { lane })?;
+            *code = u32::try_from(bits).expect("an fp8 code is one byte");
+        }
+        let packed = codes[0] | (codes[1] << 8);
+        let word = match half {
+            WordHalf::Low => (old_bits & 0xffff_0000) | packed,
+            WordHalf::High => (old_bits & 0x0000_ffff) | (packed << 16),
+        };
+        return Ok(Word::Value(arena.int(i64::from(word))));
+    }
+    if format != F8Format::E4m3 {
+        return Err(EvalError::UnmodeledFp8 { lane });
+    }
+    let mut bytes = kept_e4m3_bytes(arena, old);
+    let first = match half {
+        WordHalf::Low => 0,
+        WordHalf::High => 2,
+    };
+    bytes[first..first + 2].copy_from_slice(&values);
+    Ok(Word::E4m3(bytes))
+}
+
+/// The E4M3 bytes a conversion into half of `old` keeps: its own bytes, the reals a concrete
+/// word's bytes encode, or undefined values for an unwritten word, a word whose bits are
+/// unknown, or a NaN byte.
+fn kept_e4m3_bytes(arena: &mut ExprArena, old: Option<Word>) -> [ExprId; 4] {
+    let bits = match old {
+        Some(Word::E4m3(bytes)) => return bytes,
+        Some(Word::Value(value)) => concrete_word(arena, value),
+        Some(Word::Bf16 { .. }) | None => None,
+    };
+    std::array::from_fn(|i| {
+        bits.and_then(|bits| {
+            let code = u64::from((bits >> (8 * i)) & 0xff);
+            revolta_expr::arithmetic::encoding::constant(arena, FloatFormat::E4m3, code)
+        })
+        .unwrap_or_else(|| arena.undefined())
+    })
 }
 
 /// A register's 32 bits: a concrete word, or a constant real that is exactly an f32.

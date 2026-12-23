@@ -13,7 +13,7 @@ use super::declarations::declare_orders;
 use crate::ir::{
     Addend64, BranchCondition, BufferLoadDst, CarryOp, DppBound, DppControl, DppOp, DsReadDst,
     DsWriteData, InstrId, LaneMask, LaneReg, LaneRegs, LdsAccesses, LoweredInstr, LoweredKernel,
-    ModifiedSrc, Sgpr, Signedness, Vgpr, Vop3Src, WordHalf,
+    ModifiedSrc, Sgpr, Signedness, TransposeElement, Vgpr, Vop3Src, WordHalf,
 };
 
 use super::EvalError;
@@ -29,9 +29,7 @@ use super::global::{ArrayDef, GlobalMemory, OutputArrays, OutputConflict};
 use super::launch::{WorkgroupLaunch, grid_workgroups, initialize_waves, vary_workgroup_ids};
 use super::lds::{Lds, LdsLaneAccess, LdsRace};
 use super::mfma::{
-    execute_mfma_16x16x4_f32, execute_mfma_16x16x32_bf16, execute_mfma_16x16x128_fp8,
-    execute_mfma_32x32x16_bf16, execute_mfma_32x32x16_f16, execute_mfma_32x32x64_fp8,
-    execute_mfma_scale_16x16x128_fp8,
+    execute_mfma_16x16x128_fp8, execute_mfma_16x16x32_bf16, execute_mfma_16x16x4_f32, execute_mfma_32x32x16_bf16, execute_mfma_32x32x16_f16, execute_mfma_32x32x64_fp8, execute_mfma_scale_16x16x128_fp8, execute_mfma_scale_32x32x64_fp8,
 };
 use super::scalar::KernargBuffer;
 use super::wave::{
@@ -246,7 +244,7 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::DsWrite { .. }
             | LoweredInstr::DsWriteB16 { .. }
             | LoweredInstr::DsRead { .. }
-            | LoweredInstr::DsReadTrB16 { .. }
+            | LoweredInstr::DsReadTr { .. }
             | LoweredInstr::DsBPermute { .. }
             | LoweredInstr::DsSwizzle { .. } => {
                 self.reject_under_predicate(wave, instruction)?;
@@ -291,6 +289,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Mfma16x16x32Bf16 { .. }
             | LoweredInstr::Mfma16x16x128Fp8 { .. }
             | LoweredInstr::MfmaScale16x16x128Fp8 { .. }
+            | LoweredInstr::MfmaScale32x32x64Fp8 { .. }
             | LoweredInstr::Dot2F32F16 { .. }
             | LoweredInstr::FmaMix { .. }
             | LoweredInstr::MaxPkF16 { .. }
@@ -532,6 +531,21 @@ impl<'a> Interpreter<'a> {
                 *src_c,
                 *scales,
             ),
+            LoweredInstr::MfmaScale32x32x64Fp8 {
+                dst,
+                src_a,
+                src_b,
+                src_c,
+                scales,
+            } => execute_mfma_scale_32x32x64_fp8(
+                &mut self.arena,
+                &mut self.waves[wave].registers,
+                *dst,
+                *src_a,
+                *src_b,
+                *src_c,
+                *scales,
+            ),
             LoweredInstr::Mfma32x32x16F16 {
                 dst,
                 src_a,
@@ -604,9 +618,12 @@ impl<'a> Interpreter<'a> {
                 src1,
                 carry_in,
             } => self.execute_carry_op(wave, *op, *dst, *carry_out, *src0, *src1, *carry_in),
-            LoweredInstr::DsReadTrB16 { dst, addr, offset } => {
-                self.ds_read_tr_b16(wave, *dst, *addr, *offset)
-            }
+            LoweredInstr::DsReadTr {
+                dst,
+                addr,
+                offset,
+                element,
+            } => self.ds_read_tr(wave, *dst, *addr, *offset, *element),
             LoweredInstr::DsWrite { addr, accesses } => self.ds_write(wave, *addr, *accesses),
             LoweredInstr::DsWriteB16 {
                 addr,
@@ -1173,7 +1190,7 @@ impl<'a> Interpreter<'a> {
                     *srcs,
                     *half,
                 )?;
-                registers.write_vgpr(lane, *dst, result)
+                registers.write_vgpr_word(lane, *dst, result)
             }
             LoweredInstr::FmacF32 { dst, src0, src1 } => {
                 let a = registers.read_f32_src0(&mut self.arena, lane, *src0)?;
@@ -1401,15 +1418,16 @@ impl<'a> Interpreter<'a> {
         )
     }
 
-    /// `ds_read_b64_tr_b16`: each lane receives four bf16 elements, transposed within its group
-    /// of 16 lanes, as two pairs in `dst`. The lane mapping is that of Triton's and FlyDSL's CDNA4
-    /// backends; the ISA requires every lane active.
-    fn ds_read_tr_b16(
+    /// `ds_read_b64_tr_b8` and `ds_read_b64_tr_b16`: each lane receives eight bytes of
+    /// `element`s, transposed within its group of 16 lanes, as two words in `dst`. The lane
+    /// mapping is that of Triton's and FlyDSL's CDNA4 backends; the ISA requires every lane active.
+    fn ds_read_tr(
         &mut self,
         wave: WaveId,
         dst: LaneRegs<2>,
         addr: Vgpr,
         offset: u16,
+        element: TransposeElement,
     ) -> Result<(), EvalError> {
         if self.waves[wave].exec != u64::MAX {
             return Err(EvalError::InactiveLanes);
@@ -1420,21 +1438,39 @@ impl<'a> Interpreter<'a> {
 
         let mut loaded = Vec::with_capacity(64);
         for lane in 0..64 {
-            // Element `e` is the `lane % 4`th 16-bit element at its source lane's address.
-            let mut read_element = |e: usize| {
-                let source = transpose_source_lane(lane, e);
-                let address = addresses[source] + 2 * (lane % 4) as u64;
-                self.lds.read_bf16(&mut self.arena, address, lane)
+            let address = |e: usize| {
+                let (source, byte) = transpose_source(element, lane, e);
+                addresses[source] + byte
             };
-            let first = Word::Bf16 {
-                low: read_element(0)?,
-                high: read_element(1)?,
+            let words = match element {
+                TransposeElement::B8 => {
+                    let mut bytes = [self.arena.undefined(); 8];
+                    for (e, byte) in bytes.iter_mut().enumerate() {
+                        *byte = self.lds.read_e4m3(&mut self.arena, address(e), lane)?;
+                    }
+                    let [low, high] = [0, 4].map(|first| {
+                        Word::E4m3(std::array::from_fn(|i| bytes[first + i]))
+                    });
+                    [low, high]
+                }
+                TransposeElement::B16 => {
+                    let mut halves = [self.arena.undefined(); 4];
+                    for (e, half) in halves.iter_mut().enumerate() {
+                        *half = self.lds.read_bf16(&mut self.arena, address(e), lane)?;
+                    }
+                    [
+                        Word::Bf16 {
+                            low: halves[0],
+                            high: halves[1],
+                        },
+                        Word::Bf16 {
+                            low: halves[2],
+                            high: halves[3],
+                        },
+                    ]
+                }
             };
-            let second = Word::Bf16 {
-                low: read_element(2)?,
-                high: read_element(3)?,
-            };
-            loaded.push([first, second]);
+            loaded.push(words);
         }
 
         let registers = &mut self.waves[wave].registers;
@@ -1568,10 +1604,16 @@ impl<'a> Interpreter<'a> {
     }
 }
 
-/// The lane whose address supplies element `e` of `lane` in `ds_read_b64_tr_b16`: lane
-/// `4 * e + (lane % 16) / 4` of `lane`'s group of 16.
-fn transpose_source_lane(lane: usize, e: usize) -> usize {
-    16 * (lane / 16) + 4 * e + (lane % 16) / 4
+/// The lane whose address supplies element `e` of `lane` in a transposing read, and the
+/// element's byte offset there. With `n` elements in a lane's eight bytes, it is lane
+/// `16 / n * e + (lane % 16) / n` of `lane`'s group of 16, at its `lane % n`th element.
+fn transpose_source(element: TransposeElement, lane: usize, e: usize) -> (usize, u64) {
+    let (per_lane, bytes) = match element {
+        TransposeElement::B8 => (8, 1),
+        TransposeElement::B16 => (4, 2),
+    };
+    let source = 16 * (lane / 16) + 16 / per_lane * e + (lane % 16) / per_lane;
+    (source, (bytes * (lane % per_lane)) as u64)
 }
 
 /// A word's high half as a bf16 real: a pair's, a concrete word's bits, a word select's per

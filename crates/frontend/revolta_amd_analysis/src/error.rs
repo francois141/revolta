@@ -100,6 +100,10 @@ pub enum EvalError {
     NotBf16 {
         lane: usize,
     },
+    /// An instruction that reads E4M3 bytes read a word whose bits are unknown, or a NaN byte.
+    NotE4m3 {
+        lane: usize,
+    },
     /// A store of a word that is not two bf16 halves to a bf16 output.
     InvalidBf16Output {
         address: u64,
@@ -282,6 +286,10 @@ impl fmt::Display for EvalError {
             Self::NotBf16 { lane } => write!(
                 f,
                 "lane {lane} reads bf16 halves from a symbolic word, whose bits are unknown"
+            ),
+            Self::NotE4m3 { lane } => write!(
+                f,
+                "lane {lane} reads E4M3 bytes from a word whose bits are unknown or encode a NaN"
             ),
             Self::InvalidBf16Output { address } => write!(
                 f,

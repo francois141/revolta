@@ -2,7 +2,7 @@ use revolta_expr::symbolic_full::{ExprArena, ExprId, Real, Type, Width};
 
 use super::{
     EvalError, LaneRegs, MfmaSrcC, Vgpr, WaveRegisters, Word, concrete_word, read_accumulator32,
-    read_fp8_wave,
+    read_fp8_wave, require_unit_scales,
 };
 use crate::eval::word::is_zero_half;
 
@@ -49,6 +49,19 @@ pub(in crate::eval) fn execute_mfma_32x32x64_fp8(
     let a = read_fp8_wave(arena, registers, src_a)?;
     let b = read_fp8_wave(arena, registers, src_b)?;
     accumulate(arena, registers, dst, &a, &b, src_c)
+}
+
+pub(in crate::eval) fn execute_mfma_scale_32x32x64_fp8(
+    arena: &mut ExprArena,
+    registers: &mut WaveRegisters,
+    dst: LaneRegs<16>,
+    src_a: [Vgpr; 8],
+    src_b: [Vgpr; 8],
+    src_c: MfmaSrcC<16>,
+    scales: [Vgpr; 2],
+) -> Result<(), EvalError> {
+    require_unit_scales(arena, registers, scales)?;
+    execute_mfma_32x32x64_fp8(arena, registers, dst, src_a, src_b, src_c)
 }
 
 /// The lane and accumulator register holding `C[i][j]` or `D[i][j]`.

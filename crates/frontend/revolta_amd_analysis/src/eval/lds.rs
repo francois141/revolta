@@ -4,12 +4,13 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use revolta_expr::arithmetic::encoding::{self, FloatFormat};
 use revolta_expr::symbolic_full::{ExprArena, ExprId};
 
 use crate::ir::InstrId;
 
 use super::EvalError;
-use super::wave::WaveId;
+use super::wave::{WaveId, concrete_word};
 use super::word::Word;
 
 /// One lane's access of an LDS word: the wave and lane that issued it, at instruction `pc`.
@@ -164,5 +165,26 @@ impl Lds {
         let word = self.read(word_address, 1)?[0];
         let [low, high] = word.bf16_halves(arena).ok_or(EvalError::NotBf16 { lane })?;
         Ok(if address == word_address { low } else { high })
+    }
+
+    /// The E4M3 byte at `address`: a byte of an E4M3 word, or the real a concrete word's byte
+    /// encodes. `lane` names the reader for an error.
+    pub(super) fn read_e4m3(
+        &self,
+        arena: &mut ExprArena,
+        address: u64,
+        lane: usize,
+    ) -> Result<ExprId, EvalError> {
+        let index = (address % 4) as usize;
+        match self.read(address - address % 4, 1)?[0] {
+            Word::E4m3(bytes) => Ok(bytes[index]),
+            Word::Value(value) => {
+                let bits = concrete_word(arena, value).ok_or(EvalError::NotE4m3 { lane })?;
+                let byte = (bits >> (8 * index)) & 0xff;
+                encoding::constant(arena, FloatFormat::E4m3, u64::from(byte))
+                    .ok_or(EvalError::NotE4m3 { lane })
+            }
+            Word::Bf16 { .. } => Err(EvalError::NotE4m3 { lane }),
+        }
     }
 }
