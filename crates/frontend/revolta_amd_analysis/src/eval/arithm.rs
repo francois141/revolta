@@ -794,6 +794,16 @@ pub(super) fn evaluate_unary_op(
         UnaryOp::RsqF32 => arena.rsqrt(F32, a),
         UnaryOp::RndneF32 => arena.round_even(F32, a),
         UnaryOp::TruncF32 => arena.trunc(F32, a),
+        UnaryOp::FloorF32 => arena.floor(F32, a),
+        UnaryOp::CeilF32 => {
+            let negated = arena.neg(F32, a);
+            let floor = arena.floor(F32, negated);
+            arena.neg(F32, floor)
+        }
+        UnaryOp::FractF32 => {
+            let floor = arena.floor(F32, a);
+            arena.sub(F32, a, floor)
+        }
         UnaryOp::FrexpMantF32 => match arena.as_f64(a) {
             Some(value) => {
                 let (mantissa, _) = exponent::frexp(value);
@@ -941,6 +951,9 @@ fn unary_operand_type(op: UnaryOp) -> OperandType {
         | UnaryOp::RsqF32
         | UnaryOp::RndneF32
         | UnaryOp::TruncF32
+        | UnaryOp::FloorF32
+        | UnaryOp::CeilF32
+        | UnaryOp::FractF32
         | UnaryOp::FrexpMantF32
         | UnaryOp::FrexpExpI32F32 => OperandType::F32,
     }
