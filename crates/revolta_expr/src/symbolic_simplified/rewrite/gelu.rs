@@ -50,7 +50,9 @@ fn tanh_form(m: Matcher, id: ExprId) -> Option<(ExprId, ExprId, i32)> {
                 return None;
             };
             either(p, q, |half_x, t| {
-                m.same(half_x, c).then_some((m.halved(half_x)?, m.tanh(t)?))
+                let exponent = m.tanh(t)?;
+                let x = m.halved(half_x)?;
+                m.same(half_x, c).then_some((x, exponent))
             })
         })?,
         _ => return None,
@@ -99,7 +101,8 @@ fn x_tanh_plus_x(m: Matcher, id: ExprId) -> Option<(ExprId, ExprId)> {
             return None;
         };
         either(p, q, |same_x, t| {
-            m.same(same_x, x).then_some((x, m.tanh(t)?))
+            let exponent = m.tanh(t)?;
+            m.same(same_x, x).then_some((x, exponent))
         })
     })
 }

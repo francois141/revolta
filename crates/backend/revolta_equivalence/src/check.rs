@@ -377,14 +377,16 @@ fn run_equivalence_check(
     let ref_arena = rewritten_ref.as_ref().unwrap_or(&reference.arena);
     let opt_arena = rewritten_opt.as_ref().unwrap_or(&optimized.arena);
 
-    let expr_pairs: Vec<(ExprId, ExprId)> = paired
-        .ref_exprs
-        .iter()
-        .copied()
-        .zip(paired.opt_exprs.iter().copied())
-        .collect();
     let group_start = Instant::now();
-    let reps = representatives(ref_arena, opt_arena, &expr_pairs);
+    let reps = representatives(
+        ref_arena,
+        opt_arena,
+        paired
+            .ref_exprs
+            .iter()
+            .copied()
+            .zip(paired.opt_exprs.iter().copied()),
+    );
     let group_time = group_start.elapsed();
     let rep_slots: Vec<usize> = (0..paired.elements.len())
         .filter(|&slot| reps[slot] == slot)

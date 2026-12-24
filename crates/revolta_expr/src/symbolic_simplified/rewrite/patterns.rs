@@ -141,6 +141,13 @@ impl<'a> Matcher<'a> {
     /// no node, so its `tanh` holds two equal exponentials and each `x` is a node of its own.
     /// Iterative, and each pair compared once, so deep or shared operands cost their size.
     pub(super) fn same(self, a: ExprId, b: ExprId) -> bool {
+        if a == b {
+            return true;
+        }
+        if std::mem::discriminant(self.node(a)) != std::mem::discriminant(self.node(b)) {
+            return false;
+        }
+
         let mut pending = vec![(a, b)];
         let mut compared = HashSet::new();
 

@@ -34,7 +34,7 @@ pub fn rewrite_activations(arena: &ExprArena, roots: &mut [ExprId]) -> Option<Ex
             continue;
         }
 
-        let updated = rebuild_children(&mut arena, id, |child| rewrites.resolve(child));
+        let updated = rewrites.rebuild_children(&mut arena, id);
         let target = match_rewrite(&mut arena, updated).unwrap_or(updated);
 
         if target != id {
@@ -97,23 +97,6 @@ fn match_rewrite(arena: &mut Cow<'_, ExprArena>, id: ExprId) -> Option<ExprId> {
     None
 }
 
-fn rebuild_children(
-    arena: &mut Cow<'_, ExprArena>,
-    id: ExprId,
-    resolve: impl Fn(ExprId) -> ExprId,
-) -> ExprId {
-    let mut changed = false;
-    arena
-        .node(id)
-        .for_each_child(|child| changed |= resolve(child) != child);
-
-    if changed {
-        arena.to_mut().rebuild(id, resolve)
-    } else {
-        id
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NodeState {
     Unreached,
@@ -147,6 +130,22 @@ impl RewriteMap {
         Self {
             states,
             replacements: HashMap::new(),
+        }
+    }
+
+    fn rebuild_children(&self, arena: &mut Cow<'_, ExprArena>, id: ExprId) -> ExprId {
+        if self.replacements.is_empty() {
+            return id;
+        }
+        let mut changed = false;
+        arena
+            .node(id)
+            .for_each_child(|c| changed |= self.states[c] == NodeState::Replaced);
+
+        if changed {
+            arena.to_mut().rebuild(id, |child| self.resolve(child))
+        } else {
+            id
         }
     }
 

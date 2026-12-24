@@ -1,6 +1,14 @@
 //! `ExprArena`'s constructors, each folding constants eagerly and exactly.
 
+use std::collections::HashMap;
+
 use super::node::{ExprArena, ExprId, ExprNode, NanError, Real, RealRepr, StringId, SymbolId};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum FiniteFact {
+    Finite,
+    Positive,
+}
 
 impl ExprArena {
     // -----------------------------------------------------------------
@@ -676,48 +684,53 @@ impl ExprArena {
     /// value, a positive finite constant, or a sum, product or maximum of such terms (a
     /// maximum needs one positive side and a finite other).
     fn is_positive(&self, id: ExprId) -> bool {
-        match self.node(id) {
-            ExprNode::IntConst(v) => *v > 0,
-            ExprNode::RealConst(real) => !real.is_infinite() && real.is_positive(),
-            ExprNode::Exp(x) => self.is_finite(*x),
-            ExprNode::Abs(x) => self.is_positive(*x),
-            ExprNode::Add(x, y) | ExprNode::Mul(x, y) => {
-                self.is_positive(*x) && self.is_positive(*y)
-            }
-            ExprNode::Max(x, y) => {
-                (self.is_positive(*x) && self.is_finite(*y))
-                    || (self.is_positive(*y) && self.is_finite(*x))
-            }
-            _ => false,
-        }
+        self.proves(id, FiniteFact::Positive)
     }
 
     /// Whether `id` is finite in every execution: built only from finite constants and the
     /// launch's real unknowns (inputs, parameters, fresh symbols) by operations that keep reals
     /// finite. Division, logarithms and undefined values may not be, so they answer `false`.
     fn is_finite(&self, id: ExprId) -> bool {
-        let mut seen = std::collections::HashSet::new();
-        let mut pending = vec![id];
-        while let Some(id) = pending.pop() {
-            if !seen.insert(id) {
-                continue;
-            }
-            match self.node(id) {
-                ExprNode::IntConst(_)
-                | ExprNode::Symbol(_)
-                | ExprNode::ParamSymbol(_)
-                | ExprNode::InputElement { .. } => {}
-                ExprNode::RealConst(real) if !real.is_infinite() => {}
-                ExprNode::Neg(x) | ExprNode::Abs(x) | ExprNode::Exp(x) => pending.push(*x),
-                ExprNode::Add(x, y)
-                | ExprNode::Sub(x, y)
-                | ExprNode::Mul(x, y)
-                | ExprNode::Max(x, y)
-                | ExprNode::Min(x, y) => pending.extend([*x, *y]),
-                _ => return false,
+        self.proves(id, FiniteFact::Finite)
+    }
+
+    /// Walk the DAG in postorder to check whether `root` satisfies `required` in every execution.
+    fn proves(&self, root: ExprId, required: FiniteFact) -> bool {
+        use ExprNode::*;
+        use FiniteFact::{Finite, Positive};
+        type Goal = (ExprId, FiniteFact);
+
+        let step = |(id, need): Goal, facts: &HashMap<Goal, bool>| -> Result<bool, Goal> {
+            let ask = |c: ExprId, f: FiniteFact| facts.get(&(c, f)).copied().ok_or((c, f));
+            Ok(match (need, self.node(id)) {
+                (Finite, IntConst(_) | Symbol(_) | ParamSymbol(_) | InputElement { .. }) => true,
+                (Positive, IntConst(v)) => *v > 0,
+                (Finite, RealConst(r)) => !r.is_infinite(),
+                (Positive, RealConst(r)) => !r.is_infinite() && r.is_positive(),
+                (Finite, Neg(x) | Abs(x) | Exp(x)) | (Positive, Exp(x)) => ask(*x, Finite)?,
+                (Positive, Abs(x)) => ask(*x, Positive)?,
+                (Finite, Add(x, y) | Sub(x, y) | Mul(x, y) | Max(x, y) | Min(x, y))
+                | (Positive, Add(x, y) | Mul(x, y)) => ask(*x, need)? && ask(*y, need)?,
+                (Positive, Max(x, y)) => {
+                    (ask(*x, Positive)? && ask(*y, Finite)?)
+                        || (ask(*y, Positive)? && ask(*x, Finite)?)
+                }
+                _ => false,
+            })
+        };
+
+        let mut facts = HashMap::new();
+        let mut stack = vec![(root, required)];
+        while let Some(&goal) = stack.last() {
+            match step(goal, &facts) {
+                Ok(proven) => {
+                    facts.insert(goal, proven);
+                    stack.pop();
+                }
+                Err(subgoal) => stack.push(subgoal),
             }
         }
-        true
+        facts[&(root, required)]
     }
 
     // =================================================================

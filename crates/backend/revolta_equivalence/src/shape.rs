@@ -5,8 +5,6 @@
 //! element is its verdict on all of them, and each group is solved once.
 
 use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::mem::{Discriminant, discriminant};
 
 use revolta_expr::{ExprArena, ExprId, ExprNode, Real, SymbolRef};
@@ -71,38 +69,23 @@ fn shape<'a>(
     tokens
 }
 
-fn fingerprint(tokens: &[Token]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    tokens.hash(&mut hasher);
-    hasher.finish()
-}
-
 /// For each element, the position of the first element stating the same equivalence
 /// (its own position when it is the first).
 pub(crate) fn representatives(
     reference: &ExprArena,
     optimized: &ExprArena,
-    elements: &[(ExprId, ExprId)],
+    elements: impl IntoIterator<Item = (ExprId, ExprId)>,
 ) -> Vec<usize> {
-    let mut by_fingerprint: HashMap<u64, Vec<usize>> = HashMap::new();
-    let mut representatives = Vec::with_capacity(elements.len());
+    let mut first = HashMap::new();
 
-    for (position, &(r, o)) in elements.iter().enumerate() {
-        let tokens = shape((reference, r), (optimized, o));
-        let candidates = by_fingerprint.entry(fingerprint(&tokens)).or_default();
-
-        let found = candidates.iter().copied().find(|&candidate| {
-            let (cr, co) = elements[candidate];
-            shape((reference, cr), (optimized, co)) == tokens
-        });
-
-        representatives.push(found.unwrap_or_else(|| {
-            candidates.push(position);
-            position
-        }));
-    }
-
-    representatives
+    elements
+        .into_iter()
+        .enumerate()
+        .map(|(position, (r, o))| {
+            let tokens = shape((reference, r), (optimized, o));
+            *first.entry(tokens).or_insert(position)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -136,6 +119,6 @@ mod tests {
         };
 
         let elements = [first, renamed, collapsed, aliased];
-        assert_eq!(representatives(&arena, &arena, &elements), [0, 0, 2, 0]);
+        assert_eq!(representatives(&arena, &arena, elements), [0, 0, 2, 0]);
     }
 }
