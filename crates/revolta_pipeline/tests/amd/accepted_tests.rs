@@ -401,6 +401,19 @@ fn the_sdwa_forms_kernel_writes_its_expected_outputs() {
     );
 }
 
+// Test that a buffer load or store of four dwords is range-checked per dword: a dword past the
+// end loads 0 or is dropped, against the expected outputs in buffer_components.out.
+#[test]
+fn the_buffer_components_kernel_writes_its_expected_outputs() {
+    common::amd::check_run(
+        "success/buffer_components",
+        &[
+            array("a", 0x10000, ArrayKind::Input),
+            array_of("out", 0x20000, 62 * 4 + 2, ArrayKind::Output(F32)),
+        ],
+    );
+}
+
 // Test that selects clamping against a constant are the max or min of their sources, against
 // the expected outputs in clamp_ops.out.
 #[test]

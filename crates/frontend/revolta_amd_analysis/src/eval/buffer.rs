@@ -20,6 +20,20 @@ struct BufferResource {
     size: u64,
 }
 
+impl BufferResource {
+    /// Where the `access_size` bytes at `offset` lie; an element past the end in part is outside.
+    fn locate(&self, offset: u64, access_size: u64) -> Result<BufferRange, EvalError> {
+        if offset + access_size > self.size {
+            return Ok(BufferRange::Outside);
+        }
+        let start = self
+            .base
+            .checked_add(offset)
+            .ok_or(EvalError::AddressOverflow)?;
+        Ok(BufferRange::Inside(start))
+    }
+}
+
 /// Where a lane's access lies relative to the buffer.
 enum BufferRange {
     /// The global address of its first byte.
@@ -59,26 +73,50 @@ impl Interpreter<'_> {
         })
     }
 
-    /// Locate an access of `word_count` words for `lane`. A partial overlap is an error: hardware checks
-    /// it per access or per word depending on the generation, which this model avoids relying on.
-    fn buffer_range(
+    /// Locate each of the `word_count` words `lane` accesses: a dword load or store of several
+    /// words is range-checked per word (CDNA4 ISA §9.1.5.1). A word of such an access that
+    /// straddles the buffer's end is an error, as the manual leaves it open.
+    fn buffer_words_ranges(
         &self,
         wave: WaveId,
         lane: usize,
         address: BufferAddress,
         word_count: u64,
-    ) -> Result<BufferRange, EvalError> {
-        self.buffer_byte_range(wave, lane, address, 4 * word_count)
+    ) -> Result<Vec<BufferRange>, EvalError> {
+        let (resource, start) = self.buffer_offset(wave, lane, address)?;
+
+        (0..word_count)
+            .map(|index| {
+                let offset = start + 4 * index;
+                if word_count > 1 && offset < resource.size && offset + 4 > resource.size {
+                    return Err(EvalError::PartialBufferAccess {
+                        buffer_offset: offset,
+                    });
+                }
+                resource.locate(offset, 4)
+            })
+            .collect()
     }
 
-    /// `buffer_range` for an access of `access_size` bytes.
-    fn buffer_byte_range(
+    /// Locate an access of one element of at most a word, `access_size` bytes.
+    fn buffer_element_range(
         &self,
         wave: WaveId,
         lane: usize,
         address: BufferAddress,
         access_size: u64,
     ) -> Result<BufferRange, EvalError> {
+        let (resource, offset) = self.buffer_offset(wave, lane, address)?;
+        resource.locate(offset, access_size)
+    }
+
+    /// The resource of `lane`'s access and the access's byte offset into it.
+    fn buffer_offset(
+        &self,
+        wave: WaveId,
+        lane: usize,
+        address: BufferAddress,
+    ) -> Result<(BufferResource, u64), EvalError> {
         let resource = self.buffer_resource(wave, address.rsrc)?;
         let registers = &self.waves[wave].registers;
         let vgpr_offset = match address.vgpr_offset {
@@ -89,22 +127,9 @@ impl Interpreter<'_> {
             ScalarSrc::Sgpr(reg) => registers.read_sgpr_word(&self.arena, reg)?,
             ScalarSrc::Const(bits) => bits,
         };
-        let buffer_offset =
-            u64::from(vgpr_offset) + u64::from(soffset) + address.imm_offset.bytes();
-        let buffer_end = buffer_offset + access_size;
 
-        if buffer_end <= resource.size {
-            let start = resource
-                .base
-                .checked_add(buffer_offset)
-                .ok_or(EvalError::AddressOverflow)?;
-            Ok(BufferRange::Inside(start))
-        } else if buffer_offset >= resource.size || access_size <= 4 {
-            // One word past the end is out of range under either check.
-            Ok(BufferRange::Outside)
-        } else {
-            Err(EvalError::PartialBufferAccess { buffer_offset })
-        }
+        let offset = u64::from(vgpr_offset) + u64::from(soffset) + address.imm_offset.bytes();
+        Ok((resource, offset))
     }
 
     /// The `count` words of the buffer `rsrc` describes from byte `offset`, each word past its
@@ -147,7 +172,7 @@ impl Interpreter<'_> {
         address: BufferAddress,
         dst: LaneReg,
     ) -> Result<(), EvalError> {
-        let value = match self.buffer_byte_range(wave, lane, address, 2)? {
+        let value = match self.buffer_element_range(wave, lane, address, 2)? {
             BufferRange::Outside => Word::Value(self.arena.int(0)),
             BufferRange::Inside(start) => load_ushort(&self.global, &mut self.arena, lane, start)?,
         };
@@ -179,15 +204,13 @@ impl Interpreter<'_> {
         address: BufferAddress,
         word_count: u64,
     ) -> Result<Vec<Word>, EvalError> {
-        match self.buffer_range(wave, lane, address, word_count)? {
-            BufferRange::Inside(start) => (0..word_count)
-                .map(|word_index| {
-                    self.global
-                        .load_dword(start + 4 * word_index, &mut self.arena)
-                })
-                .collect(),
-            BufferRange::Outside => Ok(vec![Word::Value(self.arena.int(0)); word_count as usize]),
-        }
+        self.buffer_words_ranges(wave, lane, address, word_count)?
+            .into_iter()
+            .map(|range| match range {
+                BufferRange::Inside(start) => self.global.load_dword(start, &mut self.arena),
+                BufferRange::Outside => Ok(Word::Value(self.arena.int(0))),
+            })
+            .collect()
     }
 
     /// The LDS byte address of `lane`'s words in a load to LDS: `M0[17:0]` plus the immediate
@@ -232,7 +255,7 @@ impl Interpreter<'_> {
         address: BufferAddress,
         src: LaneReg,
     ) -> Result<(), EvalError> {
-        let BufferRange::Inside(start) = self.buffer_byte_range(wave, lane, address, 2)? else {
+        let BufferRange::Inside(start) = self.buffer_element_range(wave, lane, address, 2)? else {
             return Ok(());
         };
         let word = self.waves[wave].registers.read_lane_word(lane, src)?;
@@ -242,7 +265,7 @@ impl Interpreter<'_> {
         self.global.store_bf16(start, low)
     }
 
-    /// Store the word of each register of `src`; a store outside the buffer is dropped.
+    /// Store the word of each register of `src`; a word outside the buffer is dropped.
     pub(super) fn buffer_store(
         &mut self,
         wave: WaveId,
@@ -251,14 +274,12 @@ impl Interpreter<'_> {
         src: &[LaneReg],
     ) -> Result<(), EvalError> {
         let word_count = src.len() as u64;
-        let range = self.buffer_range(wave, lane, address, word_count)?;
-        let start = match range {
-            BufferRange::Inside(start) => start,
-            BufferRange::Outside => return Ok(()),
-        };
+        let ranges = self.buffer_words_ranges(wave, lane, address, word_count)?;
 
-        for (word_index, &reg) in src.iter().enumerate() {
-            let word_address = start + 4 * word_index as u64;
+        for (range, &reg) in ranges.into_iter().zip(src) {
+            let BufferRange::Inside(word_address) = range else {
+                continue;
+            };
             let value = self.waves[wave].registers.read_lane_word(lane, reg)?;
             self.global
                 .store_dword(word_address, value, &mut self.arena)?;
@@ -274,7 +295,7 @@ impl Interpreter<'_> {
         address: BufferAddress,
         data: BufferAtomicAddData,
     ) -> Result<(), EvalError> {
-        let start = match self.buffer_range(wave, lane, address, 1)? {
+        let start = match self.buffer_element_range(wave, lane, address, 4)? {
             BufferRange::Inside(start) => start,
             BufferRange::Outside => return Ok(()),
         };
