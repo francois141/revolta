@@ -1360,7 +1360,8 @@ impl<'a> Interpreter<'a> {
         }
     }
 
-    /// `lane`'s byte address: its address VGPR plus `offset`.
+    /// `lane`'s byte address: its address VGPR plus `offset` modulo 2^32, as compilers fold
+    /// offsets onto negative bases.
     pub(super) fn lds_address(
         &self,
         wave: WaveId,
@@ -1370,7 +1371,7 @@ impl<'a> Interpreter<'a> {
     ) -> Result<u64, EvalError> {
         let registers = &self.waves[wave].registers;
         let base = registers.read_concrete_address_vgpr(&self.arena, lane, address_reg)?;
-        Ok(u64::from(base) + u64::from(offset))
+        Ok(u64::from(base.wrapping_add(offset)))
     }
 
     /// Store every active lane's accesses, lane after lane and each lane's in order. Two lanes
