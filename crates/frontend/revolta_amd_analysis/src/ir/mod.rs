@@ -1648,7 +1648,7 @@ pub enum LoweredInstr {
     },
     CvtF32F16 {
         dst: Vgpr,
-        src: Vgpr,
+        src: ModifiedSrc<Vgpr>,
         half: WordHalf,
     },
     CvtF16F32 {

@@ -1157,11 +1157,13 @@ fn lower_as_written(
         (opcode, operands) if let Some((op, mode, encoding)) = f16_binary::decode(opcode) => {
             f16_binary::lower(op, mode, encoding, operands)
         }
-        ("v_cvt_f32_f16", [dst, src]) => Ok(CvtF32F16 {
-            dst: single_vgpr(dst)?,
-            src: single_vgpr(src)?,
-            half: ir::WordHalf::Low,
-        }),
+        ("v_cvt_f32_f16" | "v_cvt_f32_f16_e32" | "v_cvt_f32_f16_e64", [dst, src]) => {
+            Ok(CvtF32F16 {
+                dst: single_vgpr(dst)?,
+                src: with_modifiers(src, vgpr).ok_or("expected one VGPR")?,
+                half: ir::WordHalf::Low,
+            })
+        }
         (
             "v_cvt_f32_f16_sdwa",
             [
@@ -1173,10 +1175,10 @@ fn lower_as_written(
             ],
         ) => Ok(CvtF32F16 {
             dst: single_vgpr(dst)?,
-            src: single_vgpr(src)?,
+            src: with_modifiers(src, vgpr).ok_or("expected one VGPR")?,
             half: ir::WordHalf::High,
         }),
-        ("v_cvt_f16_f32", [dst, src])
+        ("v_cvt_f16_f32" | "v_cvt_f16_f32_e32" | "v_cvt_f16_f32_e64", [dst, src])
         | (
             "v_cvt_f16_f32_sdwa",
             [
