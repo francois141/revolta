@@ -12,6 +12,7 @@
 //!   "tile_sizes": {"pmax": 64},
 //!   "nc_version": 3,
 //!   "write_after_write": "ordered",
+//!   "cores": 2,
 //!   "trace": {"file": "/repo/src/pkg/kernel.py", "search_path": ["/repo/src"],
 //!             "host_stubs": ["torch"]}
 //! }
@@ -19,13 +20,14 @@
 //!
 //! `trace` runs `file` under CPython (`frontend::trace`) instead of parsing the source, so
 //! give it only trusted code. `write_after_write` is `OrderingPolicy`'s choice, `unordered`
-//! by default.
+//! by default. `cores` launches a traced kernel on that many cores, 1 by default.
 //!
 //! Every key is optional: without `shapes`, the kernel's own `assert param.shape == (...)`
 //! statements give its parameters' shapes, so a self-describing kernel needs no launch at all.
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -52,6 +54,8 @@ pub struct TrainiumAnalysisConfig {
     pub tile_sizes: TileSizes,
     pub nc_version: NcVersion,
     pub policy: OrderingPolicy,
+    /// The cores a traced kernel runs on.
+    pub cores: NonZeroU32,
     /// How to trace the kernel under CPython; none parses its source.
     pub trace: Option<TraceSource>,
 }
@@ -115,6 +119,7 @@ impl Default for TrainiumAnalysisConfig {
             tile_sizes: TileSizes::HARDWARE,
             nc_version: NcVersion::default(),
             policy: OrderingPolicy::BASELINE,
+            cores: NonZeroU32::MIN,
             trace: None,
         }
     }
@@ -142,6 +147,7 @@ struct RawLaunch {
     tile_sizes: BTreeMap<String, u64>,
     nc_version: Option<u32>,
     write_after_write: Option<RawWriteAfterWrite>,
+    cores: Option<NonZeroU32>,
     trace: Option<TraceSource>,
 }
 
@@ -178,6 +184,11 @@ impl TrainiumAnalysisConfig {
             Some(RawWriteAfterWrite::Ordered) => WriteAfterWrite::Ordered,
         };
 
+        let cores = raw.cores.unwrap_or(NonZeroU32::MIN);
+        if cores > NonZeroU32::MIN && raw.trace.is_none() {
+            return Err("`cores` needs `trace`: only a traced kernel runs on several".into());
+        }
+
         Ok(Self {
             shapes: raw.shapes.into_iter().collect(),
             dtypes: raw.dtypes.into_iter().collect(),
@@ -189,6 +200,7 @@ impl TrainiumAnalysisConfig {
                 write_after_write,
                 ..OrderingPolicy::BASELINE
             },
+            cores,
             trace: raw.trace,
         })
     }
@@ -203,7 +215,7 @@ impl TrainiumAnalysisConfig {
         let tracer = Tracer::from_env().stubbing(&stubs);
 
         self.with_call(&self.shapes, |call| {
-            tracer.trace(&trace.file, &trace.search_path, name, call)
+            tracer.trace_cores(&trace.file, &trace.search_path, name, call, self.cores)
         })
         .map_err(LoadError::Trace)
     }
