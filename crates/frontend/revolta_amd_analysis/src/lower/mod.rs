@@ -1506,6 +1506,9 @@ fn lower_as_written(
             })
         }
         ("ds_bpermute_b32" | "ds_permute_b32", _) => Err("unsupported operand count"),
+        (mnemonic, operands) if let Some((op, result)) = lds_atomic_opcode(mnemonic) => {
+            lower_lds_atomic(op, result, operands)
+        }
         (mnemonic, operands) if mnemonic.starts_with("ds_") => lower_ds(mnemonic, operands),
         ("s_waitcnt", operands) => lower_wait(operands),
         ("s_nop", [wait_states]) => {
@@ -2762,6 +2765,59 @@ fn ds_opcode(mnemonic: &str) -> Option<(DsDirection, DsAccessCount, DsWidth)> {
         _ => return None,
     };
     Some((direction, count, width))
+}
+
+#[derive(Debug, Clone, Copy)]
+enum AtomicResult {
+    Discarded,
+    Returned,
+}
+
+/// `ds_<op>_<type>` and its returning form `ds_<op>_rtn_<type>`.
+fn lds_atomic_opcode(mnemonic: &str) -> Option<(ir::LdsAtomicOp, AtomicResult)> {
+    use ir::LdsAtomicOp;
+    let rest = mnemonic.strip_prefix("ds_")?;
+    let (op, ty, result) = match rest.split_once("_rtn_") {
+        Some((op, ty)) => (op, ty, AtomicResult::Returned),
+        None => {
+            let (op, ty) = rest.split_once('_')?;
+            (op, ty, AtomicResult::Discarded)
+        }
+    };
+
+    let op = match (op, ty) {
+        ("add", "u32") => LdsAtomicOp::AddU32,
+        ("min", "i32") => LdsAtomicOp::MinI32,
+        ("max", "i32") => LdsAtomicOp::MaxI32,
+        ("min", "u32") => LdsAtomicOp::MinU32,
+        ("max", "u32") => LdsAtomicOp::MaxU32,
+        ("and", "b32") => LdsAtomicOp::And32,
+        ("or", "b32") => LdsAtomicOp::Or32,
+        ("xor", "b32") => LdsAtomicOp::Xor32,
+        _ => return None,
+    };
+    Some((op, result))
+}
+
+fn lower_lds_atomic(
+    op: ir::LdsAtomicOp,
+    result: AtomicResult,
+    operands: &[Operand],
+) -> Result<LoweredInstr, &'static str> {
+    let (dst, operands) = match (result, operands) {
+        (AtomicResult::Returned, [dst, rest @ ..]) => (Some(single_vgpr(dst)?), rest),
+        (_, operands) => (None, operands),
+    };
+    let [addr, src, modifiers @ ..] = operands else {
+        return Err("unsupported operand count");
+    };
+    Ok(LoweredInstr::DsAtomic {
+        op,
+        dst,
+        addr: vgpr(addr).ok_or("expected one address VGPR")?,
+        offset: lds_offset(modifiers)?,
+        src: vgpr(src).ok_or("expected one data VGPR")?,
+    })
 }
 
 fn lower_ds(mnemonic: &str, operands: &[Operand]) -> Result<LoweredInstr, &'static str> {

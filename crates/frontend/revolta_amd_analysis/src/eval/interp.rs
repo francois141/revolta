@@ -247,6 +247,7 @@ impl<'a> Interpreter<'a> {
             }
             LoweredInstr::DsWrite { .. }
             | LoweredInstr::DsWriteB16 { .. }
+            | LoweredInstr::DsAtomic { .. }
             | LoweredInstr::DsRead { .. }
             | LoweredInstr::DsReadTr { .. }
             | LoweredInstr::DsPermute { .. }
@@ -677,6 +678,13 @@ impl<'a> Interpreter<'a> {
                 src,
                 half,
             } => self.ds_write_b16(wave, *addr, *offset, *src, *half),
+            LoweredInstr::DsAtomic {
+                op,
+                dst,
+                addr,
+                offset,
+                src,
+            } => self.execute_ds_atomic(wave, *op, *dst, *addr, *offset, *src),
             LoweredInstr::DsSwizzle { dst, src, pattern } => {
                 self.execute_ds_swizzle(wave, *dst, *src, *pattern)
             }

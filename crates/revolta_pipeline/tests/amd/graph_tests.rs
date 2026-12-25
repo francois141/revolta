@@ -159,6 +159,33 @@ fn lds_reads_must_complete_before_the_reuse_barrier() {
     );
 }
 
+// Test that LDS atomics on one word do not race each other, while another wave's plain read of
+// the word without a barrier does race them.
+#[test]
+fn lds_atomics_race_only_plain_accesses() {
+    let out = |len| common::amd::array_of("out", 0x10000, len, Output(U32));
+    common::amd::check_run("success/lds_atomics", &[out(64)]);
+
+    let run = check_amd(
+        "success/lds_atomics",
+        amd_fixture!("success/lds_atomics"),
+        "lds_atomics",
+        128,
+        &0x10000u64.to_le_bytes(),
+        &[out(128)],
+    );
+    let pairs = run.report.conflicts.violations();
+    assert_eq!(run.report.conclusion(), GraphConclusion::Rejected);
+    assert!(!pairs.is_empty());
+
+    let graph = &run.analysis.graph;
+    for conflict in pairs {
+        let sides = [conflict.earlier, conflict.later].map(|e| common::side(graph, e));
+        assert_ne!(sides[0].thread, sides[1].thread);
+        assert!(sides.contains(&ds(0, Read)) || sides.contains(&ds(1, Read)));
+    }
+}
+
 // Test that a completed kernel with an LDS race cannot supply snapshot outputs. The helper
 // must reject its graph before reading or blessing an expected-output file.
 #[test]

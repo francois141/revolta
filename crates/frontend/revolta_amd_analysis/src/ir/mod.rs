@@ -915,6 +915,47 @@ pub enum SdwaOp {
     AndToHigh32,
 }
 
+/// The integer read-modify-write of an LDS atomic, `word = word op data`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LdsAtomicOp {
+    AddU32,
+    MinI32,
+    MaxI32,
+    MinU32,
+    MaxU32,
+    And32,
+    Or32,
+    Xor32,
+}
+
+impl LdsAtomicOp {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AddU32 => "add_u32",
+            Self::MinI32 => "min_i32",
+            Self::MaxI32 => "max_i32",
+            Self::MinU32 => "min_u32",
+            Self::MaxU32 => "max_u32",
+            Self::And32 => "and_b32",
+            Self::Or32 => "or_b32",
+            Self::Xor32 => "xor_b32",
+        }
+    }
+
+    pub(crate) fn bin_op(self) -> BinOp {
+        match self {
+            Self::AddU32 => BinOp::AddU32,
+            Self::MinI32 => BinOp::MinI32,
+            Self::MaxI32 => BinOp::MaxI32,
+            Self::MinU32 => BinOp::MinU32,
+            Self::MaxU32 => BinOp::MaxU32,
+            Self::And32 => BinOp::And32,
+            Self::Or32 => BinOp::Or32,
+            Self::Xor32 => BinOp::Xor32,
+        }
+    }
+}
+
 /// How an SDWA source's selected field widens to a word: `sext(...)` sign-extends it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HalfExtension {
@@ -1275,6 +1316,15 @@ pub enum LoweredInstr {
         offset: u16,
         src: LaneReg,
         half: WordHalf,
+    },
+    /// Atomically replace the LDS word at `addr + offset` by `word op src` in each lane; `dst`
+    /// receives the word's previous value (`ds_*_rtn_*`).
+    DsAtomic {
+        op: LdsAtomicOp,
+        dst: Option<Vgpr>,
+        addr: Vgpr,
+        offset: u16,
+        src: Vgpr,
     },
     /// `dst = (src << shift) + addend` over concrete unsigned 64-bit words, the shift taken
     /// modulo 64 (`v_lshlrev_b64` has no addend, `v_lshl_add_u64` a shift of at most 4).
@@ -1779,6 +1829,7 @@ impl LoweredInstr {
                 half: WordHalf::High,
                 ..
             } => "ds_write_b16_d16_hi",
+            Self::DsAtomic { .. } => "LDS atomic",
             Self::ShiftAdd64 { .. } | Self::ShiftRight64 { .. } => "64-bit vector shift",
             Self::MbcntExec { .. } => "v_mbcnt_u32_b32",
             Self::CarryOp32 { .. } => "vector add/sub with carry",

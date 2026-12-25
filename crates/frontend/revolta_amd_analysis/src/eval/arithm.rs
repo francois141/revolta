@@ -168,7 +168,7 @@ pub(super) fn evaluate_dpp_lane(
 }
 
 /// `op` of two operands already read as `operand_type(op)` reads them.
-fn bin_op_values(
+pub(super) fn bin_op_values(
     arena: &mut ExprArena,
     lane: usize,
     op: BinOp,

@@ -3,10 +3,11 @@
 //! or lane exchange's destinations stay pending until it completes.
 
 use crate::ir::{
-    BufferAddress, BufferLdsWidth, InstrId, LaneReg, LoweredInstr, PermuteDirection,
+    BufferAddress, BufferLdsWidth, InstrId, LaneReg, LdsAtomicOp, LoweredInstr, PermuteDirection,
     SwizzlePattern, Vgpr,
 };
 
+use super::arithm::bin_op_values;
 use super::wave::{LgkmInFlight, LoadCounter, WaveId, active_lanes, lane_bit};
 use super::word::Word;
 use super::{EvalError, Interpreter};
@@ -33,6 +34,7 @@ impl Interpreter<'_> {
                 .flat_map(|(_, destination)| destination.regs())
                 .collect(),
             LoweredInstr::DsReadTr { dst, .. } => dst.regs().to_vec(),
+            LoweredInstr::DsAtomic { dst, .. } => dst.map(LaneReg::Vgpr).into_iter().collect(),
             LoweredInstr::DsWrite { .. } | LoweredInstr::DsWriteB16 { .. } => Vec::new(),
             _ => unreachable!("only DS instructions are issued to the LDS"),
         };
@@ -96,6 +98,37 @@ impl Interpreter<'_> {
 
         for (lane, value) in values {
             registers.start_vector_load(lane, &[dst], &[value], LoadCounter::Lgkm)?;
+        }
+        Ok(())
+    }
+
+    /// Update each active lane's LDS word in lane order. The event graph rejects a result that
+    /// another order of the atomics could change.
+    pub(super) fn execute_ds_atomic(
+        &mut self,
+        wave: WaveId,
+        op: LdsAtomicOp,
+        dst: Option<Vgpr>,
+        addr: Vgpr,
+        offset: u16,
+        src: Vgpr,
+    ) -> Result<(), EvalError> {
+        for lane in active_lanes(self.waves[wave].exec) {
+            let address = self.lds_address(wave, lane, addr, u32::from(offset))?;
+            let previous = self.lds.read(address, 1)?[0];
+            let word = previous
+                .value(&self.arena)
+                .ok_or(EvalError::SymbolicWord { lane })?;
+
+            let registers = &mut self.waves[wave].registers;
+            let data = registers.read_vgpr(&self.arena, lane, src)?;
+            let updated = bin_op_values(&mut self.arena, lane, op.bin_op(), word, data)?;
+            self.lds.write(address, &[Word::Value(updated)])?;
+
+            if let Some(dst) = dst {
+                let dst = [LaneReg::Vgpr(dst)];
+                registers.start_vector_load(lane, &dst, &[previous], LoadCounter::Lgkm)?;
+            }
         }
         Ok(())
     }
