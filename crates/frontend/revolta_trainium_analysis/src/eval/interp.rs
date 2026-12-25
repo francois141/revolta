@@ -583,8 +583,9 @@ impl<'a> Interpreter<'a> {
 
         for partition in 0..rows.index.tile_extents()[0] {
             let at = [partition, 0];
-            let start = match self.concrete_index(instr, &rows.index, at)? {
-                Some(row) if row < rows.extent => Some(rows.offset + row * rows.stride),
+            let row = self.concrete_integer(instr, &rows.index, at)?;
+            let start = match row.map(u64::try_from) {
+                Some(Ok(row)) if row < rows.extent => Some(rows.offset + row * rows.stride),
                 Some(_) if rows.out_of_bounds == OutOfBounds::Skip => None,
                 _ => return Err(self.index_out_of_bounds(instr, rows, partition)),
             };
@@ -624,13 +625,23 @@ impl<'a> Interpreter<'a> {
         index: &TensorRegion,
         at: [u64; 2],
     ) -> Result<Option<u64>, EvalError> {
+        let value = self.concrete_integer(instr, index, at)?;
+        Ok(value.and_then(|value| u64::try_from(value).ok()))
+    }
+
+    fn concrete_integer(
+        &mut self,
+        instr: InstrId,
+        index: &TensorRegion,
+        at: [u64; 2],
+    ) -> Result<Option<i64>, EvalError> {
         let value = self.read(instr, index, at)?;
         Ok(match self.arena.value_node(value) {
-            ExprNode::IntConst(value) => u64::try_from(*value).ok(),
+            ExprNode::IntConst(value) => Some(*value),
             ExprNode::RealConst(value) => {
                 let rounded = value.to_f64();
                 let exact = Real::from_f64(rounded).is_ok_and(|exact| exact == *value);
-                (exact && rounded.fract() == 0.0 && rounded >= 0.0).then_some(rounded as u64)
+                (exact && rounded.fract() == 0.0).then_some(rounded as i64)
             }
             _ => None,
         })
