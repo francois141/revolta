@@ -67,7 +67,7 @@ pub struct TileDecl {
 }
 
 /// A tile's place in its buffer, from `nl.ndarray(..., address=(partition, offset))`:
-/// its partitions from `partition`, each holding the tile's free elements row-major
+/// its partitions from `partition`, counted on from one core's to the next's, each holding the tile's free elements row-major
 /// from byte `offset`, `element_bytes` each, the size of the tile's dtype.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Address {
@@ -83,6 +83,16 @@ pub struct HbmDecl {
     /// The extents, outermost first.
     pub shape: Vec<NonZeroU64>,
     pub dtype: Dtype,
+    pub sharing: HbmSharing,
+}
+
+/// Whether the cores running a kernel see one HBM tensor or have one each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HbmSharing {
+    /// `nl.shared_hbm`: the cores' allocations of one name are one tensor.
+    Shared { allocation: String },
+    /// `nl.private_hbm`.
+    Private,
 }
 
 /// A tile's `(partitions, free, ...)` shape: its partitions, then one or more free
@@ -385,6 +395,27 @@ pub enum Operand {
         /// The extent of the dimension the index selects from, which bounds its values.
         extent: u64,
     },
+}
+
+impl Operand {
+    /// The tensor it is, or is a region or view of.
+    pub fn tensor(&self) -> Option<&TensorName> {
+        match self {
+            Self::Tensor(tensor)
+            | Self::Region { tensor, .. }
+            | Self::Pattern { tensor, .. }
+            | Self::Broadcast { tensor, .. }
+            | Self::Indirect { tensor, .. }
+            | Self::Dynamic { tensor, .. } => Some(tensor),
+            Self::Member(_)
+            | Self::Scalar(_)
+            | Self::Int(_)
+            | Self::Ints(_)
+            | Self::Pairs(_)
+            | Self::Bool(_)
+            | Self::None => None,
+        }
+    }
 }
 
 /// What a dynamic access pattern's index gives a start to.

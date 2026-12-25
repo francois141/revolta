@@ -7,9 +7,10 @@ use std::fmt;
 use std::num::NonZeroU64;
 
 use super::ast::{
-    Address, Bounds, Buffer, Dtype, HbmDecl, Instruction, Kernel, LoopId, LoopIteration, LoopKind,
-    NoReorderId, Operand, Origin, Param, Partitions, RegionProblem, Reordering, Scalar, Statement,
-    Subscript, TensorName, TileDecl, TileShape, kept_extents, resolve_region,
+    Address, Bounds, Buffer, Dtype, HbmDecl, HbmSharing, Instruction, Kernel, LoopId,
+    LoopIteration, LoopKind, NoReorderId, Operand, Origin, Param, Partitions, RegionProblem,
+    Reordering, Scalar, Statement, Subscript, TensorName, TileDecl, TileShape, kept_extents,
+    resolve_region,
 };
 use super::error::{ParseError, ShapeProblem, bail};
 use super::lex::CmpOp;
@@ -2226,6 +2227,9 @@ fn declaration(
             name: name.clone(),
             shape,
             dtype,
+            sharing: HbmSharing::Shared {
+                allocation: name.0.clone(),
+            },
         }));
         return Ok(name);
     }

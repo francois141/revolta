@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -14,10 +14,11 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use super::ast::{
-    Address, Bounds, Buffer, CoreId, Dtype, HbmDecl, Instruction, Kernel, LoopId, LoopIteration,
-    LoopKind, NoReorderId, Operand, Origin, Param, Partitions, Reordering, RowBase, Scalar,
-    Statement, Subscript, TensorName, TileDecl, TileShape,
+    Address, Bounds, Buffer, CoreId, Dtype, HbmDecl, HbmSharing, Instruction, Kernel, LoopId,
+    LoopIteration, LoopKind, NoReorderId, Operand, Origin, Param, Partitions, Reordering, RowBase,
+    Scalar, Statement, Subscript, TensorName, TileDecl, TileShape,
 };
+use super::cores::{CoreError, join_cores};
 use super::parse::{Constant, KernelCall};
 
 /// The tracer script, in this crate's source tree; its stand-in `nki` package is beside it.
@@ -62,9 +63,34 @@ impl Tracer {
         kernel: &str,
         call: &KernelCall,
     ) -> Result<Kernel, TraceError> {
+        self.trace_cores(file, search_path, kernel, call, NonZeroU32::MIN)
+    }
+
+    /// As `trace`, the kernel launched on `cores` cores, each traced under its own
+    /// `nl.program_id()`, then joined.
+    pub fn trace_cores(
+        &self,
+        file: &Path,
+        search_path: &[PathBuf],
+        kernel: &str,
+        call: &KernelCall,
+        cores: NonZeroU32,
+    ) -> Result<Kernel, TraceError> {
         let mut request = request(file, search_path, kernel, call);
         request["host_stubs"] = json!(self.host_stubs);
-        let output = self.run(&request)?;
+
+        let mut kernels = (0..cores.get()).map(|core| {
+            request["program"] = json!({"id": core, "count": cores});
+            self.trace_program(&request)
+        });
+        if cores == NonZeroU32::MIN {
+            return kernels.next().expect("one core");
+        }
+        join_cores(kernels.collect::<Result<_, _>>()?).map_err(TraceError::Cores)
+    }
+
+    fn trace_program(&self, request: &Json) -> Result<Kernel, TraceError> {
+        let output = self.run(request)?;
         let response: Response = serde_json::from_slice(&output)
             .map_err(|error| TraceError::Malformed(error.to_string()))?;
         match response {
@@ -146,6 +172,8 @@ pub enum TraceError {
     Malformed(String),
     /// The wire form names a kernel no `ast::Kernel` can be: a broken tracer invariant.
     Invalid(String),
+    /// The kernels its cores run do not fit together.
+    Cores(CoreError),
     /// Running the kernel's Python stopped it.
     Kernel(KernelFailure),
 }
@@ -191,6 +219,7 @@ impl fmt::Display for TraceError {
             }
             Self::Malformed(message) => write!(f, "the tracer's output is malformed: {message}"),
             Self::Invalid(message) => write!(f, "the traced kernel is invalid: {message}"),
+            Self::Cores(error) => write!(f, "{error}"),
             Self::Kernel(failure) => write!(f, "{failure}"),
         }
     }
@@ -322,6 +351,14 @@ struct WireHbm {
     name: String,
     shape: Vec<u64>,
     dtype: WireDtype,
+    sharing: WireSharing,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum WireSharing {
+    Shared(String),
+    Private(()),
 }
 
 #[derive(Deserialize)]
@@ -521,6 +558,10 @@ impl WireStatement {
                 shape: extents(&tensor.shape, &tensor.name)?,
                 dtype: tensor.dtype.read(names)?,
                 name: names.declare(tensor.name)?,
+                sharing: match tensor.sharing {
+                    WireSharing::Shared(allocation) => HbmSharing::Shared { allocation },
+                    WireSharing::Private(()) => HbmSharing::Private,
+                },
             }),
             Self::Instruction(instruction) => Statement::Instruction(Instruction {
                 opcode: instruction.opcode,

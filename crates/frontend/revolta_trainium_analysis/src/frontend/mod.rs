@@ -3,6 +3,7 @@
 //! kernel call traced under CPython (`trace`), into the same `ast`.
 
 pub mod ast;
+pub mod cores;
 pub mod error;
 mod lex;
 pub mod parse;

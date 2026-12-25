@@ -25,7 +25,6 @@ from .._trace import (
 sbuf = Member(f"{NKI_LANGUAGE}.sbuf")
 psum = Member(f"{NKI_LANGUAGE}.psum")
 shared_hbm = Member(f"{NKI_LANGUAGE}.shared_hbm")
-# HBM private to one core: with one program traced (`SingleNkiInstance`), as `shared_hbm`.
 private_hbm = Member(f"{NKI_LANGUAGE}.private_hbm")
 HBM = (shared_hbm, private_hbm)
 ON_CHIP = {sbuf: "sbuf", psum: "psum"}
@@ -119,7 +118,7 @@ def ndarray(shape, dtype, buffer=sbuf, name=None, address=None):
     if buffer in HBM:
         if address is not None:
             raise KernelError("`address=` places on-chip tiles only, not an HBM tensor")
-        return declare_hbm(shape, dtype, name or None)
+        return declare_hbm(shape, dtype, name or None, shared=buffer == shared_hbm)
     return declare_tile(shape, dtype, _buffer(buffer), address, name or None)
 
 
@@ -409,16 +408,15 @@ def _reject(unsupported, callee):
 # =============================================================================
 # The launch grid
 # =============================================================================
-# A traced call is one program launched without a grid (Revolta's `SingleNkiInstance`).
 
 
 def program_ndim():
-    return 0
+    return 0 if _trace.TRACE.program.count == 1 else 1
 
 
 def num_programs(axes=None):
-    return 1
+    return _trace.TRACE.program.count
 
 
 def program_id(axis=0):
-    return 0
+    return _trace.TRACE.program.id
