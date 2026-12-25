@@ -1,0 +1,533 @@
+AWS Neuron kernel bugs
+======================
+
+nki-library 7c9c531 (2026-11-30) and torch-neuronx b3b0a82 (2026-12-18).
+Kernels ran on AWS's official CPU simulator (nki.simulate, nki 0.8.1) and were compared
+with a reference on the same inputs. LNC is the number of cores that run the kernel.
+Nothing here was observed on a Neuron device.
+
+Paths are relative to src/nkilib_src/nkilib/ for nki-library and to
+torch_neuronx/python_ops/nki_kernels/ for torch-neuronx.
+Cases live in target/neuron/work/. Run them from target/neuron with
+tools/sim.sh 170 python work/<case>.py
+
+Verified = I reran the buggy case (and the fixed one when a fix is listed) and reviewed
+the source myself.
+Bug 6 is already reported by someone else (aws-neuron-sdk issue 1467). I searched the issues
+and PRs of nki-library, torch-neuronx and aws-neuron-sdk by kernel name and found no report of
+the others.
+
+
+1. kda_block_tkg: with two cores, the state can be advanced twice
+-----------------------------------------------------------------
+Status:   Verified.
+Source:   experimental/attention/kda_block_tkg.py:517 (conv_state read), 530-537
+          (conv_state writes), 613 (S read), 733 (S write)
+Cases:    attention/t_kda.py, attention/t_kda_fix.py
+Bug:      Both cores run the whole recurrence and update S and conv_state in place in
+          shared HBM. Nothing orders one core's read before the other core's write, so
+          a core can read a state that already includes the current token.
+Result:   LNC=2: wrong out, S and conv_state. LNC=1: correct.
+          AWS's own test_kda_block_tkg.py (-m fast) failed in 3 of 4 simulator runs.
+Limit:    it depends on timing. The simulator runs the cores as threads; real cores may stay
+          close enough in step to hide it.
+Fix:      when n_prgs > 1, nisa.core_barrier(data=conv_state, cores=(0, 1)) before the
+          conv_state writes, and the same on S before line 733. All cases correct
+          (attention/diffs/kda_block.diff).
+
+
+2. gen_mask_tkg_hbm, transposed output: active mask written in the wrong half
+-----------------------------------------------------------------------------
+Status:   Verified.
+Source:   core/attention/gen_mask_tkg.py:1909 (call), 585 (guard)
+Cases:    attention/t_mask.py, attention/t_mask_fix.py
+Trigger:  transposed_out=True, LNC=2, s_prior split between the cores, active_mask given.
+          Example: bs=1, q_head=32, s_active=4, s_prior=2048, block_len=16.
+Bug:      The guard compares against the per-core s_prior, so core 0 also loads the active
+          mask, at the end of its own half. Only the last s_active positions of the
+          global s_prior should receive it.
+Result:   266 of 262144 mask entries wrong. LNC=1: correct.
+Fix:      pass active_mask only to the core that owns the last half. All cases correct.
+
+
+3. gen_mask_tkg_hbm, flat KV cache: part of the active mask is dropped
+----------------------------------------------------------------------
+Status:   Verified.
+Source:   core/attention/gen_mask_tkg.py:585 and 1648
+Cases:    attention/t_mask.py, attention/t_mask_fix.py
+Trigger:  block_len=0, s_prior processed in several tiles, active_mask given, and
+          s_active larger than the number of 128-row tiles handled at a time.
+          Example: bs=16, q_head=32, s_active=7, s_prior=4096, LNC 1 or 2.
+Bug:      The flat layout is strided, so the last s_active positions are spread over
+          several tiles. The guard assumes a contiguous layout and skips the earlier ones.
+Result:   5376 of 14680064 mask entries wrong with LNC=1. With s_active=4: correct.
+Fix:      do not skip tiles in the strided layout. All cases correct.
+
+
+4. gen_mask_tkg_hbm: wrong mask when s_prior / 128 is odd and LNC=2
+-------------------------------------------------------------------
+Status:   Verified. Missing validation: no fix tested.
+Source:   core/attention/gen_mask_tkg.py:66
+Cases:    attention/t_mask.py, last cases
+Trigger:  s_prior split between two cores with s_prior = 384 or 2176. The docstring only
+          requires a multiple of 128.
+Bug:      Each core handles s_prior / 2 positions, which is not a whole number of
+          128-row tiles.
+Result:   bs=1, q_head=8, s_active=1, s_prior=2176: 144 of 17408 entries wrong.
+          LNC=1: correct.
+Fix:      assert s_prior % 256 == 0 when s_prior is split, or do not split it.
+
+
+5. qkv: options silently ignored on short sequences
+---------------------------------------------------
+Status:   Verified.
+Source:   core/qkv/qkv.py:374-376
+Cases:    others/t4.py, others/t4f.py (fixed)
+Trigger:  S <= 96 and B * S <= 128, which selects qkv_tkg.
+Bug:      qk_norm_pre_rope, qk_norm_post_rope, output_hbm and {q,k,v}_squared_sum_out exist
+          only in qkv_cte. The condition that forces qkv_cte does not list them, so qkv
+          drops them without an error. The docstring says "Forwarded to qkv_cte only" but
+          gives no size limit.
+Result:   S=64 and S=96: Q and K come back unnormalized, output_hbm and
+          q_squared_sum_out are never written. S=97 and S=128: correct.
+Also:     RMS_NORM with layer_norm_bias raises at S <= 96 and works above.
+Fix:      add these options to is_input_config_only_available_in_qkv_cte_kernel. Fixed
+          cases correct.
+
+
+6. torch-neuronx nonzero: wrong indices past 2^24 elements
+----------------------------------------------------------
+Status:   Verified. Already reported: https://github.com/aws-neuron/aws-neuron-sdk/issues/1467
+          (open, measured on a trn2 device). It describes the symptom, not the faulty line.
+Source:   nonzero.py:103 (_compact), called at 160 with base_correction = i * chunk_size
+Cases:    others/t2.py
+Trigger:  input with more than 16777216 elements. The docstring says "supports any N".
+Bug:      _compact adds base_correction to int32 indices with nisa.tensor_scalar, which
+          computes in float32. Odd indices above 2^24 are rounded to a neighbour.
+Result:   N = 2^24 + 65536: 22 of 340 indices wrong (16786233 becomes 16786232).
+          N up to 155665: correct.
+Fix:      engine=nisa.engine.gpsimd on this tensor_scalar (others/fix/nonzero.py). Correct up
+          to 50331648 elements (others/t5.py).
+
+
+7. torch-neuronx tril_indices: wrong rows for offsets below -2^24
+-----------------------------------------------------------------
+Status:   Verified. Very large matrices only.
+Source:   tril_indices.py:297-301
+Cases:    others/t1.py, others/repro_triu.py [fixed]
+Trigger:  tril_indices(row, col, offset) with -offset > 16777216.
+Bug:      first_trap_row is added to int32 row indices with nisa.tensor_scalar, in float32.
+Result:   row = 2^25 + 3, col = 3, offset = -2^25: every row index is 33554432, instead
+          of 33554432, 33554433 (twice) and 33554434 (three times).
+Fix:      engine=nisa.engine.gpsimd on this tensor_scalar (others/fix/tril_indices.py).
+          tril_indices(16777219, 3, -16777216): 2 of 6 rows wrong before, 0 after.
+
+
+8. mlp, decode mode: part of the gate/up projection is dropped
+--------------------------------------------------------------
+Status:   Verified. Default arguments, no error raised.
+Source:   core/mlp/mlp_tkg/mlp_tkg_gate_up_projection.py:209
+          Same line in core/moe/moe_tkg/mlp_tkg_gate_up_projection.py:206, in the kimi_k3,
+          gpt_oss and glm53 copies, and in vllm-omni-neuron (wan2_2). Only mlp was run.
+Cases:    moe/repro/mlp_gate_up_columns.py, moe/s5.py 1 1 256 "[3]" "[32,33,64,65]"
+Trigger:  B * S from 33 to 64 with H = 384 per core. In general: a tile whose number of
+          128-channel blocks is larger than the column tiling factor and not a multiple of it.
+Bug:      used_columns = max(used_columns, column_tile.size) sits after the column loop, so
+          it only sees the last, smaller group. The other PSUM columns are never added.
+Result:   wrong output at B * S = 33 and 64, LNC 1 and 2. 32 and 65 are correct, and so are
+          256 and 512 channels per core. H=768, LNC=2, 40 tokens: relative error 0.69.
+Fix:      move the line inside the column_tile loop (moe/diffs/mlp1_mlp2_gate_up.diff). All cases correct at LNC 1 and 2.
+
+
+9. sparse_attention_indexer_mx_bf16score: half of the flat top-k is never written
+---------------------------------------------------------------------------------
+Status:   Verified.
+Source:   experimental/sparse_attention_indexer/sparse_attention_indexer_utils.py:366
+Cases:    sort/repro_indexer_flat_lnc2.py [fix], with PLATFORM_TARGET=trn3 LNC=2
+Trigger:  emit_flat_topk=True, LNC=2.
+Bug:      q is relative to the whole tile but is compared with this core's own number of
+          queries, so the second core skips every row it should write.
+Result:   queries 64 to 127 of 128 are wrong. LNC=1: correct.
+Fix:      if q >= s_tile_base_q + part_offset + S. 0 wrong queries.
+
+
+10. rotational_topk: all NaN when k is large compared with the vocabulary
+-------------------------------------------------------------------------
+Status:   Verified.
+Source:   core/topk/rotational_topk_utils.py, _calculate_rotational_constants_baseline
+Cases:    sort/repro_topk_short_stage.py [stages]
+Trigger:  ordinary finite input, for example (B, V, k) = (17, 100, 64) or (5, 300, 299).
+          The only documented limit is vocab_size >= k.
+Bug:      The chosen stage count can leave fewer elements in a stage than its local top-k.
+          The stage selects its own -inf markers, and the rotation matmul turns them into
+          NaN (0 * inf).
+Result:   1088 of 1088 values are NaN. (17, 100, 48) is correct.
+Fix:      sort/fix2_topk_stages.diff only allows stage counts whose stages hold the local
+          top-k. All cases correct.
+
+
+11. rotational_topk: NaN or invalid indices with masked logits
+--------------------------------------------------------------
+Status:   Verified. AWS may consider -inf unsupported: the docstring does not mention it.
+Source:   core/topk/rotational_topk.py:264 (call without finite_max), 566 (padding)
+Cases:    sort/repro_topk_inf.py [inf]
+Trigger:  a) at least two rows with some logits at -inf, even with 512 finite values for k=64.
+          b) values below -9948 when V is not a multiple of the number of stages.
+Bug:      a) 0 * inf in the rotation matmul. The single-row path already clamps the input.
+          b) the padding value -9948 is larger than the real values, so it is selected.
+Result:   a) B=4, V=2048, k=64: 256 of 256 values are NaN.
+          b) V=1000, k=50, values near -20000: index 1000 is returned.
+Fix:      sort/fix3_topk_inf.diff passes finite_max and pads with -finite_max. All cases
+          correct when each row has at least k finite values.
+
+
+12. argsort_unstable: invalid result when the input contains -inf
+-----------------------------------------------------------------
+Status:   Verified.
+Source:   experimental/subkernels/argsort_unstable.py:82
+Cases:    race/q/sub.py
+Trigger:  float32 input with -inf values. The docstring accepts any float32 tensor.
+Bug:      The kernel overwrites each selected element with -inf, so it cannot tell a used
+          element from a real -inf.
+Result:   N=24 with three -inf: index 0 appears three times and other indices are missing.
+          Finite input: correct.
+Also:     int32 values above 2^24 are not sorted correctly. The docstring accepts int32.
+Fix:      moe/diffs/sub1_sub2_sub3.diff. The -inf case is correct; the int32 limit remains.
+
+
+13. build_all_to_all_v_metadata: receive counts are not initialized
+-------------------------------------------------------------------
+Status:   Verified.
+Source:   experimental/subkernels/build_all_to_all_v_metadata.py, step 4
+Cases:    race/q/sub.py
+Bug:      The docstring and a comment say that row 2 (receive counts) holds zeros, but
+          nothing writes this row.
+Result:   row 2 held [4, 4, 4, 4] in one simulator run and zeros in another: it depends on
+          what the memory contains. Rows 0 and 1 are correct.
+Also:     E=384 with 8 ranks passes validation, then fails on a reshape.
+Fix:      write zeros to row 2 (moe/diffs/sub1_sub2_sub3.diff). Not tested: require 128 % (E / ranks) == 0 when E > 128.
+
+
+14. indexed_flatten: data erased when padding_val is larger than the data
+-------------------------------------------------------------------------
+Status:   Verified. No fix tested. The default padding_val=-1 is not affected with
+          non-negative data.
+Source:   core/subkernels/indexed_flatten.py
+Cases:    race/q/flat.py
+Trigger:  LNC=2, padding_val larger than some input values.
+Bug:      The two cores' partial outputs are merged with a maximum, so the padding of one
+          core replaces the data of the other.
+Result:   padding_val=5000 with values below 1000: 192 of 256 elements wrong. LNC=1: correct.
+
+
+15. mlp: three documented configurations fail when the kernel is built
+----------------------------------------------------------------------
+Status:   Verified. These raise an error; they do not give wrong results.
+Cases:    moe/tb.py
+a)        Decode mode with up_proj_bias_tensor but no gate_proj_bias_tensor:
+          'NoneType' object has no attribute 'dtype'.
+          core/mlp/mlp_tkg/mlp_tkg_gate_up_projection.py:334, and
+          mlp_tkg_gate_up_projection_lhs_rhs_swap.py:311 without column tiling.
+          Fix in moe/diffs/mlp1_mlp2_gate_up.diff: use the dtype of whichever bias is present.
+b)        Decode mode with RMS_NORM_SKIP_GAMMA: gamma is None and gamma.slice fails
+          (core/mlp/mlp_tkg/mlp_tkg_rmsnorm.py). No fix tested.
+c)        Prefill mode with float32 input and no normalization: dma_transpose from float32
+          to bfloat16 is rejected. The docstring lists float32 as supported. No fix tested.
+
+
+16. foreach_norm: the L2 norm of float16 tensors is inf or 0
+------------------------------------------------------------
+Status:   Verified.
+Source:   experimental/foreach/foreach_norm.py:44 and 148 (squares), 127 and 142 (tiles)
+Cases:    others/repro_l2_norm.py [fixed]
+Trigger:  float16 input, |x| >= 256 or |x| below about 1.7e-4. torch-neuronx uses this kernel
+          for torch._foreach_norm. Large tensors take another path and are mostly correct.
+Bug:      x * x is written back to a float16 tile before the sum, so it overflows or
+          underflows.
+Result:   64 elements of 300: inf instead of 2400. 64 elements of 1e-4: 0 instead of 0.0008.
+          21 of 42 cases wrong, LNC 1 and 2. Elements equal to 1: correct.
+Fix:      allocate the tiles in float32 when the input is float16. 0 cases wrong.
+Known:    AWS lists test_foreach_l2_large_value_input for float16 as an expected failure,
+          labelled "precision". Probably the same cause; not checked.
+
+
+17. torch-neuronx _foreach_add, sub, mul, addcmul: large integers are rounded
+-----------------------------------------------------------------------------
+Status:   Verified with nki.simulate in place of the device.
+Source:   foreach_elementwise.py:360, 441, 703 and 743 (dispatch)
+Cases:    others/f3.py
+Trigger:  int32 tensors with values above 2^24.
+Bug:      The scalar or alpha goes through nisa.tensor_scalar, which computes in float32.
+Result:   torch._foreach_add([tensor([16777217, 33554435])], 0) returns
+          [16777216, 33554436]. Values below 1000 and _foreach_mul of two lists are correct.
+Fix:      send integer dtypes to the existing non-NKI fallback
+          (others/fix/tnx_foreach_elementwise.py). 0 wrong in simulation. The fallback itself
+          was not tested on Neuron.
+
+
+18. torch-neuronx triu_indices: wrong indices for very wide matrices
+--------------------------------------------------------------------
+Status:   Verified. Unusual shapes only.
+Source:   tril_indices.py:258
+Cases:    others/repro_triu.py [fixed]
+Trigger:  for example triu_indices(2, 12000000). trilu_nki_eligible accepts the shape.
+Bug:      The row guess sqrt(2 * idx + b * b) - b loses precision in float32 when b is large.
+          It can then be off by more than the 1 that the next steps correct.
+Result:   3028480 of 23999999 entries wrong, including row -1. (2, 1000000) is correct.
+Fix:      compute the guess as 2 * idx / (sqrt(...) + b) (others/fix/tril_indices.py). All
+          cases correct at LNC 1 and 2.
+
+
+19. attention_segmented_cte: k_scale ignored with a partial prior
+-----------------------------------------------------------------
+Status:   Verified.
+Source:   core/attention/fused_segmented_attention.py:571 (function without k_scale_sb),
+          called at 1573 and 2373
+Cases:    attention/repro_seg.py, lines B (FIX=1 for the fixed version)
+Trigger:  k_scale given and different from 1, prior_tokens not a multiple of prior_seg_size.
+          In practice: quantized K cache and a cached prefix that ends inside a segment.
+Bug:      _nonkvp_partial_prior_attention has no k_scale parameter, so K is used without
+          its dequantization scale. Every other path applies it.
+Result:   prior 1024, segment 2048, 2048 queries, k_scale 0.5: 229557 of 524288 values
+          wrong, error up to 0.147 for values up to 0.276. No NaN and no error raised.
+          k_scale=1, or a prior of one full segment: correct.
+Fix:      add the parameter and pass it to both attention calls
+          (attention/diffs/fused_segmented.diff). All cases correct at LNC 1 and 2.
+
+
+20. attention_segmented_cte, k_pre_transposed=True: the last K blocks are not loaded
+------------------------------------------------------------------------------------
+Status:   Verified.
+Source:   core/attention/attention_segmented_cte.py:685
+Cases:    attention/repro_seg.py, lines A
+Trigger:  k_pre_transposed=True and a loaded length that is not a multiple of 512.
+          The docstring only requires a multiple of 128 and of block_size.
+Bug:      The loop covers chunk_num_blocks // num_blocks_per_k_tile full tiles and skips the
+          remaining blocks. AWS already fixed this loop in the two other load paths; the
+          comment near line 771 describes the same bug.
+Result:   640 or 1152 queries: 16384 values wrong (NaN in the simulator, which marks
+          uninitialized memory). 1024, 2048, or the default layout: correct.
+Fix:      loop over blocks with divmod, like the other paths
+          (attention/diffs/segmented_cte.diff). All cases correct.
+
+
+21. attention_segmented_cte, fp8_packed=True: packed fp8 data read as bf16
+--------------------------------------------------------------------------
+Status:   Verified.
+Source:   core/attention/attention_segmented_cte.py:1236 and 1532 (sliding window),
+          core/attention/fused_segmented_attention.py:1468 (KV-parallel, several heads)
+Cases:    attention/repro_seg.py, lines C; attention/t_kvp.py
+Trigger:  fp8_packed=True and a number of prior blocks that is a multiple of 16, with a
+          sliding window or the kvp_* arguments.
+Bug:      The prior K buffer is always allocated in bf16, so the transposing load copies the
+          packed fp8 pairs without decoding them.
+Result:   window 256 with blocks of 32: 32640 of 131072 values wrong. Window 2048 with blocks
+          of 128: 262016 of 262144. Window 256 with blocks of 128: correct.
+Fix:      allocate the buffer in the cache dtype, like the active buffers (same two diffs).
+          All sliding-window and KV-parallel cases correct.
+
+
+22. attention_segmented_cte: uninitialized memory read with a partial prior
+---------------------------------------------------------------------------
+Status:   Verified in the simulator. On a device, the effect depends on what the memory holds.
+Source:   core/attention/fused_segmented_attention.py, _nonkvp_partial_prior_attention
+Cases:    attention/repro_seg.py, lines D
+Trigger:  partial prior and prior_seg_size not a multiple of 512, for example segment 1152,
+          prior 256, 1024 queries.
+Bug:      The end of the last K and V tiles is never written, but the second pass reads it.
+Result:   all outputs are NaN in the simulator. Segment 1536: correct.
+Fix:      zero these tiles first (attention/diffs/fused_segmented.diff). All cases correct.
+
+
+23. attention_const_max: fails when Sk % 128 == 1
+-------------------------------------------------
+Status:   Verified. It raises an error; it does not give wrong results.
+Source:   experimental/neurotile/core/layout_hbm.py:471 (_transpose_pf_dims)
+Cases:    attention/t_cmax.py (FIX=1 for the fixed version)
+Trigger:  k_layout=SEQ_MAJOR with Sk = 1, 129, 257 or 2049. The only documented limit is
+          Sk >= 1.
+Bug:      The last tile has one row. The helper moves size-1 dimensions last, so this tile is
+          not transposed and nc_matmul rejects its shape.
+Fix:      keep the two dimensions in source order (attention/diffs/neurotile.diff). All 36
+          cases correct.
+
+
+Entries 24 to 30 come from the vision kernels. Paths are relative to experimental/. All the
+fixes are in vision/fixes.diff; every listed case is correct with them. To run the fixed
+version, add /n/work/vision/fixed to the command. AWS's own tests were not run on the fixes.
+vision/repro_all.py labels its cases E, 1, P1 to P6, A, B, C, F and 3.
+
+
+24. ms_deformable_attention_bwd: wrong gradients in several configurations
+--------------------------------------------------------------------------
+Status:   Verified against torch autograd.
+Source:   deformable_attention/ms_deformable_attention_bwd.py
+Cases:    vision/repro_deformable_bwd.py
+a)        Number of queries not a multiple of 128 (line 1509), default options. Short tiles are
+          padded with index 0 and gradient 0, then scattered with unique_indices=True. The
+          padding can overwrite a real update of index 0. 300 queries: 15 of 3072 values of
+          grad_value wrong. 256 queries: correct.
+b)        align_corners=True (lines 1209-1224). The gradient of the sampling locations is
+          scaled by W and H instead of W - 1 and H - 1. 3265 of 4096 values wrong, by a
+          factor 8/7 for W = 8. AWS's torch reference file has the same error, so their
+          tests cannot see it. The diff does not fix that reference.
+c)        value_layout="BNLC". The buffer stride is in rows, but this path uses elements:
+          3052 of 3072 values of grad_value wrong. With padding_mode="border" it raises
+          UnboundLocalError instead.
+d)        max_scatter_indices_per_indirect=16: 702 of 3072 values wrong. With 32, 3 levels
+          and 8 heads: 1220 of 8192 wrong.
+e)        heads * levels not a power of two, default options: raises an error. No such limit
+          is documented.
+To check: AWS pads the tiles in a) to avoid a "DMA abort". The fix pads one-row tiles only,
+          so it needs a test on a device.
+
+
+25. conv3d_bwd: part of the input gradient is never written
+-----------------------------------------------------------
+Status:   Verified.
+Source:   conv/conv3d_bwd_kernels.py:4665
+Cases:    vision/repro_all.py, case E
+Trigger:  input pixels that no output uses, for example a 500 x 500 image with a 16 x 16
+          kernel and stride 16.
+Bug:      The band of unused pixels is skipped, so its zeros are never stored in dx.
+Result:   6000 of 750000 values are uninitialized (rows 496 to 499). 496 x 496: correct.
+
+
+26. conv3d and conv3d_transpose: wrong values in padded columns
+---------------------------------------------------------------
+Status:   Verified.
+Source:   conv/conv3d_helpers.py:2060, and the same function in conv/conv3d_transpose.py:1200
+Cases:    vision/repro_all.py, case 1
+Trigger:  more than 64 input channels and a width padding larger than
+          dilation * (kernel width - 1), for example a 1 x 1 kernel with padding 1.
+Bug:      The kernel zeroes the columns that no matmul writes, but misses those between two
+          stacked rows. They keep old PSUM content.
+Result:   conv3d with 128 channels, K=1, padding 1: 80 of 512 values wrong. 64 channels, or
+          K=3 with padding 2: correct.
+
+
+27. conv3d_transpose: with two cores, the cropped output can be read too early
+------------------------------------------------------------------------------
+Status:   Verified, but rare in the simulator: 1 wrong run out of 150 in my test.
+Source:   conv/conv3d_transpose.py:2753-2771
+Cases:    vision/repro_transpose_crop_race.py (fixed version: /n/work/vision/fixed/conv)
+Trigger:  LNC=2 and padding larger than dilation * (kernel - 1).
+Bug:      Each core copies the whole shared core_out without waiting for the other core to
+          finish writing its part.
+Result:   880 of 3520 values wrong in the failing run. LNC=1, padding 0, or the version with a
+          core_barrier: 0 wrong runs out of 150.
+
+
+28. max_pooling_3d and max_pooling_3d_backward: valid shapes fail
+-----------------------------------------------------------------
+Status:   Verified.
+Source:   pooling/max_pooling_3d_backward.py, pooling/max_pooling_3d.py
+Cases:    vision/repro_all.py, cases P2 to P5
+a)        Backward, when the last input pixels are outside every window: raises an error.
+          Common shapes: 2 x 2 pooling of an odd size, or 3 x 3 with stride 2 on 56 x 56.
+b)        Backward, NDHWC, 1 x 64 channels: raises an error. Batch 2: correct.
+c)        Forward, MaxPool3d(2, stride=1, padding=1) on [1, 4, 4, 4, 4]: 60 of 500 values
+          wrong in the simulator. The compiler refuses this kernel, so it cannot reach a device.
+d)        Forward, kernel 5, padding 2, depth 1: raises an error.
+
+
+29. conv3d and conv3d_bwd: valid shapes fail
+--------------------------------------------
+Status:   Verified. These raise an error; they do not give wrong results.
+Source:   conv/conv3d_bwd_kernels.py:213, 416, 964 and 4405; conv/conv3d_helpers.py:448, 605
+Cases:    vision/repro_all.py, cases A, B, C, F and 3
+a)        Backward, 1 x 1 kernel: 1000 output channels (not a multiple of 128) on 2 cores;
+          batch 1 on 2 cores; 8 to 128 channels on a 3 x 3 image on 1 core.
+b)        Backward, 3D kernel with an output wider than 512.
+c)        Forward with fused batch norm, at most 64 input channels and 33 to 63 output channels.
+
+
+30. avg_pooling_3d_backward: wrong gradient or failure on some shapes
+---------------------------------------------------------------------
+Status:   Verified. Unusual shapes.
+Source:   pooling/avg_pooling_3d_backward.py:426 (_can_fuse_spread) and 385
+Cases:    vision/repro_all.py, cases P1 and P6
+a)        Stride larger than the kernel, on a tile that starts before its only window:
+          [1, 1, 9, 67, 59] with kernel 1 and stride (8, 4, 1) gives 3009 of 35577 wrong values.
+b)        Kernel (3, 3, 1) with stride 1: raises an error.
+
+
+Entries 31 to 36: paths are relative to src/nkilib_src/nkilib/ again. The fixes are in
+moe/diffs/. race/moefix is a copy of nki-library with all of them applied, and
+race/moe_all.sh <script> <args> runs a case on the original, then on that copy, with LNC=2.
+
+
+31. mlp, prefill mode, FP8 weights: gate and up biases are scaled by mistake
+----------------------------------------------------------------------------
+Status:   Verified.
+Source:   core/mlp/mlp_cte/basic/mlp_cte_basic_projection.py, _evict_gate_res_tile and
+          _evict_up_res_tile
+Cases:    moe/repro/mlp_cte_fp8.py bias
+Trigger:  STATIC or ROW quantization with gate_proj_bias_tensor or up_proj_bias_tensor.
+Bug:      The bias is added before dequantization, so it is multiplied by the scale. The
+          helper's docstring gives the opposite order: activation(dequant(psum) + bias).
+Result:   relative error 0.70 to 0.88. Without bias: 0.02.
+Fix:      moe/diffs/mlp5_mlp6_cte_fp8.diff dequantizes first. All cases at most 0.02.
+Also:     with FP8 weights, skip_gate_proj=True raises "Heap underflow" (mlp_cte_fp8.py skip).
+          Fixed by the same diff.
+
+
+32. moe_cte, shard_on_block: down bias missing, or output all zero
+------------------------------------------------------------------
+Status:   Verified.
+Source:   core/moe/moe_cte/bwmm_shard_on_block.py:378 and about 1754 and 1786
+Cases:    moe/repro/moe_cte.py bias, moe/repro/moe_cte.py skip
+a)        With NO_SCALE or PRE_SCALE, the down projection bias is never added: relative error
+          0.53 and 0.55. POST_SCALE: correct.
+b)        With PRE_SCALE and skip_token, the output is all zero. Line 378 uses nl.minimum with
+          -1 where the sibling kernels use nl.maximum, so every token is skipped.
+Fix:      moe/diffs/cte1_cte2_shard_on_block.diff. All cases correct.
+
+
+33. moe_cte, shard_on_i_dropping: the FP8 gate/up scale is ignored
+------------------------------------------------------------------
+Status:   Verified.
+Source:   core/moe/moe_cte/bwmm_shard_on_I.py:2747 (gup_scale=None)
+Cases:    moe/repro/moe_cte.py quant
+Bug:      The down scale is applied, but the gate/up scale is never loaded.
+Result:   relative error about 1000000. bf16 weights, or shard_on_i with FP8: correct.
+Fix:      moe/diffs/cte3_dropping_scales.diff. Error 0.008.
+Also:     a block size that is not a multiple of 1024 is accepted, but tokens are lost: block
+          sizes 512 and 1536 give wrong output (moe_cte.py size). No fix tested.
+
+
+34. moe_tkg and moe_block_tkg, selective experts: transposed output almost all wrong
+------------------------------------------------------------------------------------
+Status:   Verified.
+Source:   core/moe/moe_tkg/selective_expert_impl.py, about 393-412
+Cases:    moe/repro/moe_sel_transposed.py, moe/repro/moe_block_transposed_out.py
+Trigger:  output layout _128_Nprgs_Hfree_T, LNC=2, more than one token.
+Bug:      Each core computes only its own tokens, then writes only its own half of the
+          channels. Half of the data for each core is missing.
+Result:   moe_tkg, 2 tokens, H=512: 1018 of 1024 values wrong. moe_block_tkg, 2 tokens,
+          H=1024: 1948 of 2048. One token: correct.
+Fix:      moe/diffs/moe1_transposed_out.diff. moe_tkg no longer splits the tokens for this
+          layout, and is correct. moe_block_tkg rejects the combination instead, as it already
+          does for the input layout.
+
+
+35. mlp, prefill mode, STATIC_MX (trn3): the three projection biases are ignored
+--------------------------------------------------------------------------------
+Status:   Verified. AWS may see this as missing validation.
+Source:   core/mlp/mlp_cte/mx/mlp_cte_mx.py:439
+Cases:    moe/repro/mlp_cte_mx_bias.py, with PLATFORM_TARGET=trn3
+Bug:      The kernel accepts the biases, never reads them, and passes None to the function that
+          would reject them.
+Result:   a bias of 1000 gives the same output as no bias.
+Fix:      moe/diffs/mlp7_cte_mx_bias.diff raises an error.
+
+
+36. build_all2all_dispatch_metadata: fails above 32 tokens
+----------------------------------------------------------
+Status:   Verified. It raises an error; it does not give wrong results.
+Source:   experimental/moe_block/build_all2all_dispatch_metadata.py
+Cases:    moe/repro/subkernels.py
+Bug:      The kernel accepts up to 128 tokens, but the Vector Engine transpose it uses is
+          limited to 32.
+Result:   33 and 128 tokens fail. 8 and 32: correct.
+Fix:      moe/diffs/sub1_sub2_sub3.diff. All four sizes correct.

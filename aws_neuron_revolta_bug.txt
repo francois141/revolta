@@ -1,0 +1,242 @@
+Bugs in the AWS Neuron kernels detected by Revolta
+==================================================
+
+Repository: github.com/aws-neuron/nki-library, main at 7c9c531, nki 0.8.1. Each bug was reported by
+Revolta on the original kernel, and Revolta verifies the kernel with the fix of the PR alone.
+Results were also checked in the AWS CPU simulator, not on a Neuron device. Paths are relative to
+src/nkilib_src/nkilib/. Numbers in aws_neuron.txt are given in brackets.
+
+Summary issue on aws-neuron-sdk: https://github.com/aws-neuron/aws-neuron-sdk/issues/1525
+
+
+1. mlp (TKG): part of the gate/up projection is dropped when the last PSUM column group is smaller [8]
+------------------------------------------------------------------------------------------------------
+Status:   Issue and PR open.
+Issue:    https://github.com/aws-neuron/nki-library/issues/42
+PR:       https://github.com/aws-neuron/nki-library/pull/43
+Case:     target/neuron/work/pr/r/mlp.py
+Bug:      mlp() in TKG mode returns wrong values, without an error, with its default arguments. It
+          happens when the number of 128-channel H tiles per core is larger than the column tiling
+          factor and not a multiple of it. With H = 384 per core, that is every B * S from 33 to 64.
+Cause:    In gate_up_projection (core/mlp/mlp_tkg/mlp_tkg_gate_up_projection.py, line 209),
+          used_columns = max(used_columns, column_tile.size) sits after the column_tile loop. It
+          only sees the last group. With 3 H tiles in groups of 2, used_columns is 1 instead of 2,
+          so the second PSUM column is never added to the output. The same line is in
+          core/moe/moe_tkg/mlp_tkg_gate_up_projection.py and in the copies under models/gpt_oss,
+          models/glm53_trn2 and experimental/kimi_k3.
+Revolta:  It checks every output of a kernel against a mathematical specification, and refutes all
+          400 sampled outputs of mlp() for B=1, S=40, H=384, I=2.
+Fix:      Move the line inside the column_tile loop, in core/mlp and in core/moe. I left the
+          per-model copies unchanged; I can update them here if you want. Only the core/mlp path was
+          run: the core/moe change is the same line in the same function.
+
+
+2. build_all_to_all_v_metadata: the receive counts row is never written [13]
+----------------------------------------------------------------------------
+Status:   Issue and PR open.
+Issue:    https://github.com/aws-neuron/nki-library/issues/44
+PR:       https://github.com/aws-neuron/nki-library/pull/45
+Case:     target/neuron/work/pr/r/a2av.py
+Bug:      build_all_to_all_v_metadata documents row 2 of its result (receive counts) as zeros, but
+          no instruction writes that row. It returns whatever the HBM buffer contained.
+Cause:    Step 4 of experimental/subkernels/build_all_to_all_v_metadata.py copies rows 0 and 1 only.
+          The comment above the allocation says that row 2 is left "full of zeros", but nl.ndarray
+          does not initialize memory.
+Revolta:  It reports that 4 of the 12 elements of the returned tensor are never written, starting at
+          [2, 0].
+Fix:      Write zeros to every row after the first two.
+
+
+3. conv3d_transpose: wrong output with stride 2 when the last C_in tile is partial [new]
+----------------------------------------------------------------------------------------
+Status:   Issue and PR open.
+Issue:    https://github.com/aws-neuron/nki-library/issues/46
+PR:       https://github.com/aws-neuron/nki-library/pull/47
+Case:     target/neuron/work/pr/r/tconv.py
+Bug:      conv3d_transpose returns wrong values, without an error, for some channel counts when the
+          stride is larger than 1. With a 1 x 1 kernel and stride 2, C_in = 128, 160, 192 and 256
+          are correct, but 129, 130, 161 and 257 are wrong.
+Cause:    In _scatter_input_to_stacked (experimental/conv/conv3d_transpose.py), each stacked filter
+          position takes partition_stride partitions. The last C_in tile can be smaller than that.
+          The matmul still reads the partitions in between. The unpacked path zeroes them, but the
+          packed path (use_packed_this) does not.
+Revolta:  It reports that nc_matmul reads stacked_input_1_k0[1, 0] before anything writes it.
+Fix:      Zero the packed columns before the input is loaded, only when the tile is smaller than the
+          partition stride.
+
+
+4. conv3d_transpose: data race between the two cores when the output is cropped (LNC=2) [27]
+--------------------------------------------------------------------------------------------
+Status:   Issue and PR open.
+Issue:    https://github.com/aws-neuron/nki-library/issues/48
+PR:       https://github.com/aws-neuron/nki-library/pull/49
+Case:     target/neuron/work/pr/r/None.py
+Bug:      With LNC=2 and a padding larger than dilation * (K - 1), conv3d_transpose computes a
+          larger output and then crops it. Each core copies the whole shared core_out without
+          waiting for the other core to finish its part, so the result can contain values that are
+          not written yet.
+Cause:    The crop at the end of conv3d_transpose (experimental/conv/conv3d_transpose.py, lines 2753
+          to 2771) has no core_barrier between the writes of core_out and nisa.dma_copy(dst=y_out,
+          src=cropped_view). Both cores also write all of y_out.
+Revolta:  It reports a data race between the cores on core_out: one core reads what the other is
+          still writing.
+Fix:      Add a core_barrier on core_out before the crop, and let core 0 alone write y_out.
+
+
+5. gen_mask_tkg_hbm: wrong mask at LNC=2 when s_prior / 128 is odd [4]
+----------------------------------------------------------------------
+Status:   Issue and PR open.
+Issue:    https://github.com/aws-neuron/nki-library/issues/50
+PR:       https://github.com/aws-neuron/nki-library/pull/51
+Case:     target/neuron/work/pr/r/mask.py
+Bug:      gen_mask_tkg_hbm accepts any s_prior that is a multiple of 128. When it splits s_prior
+          between two cores, each half must also be a multiple of 128. With s_prior = 2176, each
+          core gets 1088 positions, and the mask is incomplete, without an error.
+Cause:    In core/attention/gen_mask_tkg.py, the sharded branch sets s_prior_per_shard = s_prior //
+          lnc and then works in whole tiles of 128 rows. The remaining 64 positions of each core are
+          lost.
+Revolta:  It reports that 1024 of the 17408 mask elements are never written for s_prior = 2176,
+          q_head = 8 and LNC=2.
+Fix:      Reject the shape with an assertion. attention_tkg already makes the same check ("Sharded
+          s_prior must be divisible by p_max"), so no shape that attention_tkg accepts is affected.
+          If you prefer, the kernel could fall back to not splitting s_prior, but then it would no
+          longer match attention_tkg.
+
+
+6. max_pooling_3d: a reduce stage overwrites its own input when every axis grows [28c]
+--------------------------------------------------------------------------------------
+Status:   Issue and PR open.
+Issue:    https://github.com/aws-neuron/nki-library/issues/52
+PR:       https://github.com/aws-neuron/nki-library/pull/53
+Case:     target/neuron/work/pr/r/pool.py
+Bug:      max_pooling_3d with kernel 2, stride 1 and padding 1 on a [1, 4, 4, 4, 4] input gives
+          wrong values in the simulator. neuronx-cc refuses to compile this call (NCC_IBVF029,
+          "Invalid in-place write"), so it cannot give wrong results on a device: a valid shape
+          fails to compile.
+Cause:    _reduce_all_axes (experimental/pooling/max_pooling_3d.py) reduces one axis per stage and
+          alternates between two scratch sections. Stage 2 reuses the section of stage 0. When every
+          axis grows, the output of stage 2 is larger than that of stage 0, so it runs into the
+          section that holds its own input.
+Revolta:  It reports that a tensor_copy reads a buffer after the next stage has overwritten part of
+          it.
+Fix:      Reserve the larger of the two sizes for the first section. Shapes where stage 2 is not
+          larger keep the same memory layout.
+
+
+7. conv3d_bwd: dx is not written for input rows that no output uses [25]
+------------------------------------------------------------------------
+Status:   Issue and PR open.
+Issue:    https://github.com/aws-neuron/nki-library/issues/54
+PR:       https://github.com/aws-neuron/nki-library/pull/55
+Case:     target/neuron/work/pr/r/bwd.py
+Bug:      When the stride leaves input rows that no output reads, their gradient is zero. conv3d_bwd
+          may skip these rows and return uninitialized memory for them. A common case is a patch
+          embedding: a 500 x 500 image with a 16 x 16 kernel and stride 16 leaves rows 496 to 499
+          unused.
+Cause:    _conv3d_dx_col2im (experimental/conv/conv3d_bwd_kernels.py, line 4664) processes dx in
+          bands of rows. When a band contains only unused rows, oo1 <= oo0 and the loop does
+          continue, so the zeros of that band are never stored.
+Revolta:  It reports that 5120 of the 87040 elements of dx are never written, starting at [0, 0, 0,
+          16, 0].
+Fix:      Keep such a band in the schedule with an empty range of output rows. It loads no dy and
+          accumulates nothing, and its zero-initialized buffer is stored to dx.
+
+
+8. conv3d, conv3d_transpose: wrong values in output columns that no input reaches [26]
+--------------------------------------------------------------------------------------
+Status:   Issue and PR open.
+Issue:    https://github.com/aws-neuron/nki-library/issues/56
+PR:       https://github.com/aws-neuron/nki-library/pull/57
+Case:     target/neuron/work/pr/r/conv.py
+Bug:      Some output columns get no contribution from the input: with a width padding larger than
+          dilation * (K_w - 1), or with output_padding in conv3d_transpose. They should be zero (or
+          the bias). When several rows are stacked in PSUM, these columns contain old PSUM values
+          instead.
+Cause:    _compute_unwritten_free_ranges finds the PSUM positions that no matmul writes, to zero
+          them first (experimental/conv/conv3d_helpers.py, and a copy in
+          experimental/conv/conv3d_transpose.py). It marks the whole range from the first to the
+          last valid position as written. With stacked rows that range also contains the uncovered
+          columns between one row and the next.
+Revolta:  It reports that the kernel reads a PSUM element before anything writes it
+          (_conv3d_output_tile, t[0, 15]).
+Fix:      When all stacked filter positions cover the same columns of each row, mark only those
+          columns as written. Otherwise nothing changes.
+
+
+9. gen_mask_tkg_hbm: active mask also written in the first half with transposed output (LNC=2) [2]
+--------------------------------------------------------------------------------------------------
+Status:   Issue and PR open.
+Issue:    https://github.com/aws-neuron/nki-library/issues/58
+PR:       https://github.com/aws-neuron/nki-library/pull/59
+Case:     target/neuron/work/pr/r/masktp.py
+Bug:      With transposed_out=True, LNC=2 and s_prior split between the cores, gen_mask_tkg_hbm
+          writes active_mask twice: at the end of s_prior, which is right, and at the end of the
+          first half, which is wrong. The mask can then allow attention to KV positions that are not
+          cached yet.
+Cause:    In core/attention/gen_mask_tkg.py, _gen_mask_tkg_hbm_s_active_bqh_partition_layout passes
+          active_mask to gen_mask_tkg on both cores. The guard that skips tiles outside the active
+          region compares with s_prior_per_shard, so core 0 takes the end of its own half for the
+          end of s_prior.
+Revolta:  It compares two calls of the kernel that must give the same mask, with LNC=2 and with
+          LNC=1, and refutes 512 output elements, starting at [639] of the flattened output.
+Fix:      When s_prior is split between the cores, pass active_mask only on the last core.
+
+
+10. gen_mask_tkg_hbm: part of active_mask is dropped with a flat KV cache and several s_prior tiles [3]
+-------------------------------------------------------------------------------------------------------
+Status:   Issue and PR open.
+Issue:    https://github.com/aws-neuron/nki-library/issues/60
+PR:       https://github.com/aws-neuron/nki-library/pull/61
+Case:     target/neuron/work/pr/r/maskst.py
+Bug:      With a flat KV cache (block_len=0), gen_mask_tkg_hbm can leave some of the last s_active
+          rows at zero instead of copying them from active_mask. The active tokens then do not
+          attend to each other as requested. It happens when s_prior is processed in several tiles
+          and the active rows do not all fall in the last tile.
+Cause:    In core/attention/gen_mask_tkg.py, a tile is skipped when it ends before the last s_active
+          positions. That is right for a contiguous layout. The flat KV layout is strided, so
+          consecutive positions go to different tiles and the earlier tiles also hold active rows.
+          The same guard is in _gen_mask_sprior_partition_layout and in
+          _gen_mask_tkg_hbm_sprior_partition_layout.
+Revolta:  It compares the mask with one that takes its last s_active rows directly from active_mask,
+          and refutes 102400 output elements for bs=16, q_head=32, s_active=20, s_prior=256.
+Fix:      Do not skip a tile in the strided layout. The loading code already selects the rows that
+          belong to each tile.
+
+
+11. avg_pooling_3d_backward: wrong gradient when the stride is larger than the kernel [30a]
+-------------------------------------------------------------------------------------------
+Status:   Issue and PR open.
+Issue:    https://github.com/aws-neuron/nki-library/issues/62
+PR:       https://github.com/aws-neuron/nki-library/pull/63
+Case:     target/neuron/work/pr/r/avgb.py
+Bug:      avg_pooling_3d_backward can return a wrong gradient, without an error, when the stride is
+          larger than the kernel. Example: a [1, 1, 9, 67, 59] input with kernel 1 and stride (8, 4,
+          1). Input positions that no window covers should have a zero gradient, but some get a
+          value.
+Cause:    _can_fuse_spread (experimental/pooling/avg_pooling_3d_backward.py) decides whether one
+          instruction can spread a value over the whole tile. With one window it only checks that
+          the tile ends before the window does. A tile can also start before the window (own_off <
+          0), and then the positions before the window are filled too.
+Revolta:  It compares the kernel with a direct implementation for kernel size 1, and refutes 3009 of
+          the 35577 output elements.
+Fix:      Also require own_off >= 0. Other tiles take the existing general path.
+
+
+12. mlp (CTE), FP8 weights: gate and up projection biases are multiplied by the quantization scale [31]
+-------------------------------------------------------------------------------------------------------
+Status:   Issue and PR open.
+Issue:    https://github.com/aws-neuron/nki-library/issues/64
+PR:       https://github.com/aws-neuron/nki-library/pull/65
+Case:     target/neuron/work/pr/r/mlpbias.py
+Bug:      In prefill (CTE) mode with STATIC or ROW quantization, mlp() returns wrong values, without
+          an error, when gate_proj_bias_tensor or up_proj_bias_tensor is given. The bias is
+          multiplied by the dequantization scale, so it almost disappears.
+Cause:    _evict_gate_res_tile and _evict_up_res_tile
+          (core/mlp/mlp_cte/basic/mlp_cte_basic_projection.py) add the bias to the raw PSUM and
+          dequantize the sum: (psum + bias) * scale. The docstring of _evict_gate_res_tile gives the
+          intended order: activation(dequant(psum) + bias).
+Revolta:  It checks every output of a kernel against a mathematical specification, and refutes all
+          256 outputs of mlp() in prefill mode with STATIC quantization and gate and up biases.
+Fix:      When there is a bias, dequantize the PSUM tile first, then add the bias. Without a bias,
+          or without quantization, the instructions do not change. With a bias and quantization this
+          adds at most one instruction per tile; I have not measured the cost.
