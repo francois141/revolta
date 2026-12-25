@@ -187,6 +187,34 @@ def get_nc_sub_version():
     return 0
 
 
+DOUBLE_ROW = ("double_row", Member(f"{NKI_ISA}.matmul_perf_mode.double_row"))
+NO_PERF_MODE = (None, "none", Member(f"{NKI_ISA}.matmul_perf_mode.none"))
+
+
+def _matmul(perf_mode=None, **operands):
+    """The matmuls `nc_matmul` computes: one, or under `double_row`, whose contraction is
+    split over the partitions and a first free dimension of 2, one per half, added up."""
+    if perf_mode in NO_PERF_MODE:
+        return [operands]
+    if perf_mode not in DOUBLE_ROW:
+        raise Unsupported(f"`nisa.nc_matmul`'s perf_mode {perf_mode!r}")
+    halves = []
+    for half in range(2):
+        split = {}
+        for keyword in ("stationary", "moving"):
+            view = operands[keyword].pattern_view()
+            if len(view.shape) < 3 or view.shape[1] != 2:
+                raise KernelError(
+                    f"a `double_row` matmul's `{keyword}` needs a first free dimension of 2, "
+                    f"not the shape {list(view.shape)}"
+                )
+            split[keyword] = view.select(1, half)
+        halves.append({**operands, **split})
+    if operands.get("accumulate") is False:
+        halves[1]["accumulate"] = True
+    return halves
+
+
 def _two_sources(dst, srcs, reduce_op, scales=None, **unsupported):
     """`dma_compute`'s operands, its list of sources spread over `src0` and `src1`."""
     if unsupported:
@@ -220,7 +248,15 @@ class _Opcode(Member):
                 raise KernelError(
                     f"operand `{keyword}` of `nisa.{opcode}` is given twice"
                 )
-            operands[keyword] = operand(keyword, value)
+            operands[keyword] = value
+        for given in _matmul(**operands) if opcode == "nc_matmul" else [operands]:
+            self._emit(opcode, given)
+
+    def _emit(self, opcode, given):
+        """Records `opcode` with each operand in its wire form."""
+        operands = {
+            keyword: operand(keyword, value) for keyword, value in given.items()
+        }
         _trace.TRACE.instruction(opcode, operands)
 
 

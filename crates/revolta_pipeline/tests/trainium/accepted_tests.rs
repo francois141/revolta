@@ -93,6 +93,36 @@ fn dynamic_dmas_move_the_rows_their_indices_name() {
     );
 }
 
+// Test that a `double_row` matmul adds the products of its partitions and of both its rows, and
+// that `dma_compute` adds its two sources.
+#[test]
+fn split_sums_add_every_part() {
+    let path = common::trainium::fixtures_dir().join("success/split_sums.py");
+    let call = KernelCall::new(&[("a", &[2, 2, 1]), ("b", &[2, 2, 1])]);
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let outputs = evaluate(&lowered).unwrap();
+
+    let actual: Vec<_> = outputs
+        .outputs
+        .iter()
+        .flat_map(|(_, elements)| elements)
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            "((a[3] * b[3]) + ((a[1] * b[1]) + ((a[2] * b[2]) + ((a[0] * b[0]) + 0))))",
+            "(a[0] + b[0])",
+            "(a[1] + b[1])",
+            "(a[2] + b[2])",
+            "(a[3] + b[3])",
+        ]
+    );
+}
+
 #[test]
 fn tensor_annotations_and_type_checks_accept_tensors_and_views() {
     let path = common::trainium::fixtures_dir().join("success/tensor_annotations.py");
