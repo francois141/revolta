@@ -613,6 +613,12 @@ fn eval_footprint(
                 .map_or(FootprintValue::Written, FootprintValue::Index),
             _ => FootprintValue::Written,
         },
+        SpecExpr::Neg(a) => match eval_footprint(a, env, bindings) {
+            FootprintValue::Index(x) => x
+                .checked_neg()
+                .map_or(FootprintValue::Written, FootprintValue::Index),
+            _ => FootprintValue::Written,
+        },
         SpecExpr::Mul(a, b) => match (
             eval_footprint(a, env, bindings),
             eval_footprint(b, env, bindings),
