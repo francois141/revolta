@@ -2320,12 +2320,10 @@ impl<'p> Interpreter<'p> {
                 self.atomic(t, pc, access)?;
             }
 
-            LoweredInstr::UnmodeledAtomic { instruction } => {
+            LoweredInstr::Unmodeled { instruction } => {
                 return Err(EvalError::Unsupported {
                     pc,
-                    what: format!(
-                        "an atomic whose ordering or type is not modeled ({instruction})"
-                    ),
+                    what: format!("an instruction that is not modeled ({instruction})"),
                 });
             }
         }

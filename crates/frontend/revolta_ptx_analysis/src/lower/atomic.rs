@@ -213,12 +213,12 @@ fn modeled(semantics: MemSemantics, ty: ScalarType) -> bool {
     semantics == MemSemantics::Relaxed && !ty.is_packed_pair() && matches!(ty.bits(), 32 | 64)
 }
 
-fn lower_unmodeled(
+pub(super) fn lower_unmodeled(
     ctx: &mut LoweringContext,
     instruction: String,
     predicate: Option<Predicate>,
 ) -> LowerResult<()> {
-    ctx.emit(LoweredInstr::UnmodeledAtomic { instruction }, predicate)
+    ctx.emit(LoweredInstr::Unmodeled { instruction }, predicate)
 }
 
 fn location(

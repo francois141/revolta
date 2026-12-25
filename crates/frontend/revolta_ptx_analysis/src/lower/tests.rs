@@ -945,9 +945,9 @@ fn test_generic_and_explicit_ld_st_lower() {
 }
 
 #[test]
-fn test_reject_ld_ordering_qualifiers() {
-    assert_rejected("ld.acquire.gpu.global.u32 %r1, [%rd1];", "memory-ordering");
-    assert_rejected("st.release.gpu.global.u32 [%rd1], %r1;", "memory-ordering");
+fn test_unmodeled_ld_st_orderings_stop_only_an_execution() {
+    assert_lowers("ld.acquire.gpu.global.u32 %r1, [%rd1];");
+    assert_lowers("st.release.gpu.global.u32 [%rd1], %r1;");
 }
 
 #[test]

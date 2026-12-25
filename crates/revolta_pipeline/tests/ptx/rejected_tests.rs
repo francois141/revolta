@@ -1677,20 +1677,18 @@ fn test_clusterlaunchcontrol_query_of_a_fabricated_response_is_rejected() {
     }
 }
 
-/// `ld.global.acquire.gpu` (space before semantics) parses, then stops at lowering on its
-/// acquire semantics like `ld.acquire.gpu.global`.
+/// `ld.global.acquire.gpu` (space before semantics) parses, then executing it stops the run on
+/// its acquire semantics like `ld.acquire.gpu.global`.
 #[test]
 fn test_ld_state_space_before_the_semantics() {
     let module = ptx!(parse "execution_error/ld_state_space_before_the_semantics");
-    match analyze_one_thread(&module) {
-        Err(AnalysisError::Lower(LowerError::UnsupportedInstruction { reason, .. })) => {
-            let reason = reason.unwrap_or_default();
-            assert!(
-                reason.contains("memory-ordering qualifier Acquire"),
-                "{reason}"
-            );
+    let mut config = in_out_config(1, 1);
+    config.params.truncate(1);
+    match run_kernel(&module, None, config) {
+        Err(AnalysisError::Eval(EvalError::Unsupported { what, .. })) => {
+            assert!(what.contains("memory-ordering qualifier Acquire"), "{what}");
         }
-        other => panic!("expected UnsupportedInstruction, got {other:?}"),
+        other => panic!("expected Unsupported, got {:?}", other.err()),
     }
 }
 

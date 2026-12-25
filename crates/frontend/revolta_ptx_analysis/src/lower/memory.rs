@@ -17,31 +17,26 @@ use crate::ir::{
     AddressSpace, BinOp, CpAsyncSrcSize, LoweredInstr, MemSpace, Operand, Predicate, UnaryOp,
 };
 
+use super::atomic::lower_unmodeled;
 use super::context::{LocalParamSlot, LoweringContext, unsupported};
 use super::error::{LowerError, LowerResult};
 
-/// Check `ld`/`st` ordering/system qualifiers. `.weak` (default) is modeled;
-/// `.volatile` (morally strong, ISA §8.4.2) is treated as weak too, which can
-/// only add reported races, never hide one. Anything else is rejected.
+/// Whether an `ld`/`st` ordering is modeled. `.weak` (default) is; `.volatile` (morally strong,
+/// ISA §8.4.2) is treated as weak too, which can only add reported races, never hide one.
+fn is_modeled(semantics: MemSemantics) -> bool {
+    match semantics {
+        MemSemantics::Weak | MemSemantics::Volatile => true,
+        MemSemantics::Relaxed | MemSemantics::Acquire | MemSemantics::Release => false,
+    }
+}
+
+/// Reject the `ld`/`st` system qualifiers that are not modeled.
 fn check_mem_access_qualifiers(
     instruction: &str,
-    semantics: MemSemantics,
     scope: Option<ast::MemScope>,
     space_qualifier: Option<ast::StateSpaceQualifier>,
     mmio: bool,
 ) -> LowerResult<()> {
-    match semantics {
-        MemSemantics::Weak | MemSemantics::Volatile => {}
-        MemSemantics::Relaxed | MemSemantics::Acquire | MemSemantics::Release => {
-            return Err(unsupported(
-                instruction,
-                format!(
-                    "memory-ordering qualifier {:?} (atomic protocols are not modeled)",
-                    semantics
-                ),
-            ));
-        }
-    }
     if let Some(scope) = scope {
         return Err(unsupported(
             instruction,
@@ -268,7 +263,11 @@ pub(super) fn lower_load(
         dst,
         addr,
     } = ld;
-    check_mem_access_qualifiers("ld", *semantics, *scope, *space_qualifier, *mmio)?;
+    if !is_modeled(*semantics) {
+        let instruction = format!("ld with memory-ordering qualifier {semantics:?}");
+        return lower_unmodeled(ctx, instruction, predicate);
+    }
+    check_mem_access_qualifiers("ld", *scope, *space_qualifier, *mmio)?;
     if *unified {
         return Err(unsupported("ld", ".unified modifier"));
     }
@@ -354,7 +353,11 @@ pub(super) fn lower_store(
         addr,
         src,
     } = st;
-    check_mem_access_qualifiers("st", *semantics, *scope, *space_qualifier, *mmio)?;
+    if !is_modeled(*semantics) {
+        let instruction = format!("st with memory-ordering qualifier {semantics:?}");
+        return lower_unmodeled(ctx, instruction, predicate);
+    }
+    check_mem_access_qualifiers("st", *scope, *space_qualifier, *mmio)?;
 
     // Param-space stores write a block-scope `.param` slot (callseq idiom)
     if *space == Some(StateSpace::Param) {
