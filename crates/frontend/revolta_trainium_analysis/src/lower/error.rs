@@ -12,7 +12,7 @@ pub enum LowerError {
     // =========================================================================
     // Kernel Errors
     // =========================================================================
-    /// A returned tensor other than one the kernel allocates in `nl.shared_hbm`.
+    /// A returned on-chip tile.
     ReturnsUnallocated(TensorName),
 
     /// A kernel placing some tiles by `address=` and leaving others to the compiler,
@@ -209,8 +209,7 @@ impl fmt::Display for LowerError {
         match self {
             Self::ReturnsUnallocated(tensor) => write!(
                 f,
-                "`{tensor}` is returned, but only an HBM tensor the kernel allocates \
-                 with `nl.shared_hbm` can be"
+                "the on-chip tile `{tensor}` is returned, but only an HBM tensor can be"
             ),
             Self::MixedAllocation { placed, unplaced } => write!(
                 f,
