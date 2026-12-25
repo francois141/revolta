@@ -41,6 +41,10 @@ def __getattr__(name):
 class NKIObject:
     """The base of a kernel's own classes; a plain Python object when traced."""
 
+    def __init__(self, **fields):
+        for name, value in fields.items():
+            object.__setattr__(self, name, value)
+
     def __init_subclass__(cls, **kwargs):
         # NKI takes a `@dataclass` subclass's unannotated attributes as fields too, as
         # nkilib's `SectionParams(section_idx=...)` relies on; CPython's dataclass would not.
