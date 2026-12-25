@@ -105,7 +105,7 @@ pub fn lower_kernel(kernel: &Kernel) -> Result<LoweredKernel, LowerError> {
     let returned = kernel
         .returned
         .iter()
-        .map(|tensor| scope.returned(tensor))
+        .filter_map(|tensor| scope.returned(tensor).transpose())
         .collect::<Result<_, _>>()?;
 
     Ok(LoweredKernel {
@@ -1616,14 +1616,18 @@ impl Scope {
         }
     }
 
-    /// The tensor a kernel returns: one it allocates in HBM, not an argument or a tile.
-    fn returned(&self, name: &TensorName) -> Result<TensorId, LowerError> {
+    /// The tensor a kernel returns, one it allocates in HBM; an argument it returns is an
+    /// output already.
+    fn returned(&self, name: &TensorName) -> Result<Option<TensorId>, LowerError> {
         let id = self.ids[name];
         let entry = &self.entries[id];
-        if (entry.memory, &entry.initial) != (Memory::Hbm, &Initial::Uninitialized) {
+        if entry.memory != Memory::Hbm {
             return Err(LowerError::ReturnsUnallocated(name.clone()));
         }
-        Ok(id)
+        match entry.initial {
+            Initial::Argument | Initial::Integers(_) => Ok(None),
+            Initial::Uninitialized => Ok(Some(id)),
+        }
     }
 
     fn into_tensors(self) -> IdVec<TensorId, Tensor> {
