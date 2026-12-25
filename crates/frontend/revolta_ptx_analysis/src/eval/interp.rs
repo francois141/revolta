@@ -696,6 +696,18 @@ impl<'p> Interpreter<'p> {
                             elems.push((index + k, e));
                         }
                     }
+                    // A packed word over four adjacent byte elements.
+                    (Value::Quad(b0, b1, b2, b3), false) if width == 4 * array.elem_width => {
+                        for (k, e) in [(0, b0), (1, b1), (2, b2), (3, b3)] {
+                            if undefined(e) {
+                                return Err(EvalError::UndefinedOutput {
+                                    array: array.name.clone(),
+                                    index: index + k,
+                                });
+                            }
+                            elems.push((index + k, e));
+                        }
+                    }
                     // A concrete all-zero granule over several narrow elements
                     // (`st.global.v4.b32 [ptr], {0, 0, 0, 0}`): zero reads the
                     // same in every element type, so it splits untyped.
