@@ -8,7 +8,55 @@ use crate::eval::word::is_zero_half;
 
 const N: usize = 32;
 
-pub(in crate::eval) fn execute_mfma_32x32x16_f16(
+pub(in crate::eval) fn execute_mfma_32x32_f16<const R: usize, const E: usize>(
+    arena: &mut ExprArena,
+    registers: &mut WaveRegisters,
+    dst: LaneRegs<16>,
+    src_a: [Vgpr; R],
+    src_b: [Vgpr; R],
+    src_c: MfmaSrcC<16>,
+) -> Result<(), EvalError> {
+    let a = read_f16_wave::<R, E>(arena, registers, src_a)?;
+    let b = read_f16_wave::<R, E>(arena, registers, src_b)?;
+    accumulate(arena, registers, dst, &a, &b, src_c)
+}
+
+pub(in crate::eval) fn execute_mfma_16x16x32_f16(
+    arena: &mut ExprArena,
+    registers: &mut WaveRegisters,
+    dst: LaneRegs<4>,
+    src_a: [Vgpr; 4],
+    src_b: [Vgpr; 4],
+    src_c: MfmaSrcC,
+) -> Result<(), EvalError> {
+    let a = read_f16_wave::<4, 8>(arena, registers, src_a)?;
+    let b = read_f16_wave::<4, 8>(arena, registers, src_b)?;
+    super::mfma_16x16(arena, registers, dst, &a, &b, src_c)
+}
+
+fn read_f16_wave<const R: usize, const E: usize>(
+    arena: &mut ExprArena,
+    registers: &WaveRegisters,
+    regs: [Vgpr; R],
+) -> Result<Vec<[ExprId; E]>, EvalError> {
+    const { assert!(E == 2 * R) };
+    let zero = arena.real(Real::zero());
+    (0..64)
+        .map(|lane| {
+            let mut values = [zero; E];
+            for (pair, reg) in values.as_chunks_mut::<2>().0.iter_mut().zip(regs) {
+                match registers.read_vgpr_word(lane, reg)? {
+                    Word::Bf16 { low, high } => *pair = [low, high],
+                    Word::Value(id) if concrete_word(arena, id) == Some(0) => (),
+                    _ => return Err(EvalError::UnsupportedInstruction),
+                }
+            }
+            Ok(values)
+        })
+        .collect::<Result<Vec<_>, _>>()
+}
+
+pub(in crate::eval) fn execute_mfma_i8(
     arena: &mut ExprArena,
     registers: &mut WaveRegisters,
     dst: LaneRegs<16>,
@@ -20,22 +68,51 @@ pub(in crate::eval) fn execute_mfma_32x32x16_f16(
     let read = |regs: [Vgpr; 4]| {
         (0..64)
             .map(|lane| {
-                let mut values = [zero; 8];
-                for (pair, reg) in values.as_chunks_mut::<2>().0.iter_mut().zip(regs) {
-                    match registers.read_vgpr_word(lane, reg)? {
-                        Word::Bf16 { low, high } => *pair = [low, high],
-                        Word::Value(id) if concrete_word(arena, id) == Some(0) => (),
-                        _ => return Err(EvalError::UnsupportedInstruction),
-                    }
+                let mut row = [zero; 16];
+                for (quad, reg) in row.as_chunks_mut::<4>().0.iter_mut().zip(regs) {
+                    let Word::I8(bytes) = registers.read_vgpr_word(lane, reg)? else {
+                        return Err(EvalError::UnsupportedInstruction);
+                    };
+                    *quad = bytes;
                 }
-                Ok(values)
+                Ok(row)
             })
             .collect::<Result<Vec<_>, _>>()
     };
-
     let a = read(src_a)?;
     let b = read(src_b)?;
-    accumulate(arena, registers, dst, &a, &b, src_c)
+    let mut c = vec![vec![zero; 64]; 16];
+    let mut terms = 0;
+    match src_c {
+        MfmaSrcC::Inline(0) => {}
+        MfmaSrcC::Regs(regs) => {
+            for (column, reg) in c.iter_mut().zip(regs.regs()) {
+                for (lane, id) in column.iter_mut().enumerate() {
+                    match registers.read_lane_word(lane, reg)? {
+                        Word::I32Dot { value, terms: n } => {
+                            *id = value;
+                            terms = terms.max(n);
+                        }
+                        Word::Value(v) if concrete_word(arena, v) == Some(0) => {}
+                        _ => return Err(EvalError::UnsupportedInstruction),
+                    }
+                }
+            }
+        }
+        _ => return Err(EvalError::UnsupportedInstruction),
+    }
+    // An exact dot is valid only while no signed i32 accumulation can wrap.
+    let terms = terms + 32;
+    if terms > i32::MAX as u32 / (128 * 128) {
+        return Err(EvalError::UnsupportedInstruction);
+    }
+    let sums = fma_sums(arena, &a, &b, &c);
+    let dst = dst.regs();
+    for (ij, value) in sums.into_iter().enumerate() {
+        let (lane, reg) = accumulator_location(ij / N, ij % N);
+        registers.write_lane_word(lane, dst[reg], Word::I32Dot { value, terms })?;
+    }
+    Ok(())
 }
 
 pub(in crate::eval) fn execute_mfma_32x32x64_fp8(

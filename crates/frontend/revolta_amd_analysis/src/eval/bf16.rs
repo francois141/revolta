@@ -27,6 +27,16 @@ pub(super) fn execute_bf16_pair_lane(
     instruction: &LoweredInstr,
 ) -> Option<Result<(), EvalError>> {
     match *instruction {
+        LoweredInstr::UnaryOp {
+            op: UnaryOp::CvtF32I32,
+            dst,
+            src,
+        } => {
+            let Word::I32Dot { value, .. } = source_word(arena, registers, lane, src)? else {
+                return None;
+            };
+            Some(registers.write_vgpr(lane, dst, value))
+        }
         // `v_mov_b32 dst, vN` copies the word in either form.
         LoweredInstr::UnaryOp {
             op: UnaryOp::Mov32,
@@ -288,7 +298,7 @@ pub(super) fn execute_bf16_pair_lane(
                     low: high,
                     high: zero_half(arena),
                 },
-                Word::Value(_) => return None,
+                Word::Value(_) | Word::I8(_) | Word::I32Dot { .. } | Word::Signs(_) => return None,
             };
             Some(registers.write_vgpr_word(lane, dst, word))
         }
@@ -331,7 +341,9 @@ pub(super) fn execute_sdwa_lane(
         return Err(EvalError::UnsupportedInstruction);
     };
     let src0 = match registers.read_vgpr_word(lane, src0)? {
-        Word::E4m3(_) => return Err(EvalError::UnsupportedInstruction),
+        Word::I8(_) | Word::I32Dot { .. } | Word::Signs(_) | Word::E4m3(_) => {
+            return Err(EvalError::UnsupportedInstruction);
+        }
         Word::Bf16 { low, high } => Word::Bf16 {
             low: match half {
                 WordHalf::Low => low,
@@ -360,7 +372,9 @@ pub(super) fn execute_sdwa_lane(
             let mask = registers.read_src(arena, lane, src1)?;
             let mask = concrete_word(arena, mask).ok_or(EvalError::SymbolicWord { lane })?;
             let result = match src0 {
-                Word::E4m3(_) => return Err(EvalError::UnsupportedInstruction),
+                Word::I8(_) | Word::I32Dot { .. } | Word::Signs(_) | Word::E4m3(_) => {
+                    return Err(EvalError::UnsupportedInstruction);
+                }
                 Word::Value(bits) => {
                     let bits =
                         concrete_word(arena, bits).ok_or(EvalError::SymbolicWord { lane })?;
@@ -396,7 +410,9 @@ pub(super) fn execute_sdwa_lane(
             let shift = registers.read_src(arena, lane, src1)?;
             let shift = concrete_word(arena, shift).ok_or(EvalError::SymbolicWord { lane })? & 31;
             let result = match src0 {
-                Word::E4m3(_) => return Err(EvalError::UnsupportedInstruction),
+                Word::I8(_) | Word::I32Dot { .. } | Word::Signs(_) | Word::E4m3(_) => {
+                    return Err(EvalError::UnsupportedInstruction);
+                }
                 Word::Value(bits) => {
                     let bits =
                         concrete_word(arena, bits).ok_or(EvalError::SymbolicWord { lane })?;
@@ -425,7 +441,9 @@ pub(super) fn execute_sdwa_lane(
             let mask = registers.read_src(arena, lane, src1)?;
             let mask = concrete_word(arena, mask).ok_or(EvalError::SymbolicWord { lane })? & 0xffff;
             let word = match src0 {
-                Word::E4m3(_) => return Err(EvalError::UnsupportedInstruction),
+                Word::I8(_) | Word::I32Dot { .. } | Word::Signs(_) | Word::E4m3(_) => {
+                    return Err(EvalError::UnsupportedInstruction);
+                }
                 Word::Value(bits) => {
                     let bits =
                         concrete_word(arena, bits).ok_or(EvalError::SymbolicWord { lane })?;
@@ -451,7 +469,9 @@ pub(super) fn execute_sdwa_lane(
             let mask = registers.read_src(arena, lane, src1)?;
             let mask = concrete_word(arena, mask).ok_or(EvalError::SymbolicWord { lane })? & 0xffff;
             let word = match src0 {
-                Word::E4m3(_) => return Err(EvalError::UnsupportedInstruction),
+                Word::I8(_) | Word::I32Dot { .. } | Word::Signs(_) | Word::E4m3(_) => {
+                    return Err(EvalError::UnsupportedInstruction);
+                }
                 Word::Value(bits) => {
                     let bits =
                         concrete_word(arena, bits).ok_or(EvalError::SymbolicWord { lane })?;
@@ -555,7 +575,7 @@ fn or_words(arena: &mut ExprArena, words: Vec<Word>) -> Option<Word> {
     let mut halves = [None, None];
     for word in words {
         let word_halves = match word {
-            Word::E4m3(_) => return None,
+            Word::I8(_) | Word::I32Dot { .. } | Word::Signs(_) | Word::E4m3(_) => return None,
             Word::Bf16 { low, high } => {
                 [low, high].map(|half| (!is_zero_half(arena, half)).then_some(half))
             }
@@ -625,7 +645,7 @@ fn source_word(
 }
 
 /// An unmodified source's concrete word.
-fn concrete_src(
+pub(super) fn concrete_src(
     arena: &mut ExprArena,
     registers: &WaveRegisters,
     lane: usize,
@@ -633,12 +653,14 @@ fn concrete_src(
 ) -> Option<u32> {
     match source_word(arena, registers, lane, src)? {
         Word::Value(value) => concrete_word(arena, value),
-        Word::E4m3(_) | Word::Bf16 { .. } => None,
+        Word::I8(_) | Word::I32Dot { .. } | Word::Signs(_) | Word::E4m3(_) | Word::Bf16 { .. } => {
+            None
+        }
     }
 }
 
 /// The VGPR a source names, when it has no modifiers.
-fn plain_vgpr(src: ModifiedSrc) -> Option<Vgpr> {
+pub(super) fn plain_vgpr(src: ModifiedSrc) -> Option<Vgpr> {
     match src {
         ModifiedSrc {
             src: Vop3Src::Vgpr(reg),

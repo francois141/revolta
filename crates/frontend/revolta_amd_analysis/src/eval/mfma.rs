@@ -11,7 +11,8 @@ use super::word::Word;
 
 mod inputs;
 pub(super) use inputs::{
-    execute_mfma_32x32x16_f16, execute_mfma_32x32x64_fp8, execute_mfma_scale_32x32x64_fp8,
+    execute_mfma_16x16x32_f16, execute_mfma_32x32_f16, execute_mfma_32x32x64_fp8, execute_mfma_i8,
+    execute_mfma_scale_32x32x64_fp8,
 };
 
 const F32: Type = Type::Float(Width(32));
@@ -350,7 +351,11 @@ fn read_e8m0_scales(
                     )),
                 }
             }
-            Word::E4m3(_) | Word::Bf16 { .. } => Err(EvalError::UnsupportedInstruction),
+            Word::I8(_)
+            | Word::I32Dot { .. }
+            | Word::Signs(_)
+            | Word::E4m3(_)
+            | Word::Bf16 { .. } => Err(EvalError::UnsupportedInstruction),
         })
         .collect()
 }

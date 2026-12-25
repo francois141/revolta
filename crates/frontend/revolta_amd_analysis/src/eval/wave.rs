@@ -691,7 +691,9 @@ impl WaveRegisters {
             Word::Value(bits) if arena.as_int_const(bits) == Some(0) => {
                 Ok([arena.real(Real::zero()); 2])
             }
-            Word::Value(_) | Word::E4m3(_) => Err(EvalError::UnsupportedInstruction),
+            Word::Value(_) | Word::E4m3(_) | Word::I8(_) | Word::I32Dot { .. } | Word::Signs(_) => {
+                Err(EvalError::UnsupportedInstruction)
+            }
         }
     }
 

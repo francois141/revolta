@@ -152,7 +152,11 @@ fn take_branch<'a>(
     bindings: &Bindings,
 ) -> Result<Lines<'a>, String> {
     let condition = substitute(condition, bindings)?;
-    let value = signed_integer(&condition).ok_or("expected an integer macro condition")?;
+    let integer = |s: &str| signed_integer(s.trim()).ok_or("expected an integer macro condition");
+    let enabled = match condition.split_once("==") {
+        Some((lhs, rhs)) => integer(lhs)? == integer(rhs)?,
+        None => integer(&condition)? != 0,
+    };
 
     let body = take_block(lines, ".endif")?;
     if body.iter().any(|line| word(line).0 == ".if") {
@@ -168,7 +172,7 @@ fn take_branch<'a>(
         return Err("multiple .else directives".into());
     }
 
-    Ok(if value != 0 { then_branch } else { else_branch })
+    Ok(if enabled { then_branch } else { else_branch })
 }
 
 fn take_block<'a>(lines: &mut Lines<'a>, terminator: &str) -> Result<Lines<'a>, String> {

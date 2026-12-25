@@ -16,6 +16,7 @@ use super::word::Word;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputType {
     F32,
+    InOutF32,
     AtomicSumF32,
     U32,
 }
@@ -23,6 +24,10 @@ pub enum OutputType {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArrayKind {
     Input,
+    /// Each word packs 32 consecutive rows, LSB first, with 0 = -1 and 1 = +1.
+    PackedSigns {
+        columns: u32,
+    },
     /// A read-only input of concrete words, one per `Element::Word` element: integer data
     /// such as counts and indices, which symbolic elements cannot address or divide.
     Integers(Arc<[u32]>),
@@ -43,6 +48,7 @@ pub enum Element {
     /// element is a real, so an output's `OutputType` must be `F32`.
     Bf16,
     E4m3,
+    I8,
 }
 
 impl Element {
@@ -50,14 +56,14 @@ impl Element {
         match self {
             Element::Word => 4,
             Element::Bf16 => 2,
-            Element::E4m3 => 1,
+            Element::E4m3 | Element::I8 => 1,
         }
     }
 }
 
 /// An array in global memory: element `i` is at `base + i * element bytes`. An input
-/// element's value is the symbol for element `i` of `name`; output elements start
-/// unwritten, and the kernel can load only the ones its workgroup has stored.
+/// element's value is its symbol. An in-place output reads its input symbol until
+/// the workgroup writes that element. Other outputs start unwritten.
 #[derive(Debug, Clone)]
 pub struct ArrayDef {
     pub name: String,
@@ -136,6 +142,25 @@ impl GlobalMemory {
         check_unique_names(arrays)?;
         let mut ranges = vec![kernarg_range(kernarg)?];
         for array in arrays {
+            if let ArrayKind::PackedSigns { columns } = array.kind
+                && (array.element != Element::Word
+                    || columns == 0
+                    || !array.len.is_multiple_of(u64::from(columns))
+                    || array.len.checked_mul(32).is_none())
+            {
+                return Err(launch_error(format!(
+                    "{} needs complete rows of packed sign words",
+                    array_label(array)
+                )));
+            }
+            if array.kind == ArrayKind::Output(OutputType::InOutF32)
+                && array.element != Element::Word
+            {
+                return Err(launch_error(format!(
+                    "{} needs f32 words",
+                    array_label(array)
+                )));
+            }
             if array.element == Element::Bf16 && array.kind == ArrayKind::Output(OutputType::U32) {
                 let label = array_label(array);
                 return Err(launch_error(format!(
@@ -186,8 +211,29 @@ impl GlobalMemory {
                 let word = self.flag_word(address, words[index as usize]);
                 return Ok(Word::Value(arena.int(i64::from(word))));
             }
+            if let ArrayKind::PackedSigns { columns } = region.kind {
+                return Ok(Word::Signs(super::signs::SignWord::new(
+                    region.name,
+                    index,
+                    columns,
+                )));
+            }
+            if region.kind == ArrayKind::Output(OutputType::InOutF32) {
+                let written = self
+                    .written
+                    .get(self.selected.unwrap_or(0))
+                    .ok_or(EvalError::GlobalRead { address })?;
+                let value = written
+                    .get(&address)
+                    .copied()
+                    .unwrap_or_else(|| arena.input_element(region.name, index));
+                return Ok(Word::Value(value));
+            }
             if region.kind == ArrayKind::Input {
                 return Ok(match region.element {
+                    Element::I8 => Word::I8(std::array::from_fn(|i| {
+                        arena.input_element(region.name, index + i as u64)
+                    })),
                     Element::E4m3 => Word::E4m3(std::array::from_fn(|i| {
                         arena.input_element(region.name, index + i as u64)
                     })),
@@ -224,7 +270,7 @@ impl GlobalMemory {
         })?;
         let written = self.written.get(self.selected.unwrap_or(0))?;
         Some(match region.element {
-            Element::E4m3 => return None,
+            Element::E4m3 | Element::I8 => return None,
             Element::Word => Word::Value(*written.get(&address)?),
             Element::Bf16 => Word::Bf16 {
                 low: *written.get(&address)?,
@@ -394,7 +440,7 @@ impl GlobalMemory {
 
         // Decode float constants without changing real expressions; integer outputs need known bits.
         let elements = match (element, word) {
-            (Element::E4m3, _) => return Err(EvalError::GlobalWrite { address }),
+            (Element::E4m3 | Element::I8, _) => return Err(EvalError::GlobalWrite { address }),
             (Element::Bf16, word) => {
                 let [low, high] = word
                     .bf16_halves(arena)
@@ -407,7 +453,7 @@ impl GlobalMemory {
                     .ok_or(EvalError::InvalidFloatOutput { address })?;
                 let value = match output_type {
                     OutputType::AtomicSumF32 => return Err(EvalError::GlobalWrite { address }),
-                    OutputType::F32 => {
+                    OutputType::F32 | OutputType::InOutF32 => {
                         as_f32(arena, value).ok_or(EvalError::InvalidFloatOutput { address })?
                     }
                     OutputType::U32 => {
