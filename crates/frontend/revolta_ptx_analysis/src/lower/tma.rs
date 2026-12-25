@@ -374,27 +374,20 @@ pub(super) fn lower_fence_proxy_tensormap(
     Ok(())
 }
 
-/// Lower `prefetch{.const,.param}.tensormap [a]` to a no-op: it only brings
-/// the map into the cache, so it reads nothing the analysis models and orders
-/// nothing. Other `prefetch` forms stay unsupported.
-pub(super) fn lower_prefetch_tensormap(
+/// Lower `prefetch` to a no-op: it only brings a cache line or a tensor map into a cache, so it
+/// reads nothing the analysis models and orders nothing.
+pub(super) fn lower_prefetch(
     ctx: &mut LoweringContext,
     modifiers: &[DottedIdent],
     operands: &[AstOperand],
     predicate: Option<Predicate>,
 ) -> LowerResult<()> {
     const NAME: &str = "prefetch";
-    let mut saw_tensormap = false;
-
     for modifier in modifiers {
         match modifier.to_string().as_str() {
-            "tensormap" => saw_tensormap = true,
-            "const" | "param" => {}
+            "tensormap" | "const" | "param" | "global" | "local" | "L1" | "L2" => {}
             other => return Err(unsupported(NAME, format!("modifier .{other}"))),
         }
-    }
-    if !saw_tensormap {
-        return Err(unsupported(NAME, "only prefetch.tensormap is implemented"));
     }
 
     let [addr] = operands else {
