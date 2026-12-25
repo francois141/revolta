@@ -43,7 +43,7 @@ fn reductions_require_supported_types_and_modifiers() {
         assert!(
             matches!(
                 program.instruction(InstrId(0)),
-                Some(LoweredInstr::UnmodeledAtomic { .. })
+                Some(LoweredInstr::Unmodeled { .. })
             ),
             "{instruction}"
         );

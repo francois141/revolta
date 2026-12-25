@@ -1,6 +1,6 @@
 // CUTLASS's stream-K flag load writes the state space before the semantics
-// (`ld.global.acquire.gpu.b32`), as ptxas accepts: it parses, and then stops at
-// lowering as every acquire load does, atomic protocols being unmodeled.
+// (`ld.global.acquire.gpu.b32`), as ptxas accepts: it parses, and executing it
+// stops the run as every acquire load does, atomic protocols being unmodeled.
 .version 8.7
 .target sm_100a
 .address_size 64

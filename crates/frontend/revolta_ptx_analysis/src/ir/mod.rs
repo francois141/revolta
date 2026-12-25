@@ -1113,9 +1113,9 @@ pub enum LoweredInstr {
         ty: ScalarType,
     },
 
-    /// An `atom` or `red` whose ordering or type is not modeled. Executing one stops the run as
-    /// unsupported; a kernel whose launch never reaches one is analyzed in full.
-    UnmodeledAtomic { instruction: String },
+    /// An atomic or memory access whose ordering or type is not modeled. Executing one stops the
+    /// run as unsupported; a kernel whose launch never reaches one is analyzed in full.
+    Unmodeled { instruction: String },
 
     /// No operation (placeholder)
     Nop,
@@ -1279,7 +1279,7 @@ define_instr_kinds!(
     Trap,
     Reduce,
     Atomic,
-    UnmodeledAtomic,
+    Unmodeled,
     Nop,
 );
 
