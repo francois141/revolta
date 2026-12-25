@@ -361,6 +361,13 @@ impl fmt::Display for LoweredKernel {
                         mask.join(", ")
                     )?
                 }
+                LoweredInstr::DmaSum { dst, srcs } => write!(
+                    f,
+                    "  {} = dma add({}, {})",
+                    region(dst),
+                    region(&srcs[0]),
+                    region(&srcs[1])
+                )?,
                 LoweredInstr::Transpose {
                     dst, data, mover, ..
                 } => {

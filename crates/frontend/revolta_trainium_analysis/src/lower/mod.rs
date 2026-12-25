@@ -173,6 +173,25 @@ fn lower_instruction(
             })
         }
 
+        "dma_compute" => {
+            let [dst, src0, src1, op] =
+                operands(instruction, &["dst", "src0", "src1", "reduce_op"])?;
+            if arith_op(op)? != ArithOp::Add {
+                return Err(StatementError::UnsupportedArithOp(op.clone()));
+            }
+            let [dst, src0, src1] = [
+                scope.region(dst, "dst")?,
+                scope.region(src0, "srcs")?,
+                scope.region(src1, "srcs")?,
+            ];
+            same_elements(&dst, &src0)?;
+            same_elements(&dst, &src1)?;
+            Ok(LoweredInstr::DmaSum {
+                dst: dst.region,
+                srcs: [src0.region, src1.region],
+            })
+        }
+
         "tensor_copy" => {
             let [dst, src] = operands(instruction, &["dst", "src"])?;
             if let Operand::Indirect {

@@ -187,6 +187,19 @@ def get_nc_sub_version():
     return 0
 
 
+def _two_sources(dst, srcs, reduce_op, scales=None, **unsupported):
+    """`dma_compute`'s operands, its list of sources spread over `src0` and `src1`."""
+    if unsupported:
+        raise Unsupported(
+            f"`nisa.dma_compute`'s {', '.join(unsupported)} is not supported"
+        )
+    if len(srcs) != 2:
+        raise Unsupported(f"`nisa.dma_compute` of {len(srcs)} sources is not supported")
+    if scales is not None and any(scale != 1.0 for scale in scales):
+        raise KernelError("`nisa.dma_compute`'s scales must be 1.0")
+    return {"dst": dst, "src0": srcs[0], "src1": srcs[1], "reduce_op": reduce_op}
+
+
 class _Opcode(Member):
     def __call__(self, *args, **kwargs):
         opcode = self.member_of(NKI_ISA)
@@ -200,6 +213,8 @@ class _Opcode(Member):
         operands = {}
         for keyword in UNMODELED:
             kwargs.pop(keyword, None)
+        if opcode == "dma_compute":
+            kwargs = _two_sources(**kwargs)
         for keyword, value in [*zip(params, args), *kwargs.items()]:
             if keyword in operands:
                 raise KernelError(

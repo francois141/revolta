@@ -79,6 +79,13 @@ pub enum LoweredInstr {
         src: TensorRegion,
     },
 
+    /// `dma_compute`: `dst = srcs[0] + srcs[1]` over regions in any memory, their elements
+    /// paired in row-major order.
+    DmaSum {
+        dst: TensorRegion,
+        srcs: [TensorRegion; 2],
+    },
+
     // =========================================================================
     // Elementwise
     // =========================================================================
@@ -210,6 +217,7 @@ impl LoweredInstr {
             LoweredInstr::DmaGather { .. } | LoweredInstr::DmaScatter { .. } => {
                 "dma_copy (indirect)"
             }
+            LoweredInstr::DmaSum { .. } => "dma_compute",
             LoweredInstr::Arith { .. } => "tensor_tensor",
             LoweredInstr::Activation { .. } => "activation",
             LoweredInstr::Reduce { .. } => "tensor_reduce",
@@ -255,6 +263,8 @@ impl LoweredInstr {
                 mover: Mover::Dma(descriptors),
                 ..
             } => Some(*descriptors),
+            // The docs: a `dma_compute` without run-time indices has pre-generated ones.
+            LoweredInstr::DmaSum { .. } => Some(Descriptors::OutOfBand),
             // Only software generates descriptors from a run-time index.
             LoweredInstr::DmaGather { .. } | LoweredInstr::DmaScatter { .. } => {
                 Some(Descriptors::Software)
