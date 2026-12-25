@@ -1,14 +1,15 @@
 //! A lowered kernel: its parameters, tensors, instructions and returned tensor. `Display`
 //! renders it the way the fixtures' expected `.ir` files hold it.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use id_collections::IdVec;
 
 use super::{
-    Accumulation, ArithOp, Copied, Descriptors, DynamicRows, ElementOp, Initial, InstrId, Layout,
-    LoweredInstr, MatmulPass, Mover, Order, Origin, Reduction, RowBase, ScalarOperand, ScalarStep,
-    Selection, Sign, Tensor, TensorId, TensorRegion,
+    Accumulation, ArithOp, Copied, CoreId, Descriptors, DynamicRows, ElementOp, Initial, InstrId,
+    Layout, LoweredInstr, MatmulPass, Mover, Order, Origin, Reduction, RowBase, ScalarOperand,
+    ScalarStep, Selection, Sign, Tensor, TensorId, TensorRegion,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +23,13 @@ pub struct LoweredKernel {
     pub origins: IdVec<InstrId, Origin>,
     /// The HBM tensors it allocates and returns, in order, each once.
     pub returned: Vec<TensorId>,
+}
+
+impl LoweredKernel {
+    /// The cores its instructions run on.
+    pub fn cores(&self) -> BTreeSet<CoreId> {
+        self.origins.values().map(|origin| origin.core).collect()
+    }
 }
 
 impl fmt::Display for LoweredKernel {
@@ -368,6 +376,9 @@ impl fmt::Display for LoweredKernel {
                     region(&srcs[0]),
                     region(&srcs[1])
                 )?,
+                LoweredInstr::CoreBarrier { data } => {
+                    write!(f, "  core_barrier({})", region(data))?
+                }
                 LoweredInstr::Transpose {
                     dst, data, mover, ..
                 } => {

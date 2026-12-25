@@ -98,6 +98,11 @@ pub fn lower_kernel(kernel: &Kernel) -> Result<LoweredKernel, LowerError> {
                 instructions.push(lower_instruction(instruction, &scope).map_err(at)?);
                 origins.push(instruction.origin.clone());
             }
+            Statement::Barrier(barrier) => {
+                let data = scope.region(&barrier.data, "data").map_err(at)?;
+                instructions.push(LoweredInstr::CoreBarrier { data: data.region });
+                origins.push(barrier.origin.clone());
+            }
         }
     }
 

@@ -10,7 +10,7 @@ mod scalar;
 mod tensor;
 
 pub use crate::frontend::ast::{
-    LoopId, LoopIteration, LoopKind, NoReorderId, Origin, Reordering, RowBase,
+    CoreId, LoopId, LoopIteration, LoopKind, NoReorderId, Origin, Reordering, RowBase,
 };
 pub use activation::ActivationFunc;
 pub use arith::{ArithOp, ElementOp};

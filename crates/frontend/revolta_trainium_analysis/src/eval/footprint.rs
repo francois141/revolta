@@ -34,6 +34,8 @@ pub enum Mode {
     Write,
     /// Folds a value into each element: a read, then a write.
     Accumulate(Reducer),
+    /// Orders the accesses of every core around it, touching none itself: `core_barrier`.
+    Synchronize,
 }
 
 /// What an accumulation folds into its location.
@@ -256,6 +258,7 @@ fn accesses(kernel: &LoweredKernel, instruction: &LoweredInstr) -> Vec<Access> {
             access(Mode::Read, &srcs[1]),
             access(Mode::Write, dst),
         ],
+        LoweredInstr::CoreBarrier { data } => vec![access(Mode::Synchronize, data)],
     }
 }
 

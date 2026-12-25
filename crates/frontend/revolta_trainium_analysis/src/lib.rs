@@ -14,7 +14,7 @@ pub use eval::{
     evaluate_sharing_aliases, footprints, record_graph,
 };
 pub use ir::{
-    ActivationFunc, ArithOp, Descriptors, ElementOp, Index, Initial, InstrId, LoopId,
+    ActivationFunc, ArithOp, CoreId, Descriptors, ElementOp, Index, Initial, InstrId, LoopId,
     LoopIteration, LoopKind, LoweredInstr, LoweredKernel, Memory, Mover, NoReorderId, Origin,
     Reordering, ScalarOperand, ScalarStep, Shape, Tensor, TensorId, TensorRegion,
 };
