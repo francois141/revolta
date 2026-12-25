@@ -36,6 +36,13 @@ pub enum EvalError {
         extent: u64,
     },
 
+    /// Two rows a DMA scatters to one element, whose writes land in no specified order.
+    ScatteredTwice {
+        instr: InstrId,
+        tensor: String,
+        index: Index,
+    },
+
     /// A gathered column whose offset the NKI docs' `index[i % 16, i // 16]` and the
     /// rows of its partition's 16-partition group give differently: which one the
     /// hardware reads the docs leave open.
@@ -68,6 +75,7 @@ impl EvalError {
             Self::UninitializedRead { instr, .. }
             | Self::ClobberedRead { instr, .. }
             | Self::IndirectOffset { instr, .. }
+            | Self::ScatteredTwice { instr, .. }
             | Self::IndirectReadings { instr, .. }
             | Self::NotIdentity { instr, .. }
             | Self::ElementCountOverflow { instr, .. } => *instr,
@@ -107,6 +115,15 @@ impl fmt::Display for EvalError {
             } => write!(
                 f,
                 "instruction {}: `{tensor}{index}` is not a concrete integer offset below {extent}",
+                instr.0
+            ),
+            Self::ScatteredTwice {
+                instr,
+                tensor,
+                index,
+            } => write!(
+                f,
+                "instruction {}: two rows are scattered to `{tensor}{index}`, in no specified order",
                 instr.0
             ),
             Self::IndirectReadings {

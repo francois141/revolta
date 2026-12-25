@@ -5,7 +5,8 @@ use id_collections::id_type;
 use crate::frontend::ast::Scalar;
 
 use super::{
-    ActivationFunc, ArithOp, Comparison, ElementOp, ScalarOperand, ScalarStep, TensorRegion,
+    ActivationFunc, ArithOp, Comparison, ElementOp, RowBase, ScalarOperand, ScalarStep,
+    TensorRegion,
 };
 
 /// An instruction's position in its kernel body.
@@ -65,6 +66,17 @@ pub enum LoweredInstr {
         dst: TensorRegion,
         data: TensorRegion,
         index: TensorRegion,
+    },
+    /// `dma_copy` from a dynamic access pattern: `dst`'s elements in row-major order from
+    /// `rows`' in theirs.
+    DmaGather {
+        dst: TensorRegion,
+        rows: DynamicRows,
+    },
+    /// `dma_copy` to a dynamic access pattern.
+    DmaScatter {
+        rows: DynamicRows,
+        src: TensorRegion,
     },
 
     // =========================================================================
@@ -195,6 +207,9 @@ impl LoweredInstr {
             LoweredInstr::Memset { .. } => "memset",
             LoweredInstr::Identity { .. } => "shared_identity_matrix",
             LoweredInstr::Gather { .. } => "tensor_copy (indirect)",
+            LoweredInstr::DmaGather { .. } | LoweredInstr::DmaScatter { .. } => {
+                "dma_copy (indirect)"
+            }
             LoweredInstr::Arith { .. } => "tensor_tensor",
             LoweredInstr::Activation { .. } => "activation",
             LoweredInstr::Reduce { .. } => "tensor_reduce",
@@ -240,9 +255,39 @@ impl LoweredInstr {
                 mover: Mover::Dma(descriptors),
                 ..
             } => Some(*descriptors),
+            // Only software generates descriptors from a run-time index.
+            LoweredInstr::DmaGather { .. } | LoweredInstr::DmaScatter { .. } => {
+                Some(Descriptors::Software)
+            }
             _ => None,
         }
     }
+}
+
+/// The elements of an HBM tensor a DMA addresses with run-time indices: element `[p, i, ...]`
+/// of `pattern`, `[step, count]` pairs, at row-major position `offset + stride * index + p *
+/// step + i * step + ...`. The index is `index[p, 0]` without the `p * step` term for
+/// `RowBase::PerPartition`, and `index[0, 0]` for `RowBase::Shared`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DynamicRows {
+    /// The whole tensor: any element may be accessed, whatever the index holds.
+    pub tensor: TensorRegion,
+    pub index: TensorRegion,
+    pub base: RowBase,
+    pub offset: u64,
+    pub stride: u64,
+    /// The index values below it are in bounds.
+    pub extent: u64,
+    pub pattern: Vec<[u64; 2]>,
+    pub out_of_bounds: OutOfBounds,
+}
+
+/// What a DMA does with an out-of-bounds index, from its `oob_mode=`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutOfBounds {
+    Error,
+    /// Leaves the elements it would have moved unwritten.
+    Skip,
 }
 
 /// Where `tensor_copy_predicated` copies, from its `reverse_pred=`.

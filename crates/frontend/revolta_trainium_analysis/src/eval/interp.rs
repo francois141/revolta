@@ -2,16 +2,16 @@
 //! of its operands, with values as expressions of an `ExprArena`.
 //! Arguments are laid out row-major in HBM, so their symbols and outputs use offsets.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use id_collections::IdVec;
 use revolta_expr::FullOutputs;
 use revolta_expr::symbolic_full::{ExprArena, ExprId, ExprNode, Real, Type};
 
 use crate::ir::{
-    Accumulation, ActivationFunc, ArithOp, Comparison, Copied, ElementOp, Index, InstrId,
-    LoweredInstr, LoweredKernel, MatmulPass, Order, Reduction, ScalarOperand, Sign, TensorId,
-    TensorRegion,
+    Accumulation, ActivationFunc, ArithOp, Comparison, Copied, DynamicRows, ElementOp, Index,
+    InstrId, LoweredInstr, LoweredKernel, MatmulPass, Order, OutOfBounds, Reduction, RowBase,
+    ScalarOperand, Shape, Sign, TensorId, TensorRegion,
 };
 
 use super::EvalError;
@@ -378,6 +378,40 @@ impl<'a> Interpreter<'a> {
                     writes.push(Write::at(dst, [partition, column], value));
                 }
             }
+            LoweredInstr::DmaGather { dst, rows } => {
+                let positions = self.dynamic_positions(instr, rows)?;
+                let destinations: Vec<Index> = indices(instr, dst, &self.tensors)?.collect();
+                for (index, position) in destinations.into_iter().zip(positions) {
+                    let Some(position) = position else { continue };
+                    let value = self.element(instr, rows.tensor.tensor, &position)?;
+                    writes.push(Write {
+                        tensor: dst.tensor,
+                        index,
+                        value,
+                    });
+                }
+            }
+            LoweredInstr::DmaScatter { rows, src } => {
+                let positions = self.dynamic_positions(instr, rows)?;
+                let sources: Vec<Index> = indices(instr, src, &self.tensors)?.collect();
+                let mut written = BTreeSet::new();
+                for (source, position) in sources.into_iter().zip(positions) {
+                    let Some(index) = position else { continue };
+                    if !written.insert(index.clone()) {
+                        return Err(EvalError::ScatteredTwice {
+                            instr,
+                            tensor: self.tensors[rows.tensor.tensor].name().to_string(),
+                            index,
+                        });
+                    }
+                    let value = self.element(instr, src.tensor, &source)?;
+                    writes.push(Write {
+                        tensor: rows.tensor.tensor,
+                        index,
+                        value,
+                    });
+                }
+            }
             LoweredInstr::Transpose {
                 dst, data, middle, ..
             } => {
@@ -521,18 +555,8 @@ impl<'a> Interpreter<'a> {
     ) -> Result<u64, EvalError> {
         const GROUP: u64 = 16;
         let row = partition - partition % GROUP + column % GROUP;
-        let value = self.read(instr, index, [row, column / GROUP])?;
         let [_, extent] = data.tile_extents();
-        let offset = match self.arena.value_node(value) {
-            ExprNode::IntConst(value) => u64::try_from(*value).ok(),
-            ExprNode::RealConst(value) => {
-                let rounded = value.to_f64();
-                let exact = Real::from_f64(rounded).is_ok_and(|exact| exact == *value);
-                (exact && rounded.fract() == 0.0 && rounded >= 0.0).then_some(rounded as u64)
-            }
-            _ => None,
-        };
-        match offset {
+        match self.concrete_index(instr, index, [row, column / GROUP])? {
             Some(offset) if offset < extent => Ok(offset),
             _ => Err(EvalError::IndirectOffset {
                 instr,
@@ -541,6 +565,73 @@ impl<'a> Interpreter<'a> {
                 extent,
             }),
         }
+    }
+
+    /// The tensor index of each element of `rows` in the pattern's row-major order, `None`
+    /// where `oob_mode.skip` drops the element's row.
+    fn dynamic_positions(
+        &mut self,
+        instr: InstrId,
+        rows: &DynamicRows,
+    ) -> Result<Vec<Option<Index>>, EvalError> {
+        let storage = &rows.tensor.shape;
+        let size = storage.element_count().unwrap_or(u64::MAX);
+        let counts = Shape(rows.pattern.iter().map(|&[_, count]| count).collect());
+        let mut starts = Vec::new();
+
+        for partition in 0..rows.index.tile_extents()[0] {
+            let at = [partition, 0];
+            let start = match self.concrete_index(instr, &rows.index, at)? {
+                Some(row) if row < rows.extent => Some(rows.offset + row * rows.stride),
+                Some(_) if rows.out_of_bounds == OutOfBounds::Skip => None,
+                _ => return Err(self.index_out_of_bounds(instr, rows, partition)),
+            };
+            starts.push(start);
+        }
+
+        let mut positions = Vec::new();
+        for local in counts.indices() {
+            let (partition, fixed) = match rows.base {
+                RowBase::PerPartition => (local.0[0], 1),
+                RowBase::Shared => (0, 0),
+            };
+            let steps = rows.pattern.iter().zip(&local.0).skip(fixed);
+            let within: u64 = steps.map(|(&[step, _], i)| step * i).sum();
+            let position = starts[partition as usize].map(|start| start + within);
+            if position.is_some_and(|position| position >= size) {
+                return Err(self.index_out_of_bounds(instr, rows, partition));
+            }
+            positions.push(position.map(|position| storage.index_at(position)));
+        }
+        Ok(positions)
+    }
+
+    fn index_out_of_bounds(&self, instr: InstrId, rows: &DynamicRows, partition: u64) -> EvalError {
+        EvalError::IndirectOffset {
+            instr,
+            tensor: self.tensors[rows.index.tensor].name().to_string(),
+            index: rows.index.tile_index(partition, 0),
+            extent: rows.extent,
+        }
+    }
+
+    /// The non-negative integer `index` holds at `at`, if it is concrete.
+    fn concrete_index(
+        &mut self,
+        instr: InstrId,
+        index: &TensorRegion,
+        at: [u64; 2],
+    ) -> Result<Option<u64>, EvalError> {
+        let value = self.read(instr, index, at)?;
+        Ok(match self.arena.value_node(value) {
+            ExprNode::IntConst(value) => u64::try_from(*value).ok(),
+            ExprNode::RealConst(value) => {
+                let rounded = value.to_f64();
+                let exact = Real::from_f64(rounded).is_ok_and(|exact| exact == *value);
+                (exact && rounded.fract() == 0.0 && rounded >= 0.0).then_some(rounded as u64)
+            }
+            _ => None,
+        })
     }
 
     fn activation(&mut self, func: ActivationFunc, x: ExprId) -> ExprId {

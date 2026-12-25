@@ -15,8 +15,8 @@ use serde_json::{Value as Json, json};
 
 use super::ast::{
     Address, Bounds, Buffer, Dtype, HbmDecl, Instruction, Kernel, LoopId, LoopIteration, LoopKind,
-    NoReorderId, Operand, Origin, Param, Partitions, Reordering, Scalar, Statement, Subscript,
-    TensorName, TileDecl, TileShape,
+    NoReorderId, Operand, Origin, Param, Partitions, Reordering, RowBase, Scalar, Statement,
+    Subscript, TensorName, TileDecl, TileShape,
 };
 use super::parse::{Constant, KernelCall};
 
@@ -400,6 +400,22 @@ enum WireOperand {
         index: String,
         count: Option<u64>,
     },
+    Dynamic {
+        tensor: String,
+        pattern: Vec<[u64; 2]>,
+        offset: u64,
+        index: Box<WireOperand>,
+        base: WireRowBase,
+        stride: u64,
+        extent: u64,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WireRowBase {
+    PerPartition,
+    Shared,
 }
 
 #[derive(Deserialize)]
@@ -607,6 +623,26 @@ impl WireOperand {
                 tensor: names.get(tensor)?,
                 index: names.get(index)?,
                 count,
+            },
+            Self::Dynamic {
+                tensor,
+                pattern,
+                offset,
+                index,
+                base,
+                stride,
+                extent,
+            } => Operand::Dynamic {
+                tensor: names.get(tensor)?,
+                pattern,
+                offset,
+                index: Box::new(index.read(names)?),
+                base: match base {
+                    WireRowBase::PerPartition => RowBase::PerPartition,
+                    WireRowBase::Shared => RowBase::Shared,
+                },
+                stride,
+                extent,
             },
         })
     }

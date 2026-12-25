@@ -402,10 +402,12 @@ class Views:
     def rearrange(self, *args, **kwargs):
         raise Unsupported("`rearrange` is not supported")
 
-    def vector_select(self, *args, **kwargs):
-        raise Unsupported(
-            "`vector_select` (runtime per-partition offsets) is not supported"
-        )
+    def vector_select(self, dim, vector_offset):
+        if dim != 0:
+            raise KernelError("`vector_select` selects dimension 0 only")
+        view = self.pattern_view()
+        pattern = [[0, vector_offset.shape[0]], *view.pattern[1:]]
+        return _dynamic(view, pattern, view.offset, {"vector_offset": vector_offset})
 
 
 def _infer(shape, total, what):
@@ -449,11 +451,14 @@ class Tensor(Views):
             return self.pattern_view()[keys]
         return Region(self, subscript(keys)).checked()
 
-    def ap(self, pattern, offset=0, **unsupported):
-        if unsupported:
-            raise Unsupported(
-                f"`{self.name}.ap`'s {', '.join(unsupported)} is not supported"
-            )
+    def ap(self, pattern, offset=0, dtype=None, **indices):
+        if dtype is not None and self.dtype != dtype:
+            raise Unsupported(f"`{self.name}.ap`'s `dtype` is not supported")
+        if any(indices.get(name) is not None for name in ROW_BASES):
+            return _dynamic(self.pattern_view(), pattern, offset or 0, indices)
+        given = [name for name, value in indices.items() if value is not None]
+        if any(name not in ("indirect_dim", *ROW_BASES) for name in given):
+            raise Unsupported(f"`{self.name}.ap`'s {', '.join(given)} is not supported")
         pairs = []
         for pair in pattern:
             step, count = pair
@@ -620,13 +625,11 @@ class Pattern(Views):
     def offset(self):
         return self._offset
 
-    def ap(self, pattern, offset=None, **unsupported):
-        if offset is not None and self._offset != 0:
-            raise Unsupported(
-                "`.ap` with an offset of a view that has one is ambiguous in the docs"
-            )
-        base = self._offset if offset is None else offset
-        return self.tensor.ap(pattern, base, **unsupported)
+    def ap(self, pattern, offset=None, **indices):
+        base = self._offset + (offset or 0)
+        if any(indices.get(name) is not None for name in ROW_BASES):
+            return _dynamic(self, pattern, base, indices)
+        return self.tensor.ap(pattern, base, **indices)
 
     def __getitem__(self, key):
         view = self
@@ -681,6 +684,71 @@ class Pattern(Views):
         }
 
 
+ROW_BASES = {"vector_offset": "per_partition", "scalar_offset": "shared"}
+
+
+def _dynamic(view, pattern, offset, indices):
+    """`view.ap` with a run-time index scaled by the step of `view`'s `indirect_dim`."""
+    dim = indices.pop("indirect_dim", 0)
+    (name, index), *more = [
+        (name, value) for name, value in indices.items() if value is not None
+    ]
+    if more:
+        raise Unsupported(f"`ap` with both `{name}` and `{more[0][0]}`")
+    if not isinstance(index, Views):
+        raise Unsupported(f"`ap`'s `{name}` must be a tile, not `{index!r}`")
+    if name == "vector_offset" and dim != 0:
+        raise KernelError("`vector_offset` supports `indirect_dim=0` only")
+    pairs = [
+        [non_negative(step, "a step"), non_negative(count, "a count")]
+        for step, count in pattern
+    ]
+    stride, extent = view.pattern_view().pattern[dim]
+    return Dynamic(
+        view.pattern_view().tensor,
+        pairs,
+        offset,
+        ROW_BASES[name],
+        index,
+        stride,
+        extent,
+    )
+
+
+class Dynamic:
+    """A view whose start run-time indices move: an operand of a DMA, of no other use."""
+
+    def __init__(self, tensor, pattern, offset, base, index, stride, extent):
+        self.tensor = tensor
+        self.pattern = pattern
+        self.offset = offset
+        self.base = base
+        self.index = index
+        self.stride = stride
+        self.extent = extent
+
+    @property
+    def shape(self):
+        return tuple(count for _, count in self.pattern)
+
+    @property
+    def dtype(self):
+        return self.tensor.dtype
+
+    def wire(self):
+        return {
+            "dynamic": {
+                "tensor": self.tensor.name,
+                "pattern": self.pattern,
+                "offset": self.offset,
+                "index": self.index.wire(),
+                "base": self.base,
+                "stride": self.stride,
+                "extent": self.extent,
+            }
+        }
+
+
 class Indirect:
     def __init__(self, tensor, index, count):
         self.tensor = tensor
@@ -729,7 +797,7 @@ def non_negative(value, what):
 
 def operand(keyword, value):
     """The wire form of instruction operand `keyword`."""
-    if isinstance(value, (Tensor, Region, Pattern, Indirect, Broadcast)):
+    if isinstance(value, (Tensor, Region, Pattern, Dynamic, Indirect, Broadcast)):
         return value.wire()
     if isinstance(value, Member):
         return {"member": value._path}
