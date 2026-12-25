@@ -1894,6 +1894,18 @@ fn lower_sdwa(op: ir::SdwaOp, operands: &[Operand]) -> Result<LoweredInstr, &'st
             };
             (ir::SdwaOp::AndToHigh32, half, src1, src0)
         }
+        [
+            Operand::SdwaDstWord1,
+            Operand::SdwaDstUnusedPad,
+            Operand::Src0Sel(SdwaSel::Dword),
+            Operand::Src1Sel(SdwaSel::Dword),
+        ] if op == ir::SdwaOp::Xor32 => {
+            let (value, mask) = match vgpr(src0) {
+                Some(_) => (src0, src1),
+                None => (src1, src0),
+            };
+            (ir::SdwaOp::XorToHigh32, ir::WordHalf::Low, value, mask)
+        }
         _ => {
             return Err(
                 "expected dst_sel:DWORD dst_unused:UNUSED_PAD and one source selecting a half",

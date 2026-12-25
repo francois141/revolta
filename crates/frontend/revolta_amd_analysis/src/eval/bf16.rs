@@ -441,6 +441,31 @@ pub(super) fn execute_sdwa_lane(
             };
             registers.write_vgpr_word(lane, dst, word)
         }
+        // Flipping a bf16's sign bit negates it.
+        SdwaOp::XorToHigh32 => {
+            let mask = registers.read_src(arena, lane, src1)?;
+            let mask = concrete_word(arena, mask).ok_or(EvalError::SymbolicWord { lane })? & 0xffff;
+            let word = match src0 {
+                Word::E4m3(_) => return Err(EvalError::UnsupportedInstruction),
+                Word::Value(bits) => {
+                    let bits =
+                        concrete_word(arena, bits).ok_or(EvalError::SymbolicWord { lane })?;
+                    Word::Value(arena.int(i64::from(((bits & 0xffff) ^ mask) << 16)))
+                }
+                Word::Bf16 { low, .. } => {
+                    let high = match mask {
+                        0 => low,
+                        0x8000 => arena.neg(BF16, low),
+                        _ => return Err(EvalError::SymbolicWord { lane }),
+                    };
+                    Word::Bf16 {
+                        low: zero_half(arena),
+                        high,
+                    }
+                }
+            };
+            registers.write_vgpr_word(lane, dst, word)
+        }
         // Integer bits only: a bf16 pair has no known bits to flip.
         SdwaOp::Xor32 => {
             let other = registers.read_src(arena, lane, src1)?;

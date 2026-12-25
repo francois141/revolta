@@ -913,6 +913,8 @@ pub enum SdwaOp {
     /// `(src0 & src1) << 16`: a `v_and_b32_sdwa` writing `dst_sel:WORD_1` with
     /// `dst_unused:UNUSED_PAD`, which keeps the low half of the result in the high half.
     AndToHigh32,
+    /// `(src0 ^ src1) << 16`: a `v_xor_b32_sdwa` writing `dst_sel:WORD_1` as `AndToHigh32` does.
+    XorToHigh32,
 }
 
 /// The integer read-modify-write of an LDS atomic, `word = word op data`.
