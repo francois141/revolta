@@ -184,7 +184,9 @@ impl Lds {
                 encoding::constant(arena, FloatFormat::E4m3, u64::from(byte))
                     .ok_or(EvalError::NotE4m3 { lane })
             }
-            Word::Bf16 { .. } => Err(EvalError::NotE4m3 { lane }),
+            Word::Bf16 { .. } | Word::I8(_) | Word::I32Dot { .. } | Word::Signs(_) => {
+                Err(EvalError::NotE4m3 { lane })
+            }
         }
     }
 }

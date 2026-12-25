@@ -359,8 +359,9 @@ impl Interpreter<'_> {
         wave: WaveId,
         dst: [Sgpr; N],
         base: [Sgpr; 2],
-        offset: u32,
+        offset: ScalarSrc,
     ) -> Result<(), EvalError> {
+        let offset = self.read_scalar_word(wave, offset)?;
         let registers = &mut self.waves[wave].registers;
         // Read both address words before marking any overlapping destinations pending.
         let base_address = registers.read_concrete_address(&self.arena, base)?;
@@ -381,7 +382,11 @@ impl Interpreter<'_> {
             // Scalar registers hold single values, so a bf16 input is not loaded into one.
             let mut load = |address: u64| match self.global.load_dword(address, &mut self.arena)? {
                 Word::Value(value) => Ok(value),
-                Word::E4m3(_) | Word::Bf16 { .. } => Err(EvalError::GlobalRead { address }),
+                Word::I8(_)
+                | Word::I32Dot { .. }
+                | Word::Signs(_)
+                | Word::E4m3(_)
+                | Word::Bf16 { .. } => Err(EvalError::GlobalRead { address }),
             };
             let first = load(address)?;
             let mut values = [first; N];
@@ -413,7 +418,11 @@ impl Interpreter<'_> {
         for (value, word) in values.iter_mut().zip(words) {
             *value = match word {
                 Word::Value(value) => value,
-                Word::E4m3(_) | Word::Bf16 { .. } => {
+                Word::I8(_)
+                | Word::I32Dot { .. }
+                | Word::Signs(_)
+                | Word::E4m3(_)
+                | Word::Bf16 { .. } => {
                     return Err(EvalError::UnsupportedBufferResource {
                         reason: "a scalar load of a packed 16- or 8-bit input",
                     });

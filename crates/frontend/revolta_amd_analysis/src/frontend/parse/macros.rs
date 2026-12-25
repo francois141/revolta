@@ -36,6 +36,17 @@ fn substitute(line: &str, bindings: &BTreeMap<String, String>) -> Result<String,
     Ok(result)
 }
 
+fn condition(expression: &str) -> Result<bool, String> {
+    let integer = |s: &str| {
+        signed_integer(s.trim())
+            .ok_or_else(|| format!("invalid integer macro condition {expression:?}"))
+    };
+    if let Some((lhs, rhs)) = expression.split_once("==") {
+        return Ok(integer(lhs)? == integer(rhs)?);
+    }
+    Ok(integer(expression)? != 0)
+}
+
 fn take_block<'a>(lines: &mut &'a [&'a str], end: &str) -> Result<&'a [&'a str], String> {
     let n = lines
         .iter()
@@ -84,8 +95,7 @@ impl<'a> Expansion<'a> {
                 }
                 ".if" => {
                     let value = substitute(args, bindings)?;
-                    let enabled =
-                        signed_integer(&value).ok_or("expected an integer macro condition")? != 0;
+                    let enabled = condition(&value)?;
                     let body = take_block(&mut lines, ".endif")?;
                     if body.iter().any(|line| word(line).0 == ".if") {
                         return Err("nested .if is unsupported".into());

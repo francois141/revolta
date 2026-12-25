@@ -31,8 +31,8 @@ use super::launch::{WorkgroupLaunch, grid_workgroups, initialize_waves, vary_wor
 use super::lds::{Lds, LdsLaneAccess, LdsRace};
 use super::mfma::{
     execute_mfma_16x16x4_f32, execute_mfma_16x16x16_bf16, execute_mfma_16x16x32_bf16,
-    execute_mfma_16x16x32_fp8, execute_mfma_16x16x128_fp8, execute_mfma_32x32x16_bf16,
-    execute_mfma_32x32x16_f16, execute_mfma_32x32x64_fp8, execute_mfma_scale_16x16x128_fp8,
+    execute_mfma_16x16x32_fp8, execute_mfma_16x16x128_fp8, execute_mfma_32x32_f16,
+    execute_mfma_32x32x16_bf16, execute_mfma_32x32x64_fp8, execute_mfma_scale_16x16x128_fp8,
     execute_mfma_scale_32x32x64_fp8,
 };
 use super::scalar::KernargBuffer;
@@ -57,6 +57,7 @@ pub(crate) struct Interpreter<'a> {
     /// How many workgroups the run covers: one for a selected workgroup, or every workgroup
     /// of the launch grid, X fastest.
     pub(super) workgroups: usize,
+    packed_signs: bool,
 }
 
 /// A run over every workgroup of a launch grid, as `Interpreter::finish_grid` returns it.
@@ -124,6 +125,9 @@ impl<'a> Interpreter<'a> {
         declare_orders(&mut graph);
 
         Ok(Self {
+            packed_signs: arrays
+                .iter()
+                .any(|array| matches!(array.kind, super::ArrayKind::PackedSigns { .. })),
             arena,
             kernarg,
             global,
@@ -186,28 +190,29 @@ impl<'a> Interpreter<'a> {
             .instructions
             .get(pc)
             .ok_or(EvalError::MissingEndPgm)?;
-        let indexed;
+        let mut indexed;
         let instruction = match (self.waves[wave].src0_index, instruction) {
             (None, _) | (_, LoweredInstr::Nop | LoweredInstr::SetGprIndex(None)) => instruction,
-            (Some(index), LoweredInstr::CvtF16F32 { dst, src, half }) => {
-                let Vop3Src::Vgpr(reg) = src.src else {
+            (Some(index), _) => {
+                indexed = instruction.clone();
+                let src = match &mut indexed {
+                    LoweredInstr::CvtF16F32 { src, .. }
+                    | LoweredInstr::UnaryOp {
+                        op: crate::ir::UnaryOp::Mov32,
+                        src,
+                        ..
+                    } => src,
+                    _ => return Err(EvalError::UnsupportedInstruction),
+                };
+                let Vop3Src::Vgpr(reg) = &mut src.src else {
                     return Err(EvalError::UnsupportedInstruction);
                 };
-                let reg = reg
+                reg.0 = reg
                     .0
                     .checked_add(index)
                     .ok_or(EvalError::UnsupportedInstruction)?;
-                indexed = LoweredInstr::CvtF16F32 {
-                    dst: *dst,
-                    src: ModifiedSrc {
-                        src: Vop3Src::Vgpr(Vgpr(reg)),
-                        ..*src
-                    },
-                    half: *half,
-                };
                 &indexed
             }
-            _ => return Err(EvalError::UnsupportedInstruction),
         };
         let mut next = InstrId(pc.0 + 1);
         match instruction {
@@ -290,9 +295,12 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::CarryOp32 { .. }
             | LoweredInstr::Mad64 { .. }
             | LoweredInstr::Mfma16x16x4F32 { .. }
+            | LoweredInstr::Mfma32x32x32I8 { .. }
+            | LoweredInstr::Mfma32x32x8F16 { .. }
             | LoweredInstr::Mfma32x32x16F16 { .. }
             | LoweredInstr::Mfma32x32x64Fp8 { .. }
             | LoweredInstr::Mfma32x32x16Bf16 { .. }
+            | LoweredInstr::Mfma16x16x32F16 { .. }
             | LoweredInstr::Mfma16x16x32Bf16 { .. }
             | LoweredInstr::Mfma16x16x128Fp8 { .. }
             | LoweredInstr::Mfma16x16x16Bf16 { .. }
@@ -509,6 +517,19 @@ impl<'a> Interpreter<'a> {
                 *src_b,
                 *src_c,
             ),
+            LoweredInstr::Mfma16x16x32F16 {
+                dst,
+                src_a,
+                src_b,
+                src_c,
+            } => super::mfma::execute_mfma_16x16x32_f16(
+                &mut self.arena,
+                &mut self.waves[wave].registers,
+                *dst,
+                *src_a,
+                *src_b,
+                *src_c,
+            ),
             LoweredInstr::Mfma16x16x32Bf16 {
                 dst,
                 src_a,
@@ -593,12 +614,38 @@ impl<'a> Interpreter<'a> {
                 *src_c,
                 *scales,
             ),
+            LoweredInstr::Mfma32x32x32I8 {
+                dst,
+                src_a,
+                src_b,
+                src_c,
+            } => super::mfma::execute_mfma_i8(
+                &mut self.arena,
+                &mut self.waves[wave].registers,
+                *dst,
+                *src_a,
+                *src_b,
+                *src_c,
+            ),
+            LoweredInstr::Mfma32x32x8F16 {
+                dst,
+                src_a,
+                src_b,
+                src_c,
+            } => execute_mfma_32x32_f16::<2, 4>(
+                &mut self.arena,
+                &mut self.waves[wave].registers,
+                *dst,
+                *src_a,
+                *src_b,
+                *src_c,
+            ),
             LoweredInstr::Mfma32x32x16F16 {
                 dst,
                 src_a,
                 src_b,
                 src_c,
-            } => execute_mfma_32x32x16_f16(
+            } => execute_mfma_32x32_f16::<4, 8>(
                 &mut self.arena,
                 &mut self.waves[wave].registers,
                 *dst,
@@ -943,6 +990,12 @@ impl<'a> Interpreter<'a> {
     ) -> Result<(), EvalError> {
         let exec = self.waves[wave].exec;
         let registers = &mut self.waves[wave].registers;
+        if self.packed_signs
+            && let Some(result) =
+                super::signs::execute(&mut self.arena, registers, lane, instruction)
+        {
+            return result;
+        }
         if let Some(result) = execute_bf16_pair_lane(&mut self.arena, registers, lane, instruction)
         {
             return result;
@@ -1713,7 +1766,7 @@ fn transpose_source(element: TransposeElement, lane: usize, e: usize) -> (usize,
 /// `v_cvt_pk_bf16_f32`'s rounding.
 pub(super) fn high_half(arena: &mut ExprArena, word: Word) -> Option<ExprId> {
     match word {
-        Word::E4m3(_) => None,
+        Word::I8(_) | Word::I32Dot { .. } | Word::Signs(_) | Word::E4m3(_) => None,
         Word::Bf16 { high, .. } => Some(high),
         Word::Value(value) => match word_select(arena, value) {
             Some((condition, then, otherwise)) => {

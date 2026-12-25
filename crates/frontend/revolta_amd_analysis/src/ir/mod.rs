@@ -756,6 +756,7 @@ impl TernaryOp {
 /// A VOP3 operation on two concrete 32-bit integers. Symbolic operands are rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Vop3BinOp {
+    PkLshlRevB16,
     /// The low word of the product.
     MulLoU32,
     /// The high word of the unsigned product.
@@ -1117,7 +1118,7 @@ pub enum LoweredInstr {
     ScalarLoad {
         dst: ScalarLoadDst,
         base: [Sgpr; 2],
-        offset: u32,
+        offset: ScalarSrc,
     },
     /// `s_buffer_load_dword*`: words of the buffer `rsrc` describes from byte offset
     /// `soffset + imm_offset`, each word past the buffer's `num_records` zero.
@@ -1528,6 +1529,12 @@ pub enum LoweredInstr {
         src_b: LaneRegs<4>,
         src_c: MfmaSrcC,
     },
+    Mfma16x16x32F16 {
+        dst: LaneRegs<4>,
+        src_a: [Vgpr; 4],
+        src_b: [Vgpr; 4],
+        src_c: MfmaSrcC,
+    },
     /// The wave's `D = A * B + C` for a 16 x 16 bf16 `A`, a 16 x 16 bf16 `B` and 16 x 16 f32 `C`
     /// and `D`: lane `l` holds `A[l % 16][4 * (l / 16) + j]` and `B[4 * (l / 16) + j][l % 16]` as
     /// its `j`th bf16, and accumulator register `r` holds `C[4 * (l / 16) + r][l % 16]`.
@@ -1554,6 +1561,18 @@ pub enum LoweredInstr {
         dst: LaneRegs<16>,
         src_a: LaneRegs<4>,
         src_b: LaneRegs<4>,
+        src_c: MfmaSrcC<16>,
+    },
+    Mfma32x32x32I8 {
+        dst: LaneRegs<16>,
+        src_a: [Vgpr; 4],
+        src_b: [Vgpr; 4],
+        src_c: MfmaSrcC<16>,
+    },
+    Mfma32x32x8F16 {
+        dst: LaneRegs<16>,
+        src_a: [Vgpr; 2],
+        src_b: [Vgpr; 2],
         src_c: MfmaSrcC<16>,
     },
     Mfma32x32x16F16 {
@@ -1853,9 +1872,12 @@ impl LoweredInstr {
             Self::CvtFromF64 { .. } => "v_cvt from f64",
             Self::PackedF32 { .. } => "packed f32 op",
             Self::Mfma16x16x4F32 { .. } => "v_mfma_f32_16x16x4_f32",
+            Self::Mfma32x32x32I8 { .. } => "v_mfma_i32_32x32x32_i8",
+            Self::Mfma32x32x8F16 { .. } => "v_mfma_f32_32x32x8_f16",
             Self::Mfma32x32x16F16 { .. } => "v_mfma_f32_32x32x16_f16",
             Self::Mfma32x32x64Fp8 { .. } => "v_mfma_f32_32x32x64_f8f6f4",
             Self::Mfma32x32x16Bf16 { .. } => "v_mfma_f32_32x32x16_bf16",
+            Self::Mfma16x16x32F16 { .. } => "v_mfma_f32_16x16x32_f16",
             Self::Mfma16x16x32Bf16 { .. } => "v_mfma_f32_16x16x32_bf16",
             Self::Mfma16x16x128Fp8 { .. } => "v_mfma_f32_16x16x128_f8f6f4",
             Self::Mfma16x16x16Bf16 { .. } => "v_mfma_f32_16x16x16_bf16",

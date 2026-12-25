@@ -9,6 +9,9 @@ use revolta_graph::StoredValue;
 pub(crate) enum Word {
     Value(ExprId),
     E4m3([ExprId; 4]),
+    I8([ExprId; 4]),
+    Signs(super::signs::SignWord),
+    I32Dot { value: ExprId, terms: u32 },
     Bf16 { low: ExprId, high: ExprId },
 }
 
@@ -24,7 +27,7 @@ impl Word {
     /// halves encode; `None` for a symbolic value, whose bits are unknown, or a NaN half.
     pub fn bf16_halves(self, arena: &mut ExprArena) -> Option<[ExprId; 2]> {
         match self {
-            Word::E4m3(_) => None,
+            Word::I8(_) | Word::I32Dot { .. } | Word::Signs(_) | Word::E4m3(_) => None,
             Word::Bf16 { low, high } => Some([low, high]),
             Word::Value(value) => {
                 let bits = u32::try_from(arena.as_int_const(value)?).ok()?;
@@ -40,7 +43,7 @@ impl Word {
     pub fn e4m3_bytes(self, arena: &mut ExprArena) -> Option<[ExprId; 4]> {
         match self {
             Word::E4m3(bytes) => Some(bytes),
-            Word::Bf16 { .. } => None,
+            Word::Bf16 { .. } | Word::I8(_) | Word::I32Dot { .. } | Word::Signs(_) => None,
             Word::Value(value) => {
                 let bits = u32::try_from(arena.as_int_const(value)?).ok()?;
                 e4m3_reals(arena, bits)
@@ -55,7 +58,11 @@ impl Word {
         match self {
             Word::Value(value) => Some(value),
             Word::Bf16 { low, high } if is_zero_half(arena, low) => Some(high),
-            Word::E4m3(_) | Word::Bf16 { .. } => None,
+            Word::I8(_)
+            | Word::I32Dot { .. }
+            | Word::Signs(_)
+            | Word::E4m3(_)
+            | Word::Bf16 { .. } => None,
         }
     }
 
@@ -63,7 +70,8 @@ impl Word {
     pub fn stored(self) -> StoredValue {
         match self {
             Word::Value(value) => StoredValue::Scalar(value),
-            Word::E4m3(bytes) => StoredValue::Quad(bytes),
+            Word::E4m3(bytes) | Word::I8(bytes) => StoredValue::Quad(bytes),
+            Word::I32Dot { .. } | Word::Signs(_) => StoredValue::Opaque,
             Word::Bf16 { low, high } => StoredValue::Pair(low, high),
         }
     }

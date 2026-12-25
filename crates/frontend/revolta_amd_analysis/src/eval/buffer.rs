@@ -327,6 +327,9 @@ pub(super) fn load_ushort(
 ) -> Result<Word, EvalError> {
     let high_half = start % 4 == 2;
     Ok(match global.load_dword(start - start % 4, arena)? {
+        Word::I8(_) | Word::I32Dot { .. } | Word::Signs(_) => {
+            return Err(EvalError::UnsupportedInstruction);
+        }
         Word::E4m3(bytes) => {
             let i = if high_half { 2 } else { 0 };
             let zero = arena.real(Real::zero());

@@ -19,7 +19,9 @@
 //!
 //! Only `block`, the workgroup, is required; `workgroup` picks the analyzed workgroup of
 //! `grid`, (0, 0, 0) by default. An array holds 32-bit words or pairs of 16-bit reals.
-//! Symbolic inputs may also hold four E4M3 values per word. Outputs are read as reals. An
+//! Symbolic inputs may also hold four E4M3 or i8 values per word. A packed_sign_columns
+//! entry gives the row stride of an input with 32 signs per word. An inout f32 array
+//! reads its initial symbolic elements until written. An
 //! `inout` array of integer `contents` holds flags and counters the kernel may also store and
 //! atomically add to.
 //! The parameters fill the argument buffer at `0x1000`
@@ -49,6 +51,8 @@ struct RawLaunch {
     #[serde(default)]
     zeroed_f32_outputs: Vec<String>,
     #[serde(default)]
+    packed_sign_columns: std::collections::BTreeMap<String, u32>,
+    #[serde(default)]
     params: Vec<launch::Param>,
 }
 
@@ -71,6 +75,14 @@ impl AmdAnalysisConfig {
             .into_iter()
             .map(array)
             .collect::<Result<_, _>>()?;
+
+        for (name, columns) in raw.packed_sign_columns {
+            let input = arrays
+                .iter_mut()
+                .find(|a| a.name == name && a.kind == ArrayKind::Input)
+                .ok_or_else(|| format!("expected symbolic input '{name}' for packed signs"))?;
+            input.kind = ArrayKind::PackedSigns { columns };
+        }
 
         for name in raw.zeroed_f32_outputs {
             let output = arrays
@@ -119,8 +131,18 @@ fn workgroup_in(workgroup: Dims, grid: (u32, u32, u32)) -> Result<(u32, u32, u32
     Ok((x, y, z))
 }
 
-fn array(array: PlacedArray) -> Result<ArrayDef, String> {
+fn array(mut array: PlacedArray) -> Result<ArrayDef, String> {
     let kind = match (array.kind, array.contents) {
+        (LaunchKind::In, Some(contents)) if array.elem_width == 8 => {
+            array.len = array.len.checked_mul(2).ok_or("64-bit array too long")?;
+            array.elem_width = 4;
+            ArrayKind::Integers(
+                contents
+                    .into_iter()
+                    .flat_map(|word| [word as u32, (word >> 32) as u32])
+                    .collect(),
+            )
+        }
         (LaunchKind::In, Some(contents)) => {
             ArrayKind::Integers(contents.into_iter().map(|bits| bits as u32).collect())
         }
@@ -128,6 +150,9 @@ fn array(array: PlacedArray) -> Result<ArrayDef, String> {
         (LaunchKind::Out, _) => ArrayKind::Output(OutputType::F32),
         (LaunchKind::Inout, Some(contents)) => {
             ArrayKind::Flags(contents.into_iter().map(|bits| bits as u32).collect())
+        }
+        (LaunchKind::Inout, None) if matches!(array.dtype.as_deref(), Some("f32" | "fp32")) => {
+            ArrayKind::Output(OutputType::InOutF32)
         }
         (LaunchKind::Inout, None) => {
             return Err(format!(
@@ -146,10 +171,13 @@ fn array(array: PlacedArray) -> Result<ArrayDef, String> {
     let element = match array.elem_width {
         4 => Element::Word,
         2 => Element::Bf16,
+        1 if matches!(array.dtype.as_deref(), Some("i8" | "s8")) && kind == ArrayKind::Input => {
+            Element::I8
+        }
         1 if array.dtype.as_deref() == Some("e4m3") && kind == ArrayKind::Input => Element::E4m3,
         width => {
             return Err(format!(
-                "array '{}' has {width}-byte elements; expected 32-bit words, 16-bit elements or E4M3 inputs",
+                "array '{}' has {width}-byte elements; expected 32-bit words, 16-bit elements or E4M3/i8 inputs",
                 array.name
             ));
         }
@@ -232,7 +260,7 @@ mod tests {
         assert!(error(r#"{"block": 64, "globals": {"G": 1}}"#).contains("unknown field `globals`"));
         assert!(error(r#"{"block": 64, "grid": 2, "workgroup": 2}"#).contains("outside the grid"));
         assert!(
-            error(r#"{"block": 64, "arrays": [{"name": "a", "kind": "inout", "dtype": "f32", "len": 1}]}"#)
+            error(r#"{"block": 64, "arrays": [{"name": "a", "kind": "inout", "dtype": "i32", "len": 1}]}"#)
                 .contains("array 'a' is `inout`, which needs its initial integer `contents`")
         );
         assert!(

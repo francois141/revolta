@@ -429,6 +429,19 @@ pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
             .filter(|piece| !piece.is_empty())
             .map(|piece| match local_labels.reference(piece) {
                 Some(label) => label.map(Operand::Label),
+                None if opcode == "s_set_gpr_idx_on" && piece == "gpr_idx(SRC0)" => {
+                    Ok(Operand::Imm(1))
+                }
+                None if matches!(opcode, "v_mul_f32" | "v_mul_f32_e32" | "v_mul_f32_e64")
+                    && piece.contains('.') =>
+                {
+                    piece
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|x| x.is_finite())
+                        .map(|x| Operand::InlineFloat(x.to_bits()))
+                        .ok_or_else(|| unsupported_operand(piece, line))
+                }
                 None => operand(piece).ok_or_else(|| unsupported_operand(piece, line)),
             })
             .collect::<Result<_, _>>()?;

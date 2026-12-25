@@ -686,6 +686,16 @@ fn lower_as_written(
         ("v_bitop3_b16", [operands @ .., Operand::BitOp3(table)]) => {
             lower_ternary_op(ir::TernaryOp::BitOp3B16(*table), operands)
         }
+        ("v_pk_lshlrev_b16", [dst, amount, src, Operand::OpSel(lo), Operand::OpSelHi(hi)])
+            if lo.as_slice() == [false, false] && hi.as_slice() == [false, true] =>
+        {
+            Ok(Vop3BinOp {
+                op: ir::Vop3BinOp::PkLshlRevB16,
+                dst: single_vgpr(dst)?,
+                src0: vop3_src(amount).ok_or("expected a shift amount")?,
+                src1: Vop3Src::Vgpr(single_vgpr(src)?),
+            })
+        }
         ("v_mul_lo_u32", operands) => lower_vop3_bin_op(ir::Vop3BinOp::MulLoU32, operands),
         ("v_mul_hi_u32", operands) => lower_vop3_bin_op(ir::Vop3BinOp::MulHiU32, operands),
         ("v_mul_hi_i32", operands) => lower_vop3_bin_op(ir::Vop3BinOp::MulHiI32, operands),
@@ -1048,6 +1058,15 @@ fn lower_as_written(
                 src_c: mfma_src_c(dst, src_c)?,
             })
         }
+        ("v_mfma_f32_16x16x32_f16", [dst, a, b, c]) => {
+            let dst = lane_regs(dst).ok_or("expected four aligned destination registers")?;
+            Ok(Mfma16x16x32F16 {
+                dst,
+                src_a: vgprs(a).ok_or("expected 4 aligned VGPRs for A")?,
+                src_b: vgprs(b).ok_or("expected 4 aligned VGPRs for B")?,
+                src_c: mfma_src_c(dst, c)?,
+            })
+        }
         ("v_mfma_f32_16x16x32_bf16", [dst, src_a, src_b, src_c]) => {
             let dst =
                 lane_regs(dst).ok_or("expected an aligned four-VGPR or four-AGPR destination")?;
@@ -1058,7 +1077,7 @@ fn lower_as_written(
                 src_c: mfma_src_c(dst, src_c)?,
             })
         }
-        ("v_mfma_f32_16x16x16_bf16", [dst, src_a, src_b, src_c]) => {
+        ("v_mfma_f32_16x16x16_bf16" | "v_mfma_f32_16x16x16bf16_1k", [dst, src_a, src_b, src_c]) => {
             let dst =
                 lane_regs(dst).ok_or("expected an aligned four-VGPR or four-AGPR destination")?;
             Ok(Mfma16x16x16Bf16 {
@@ -1075,6 +1094,24 @@ fn lower_as_written(
                 src_a: vgprs(a).ok_or("expected 2 aligned VGPRs for A")?,
                 src_b: vgprs(b).ok_or("expected 2 aligned VGPRs for B")?,
                 src_c: mfma_src_c(dst, c)?,
+            })
+        }
+        ("v_mfma_i32_32x32x32_i8", [dst, a, b, c]) => {
+            let dst = lane_regs(dst).ok_or("expected sixteen aligned destination registers")?;
+            Ok(Mfma32x32x32I8 {
+                dst,
+                src_a: vgprs(a).ok_or("expected 4 aligned VGPRs for A")?,
+                src_b: vgprs(b).ok_or("expected 4 aligned VGPRs for B")?,
+                src_c: mfma_src_c16(dst, c)?,
+            })
+        }
+        ("v_mfma_f32_32x32x8_f16" | "v_mfma_f32_32x32x8f16", [dst, a, b, c]) => {
+            let dst = lane_regs(dst).ok_or("expected sixteen aligned destination registers")?;
+            Ok(Mfma32x32x8F16 {
+                dst,
+                src_a: vgprs(a).ok_or("expected 2 aligned VGPRs for A")?,
+                src_b: vgprs(b).ok_or("expected 2 aligned VGPRs for B")?,
+                src_c: mfma_src_c16(dst, c)?,
             })
         }
         ("v_mfma_f32_32x32x16_f16", [dst, a, b, c]) => {
@@ -1218,13 +1255,14 @@ fn lower_as_written(
                 half: ir::WordHalf::Low,
             })
         }
-        (
+        ("v_cvt_f32_f16" | "v_cvt_f32_f16_sdwa", [dst, src, Operand::Src0Sel(SdwaSel::Word1)])
+        | (
             "v_cvt_f32_f16_sdwa",
             [
                 dst,
                 src,
                 Operand::SdwaDstDword,
-                Operand::SdwaDstUnusedPad,
+                Operand::SdwaDstUnusedPad | Operand::SdwaDstUnusedPreserve,
                 Operand::Src0Sel(SdwaSel::Word1),
             ],
         ) => Ok(CvtF32F16 {
@@ -1248,6 +1286,15 @@ fn lower_as_written(
             half: ir::WordHalf::Low,
         }),
         (
+            "v_cvt_f16_f32" | "v_cvt_f16_f32_sdwa",
+            [
+                dst,
+                src,
+                Operand::SdwaDstWord1,
+                Operand::SdwaDstUnusedPreserve,
+            ],
+        )
+        | (
             "v_cvt_f16_f32_sdwa",
             [
                 dst,
@@ -1575,6 +1622,11 @@ fn lower_as_written(
             | "s_setprio"
             | "v_mfma_f32_16x16x4_f32"
             | "v_mfma_f32_32x32x16_f16"
+            | "v_mfma_i32_32x32x32_i8"
+            | "v_mfma_f32_32x32x8_f16"
+            | "v_mfma_f32_32x32x8f16"
+            | "v_mfma_f32_16x16x32_f16"
+            | "v_mfma_f32_16x16x16bf16_1k"
             | "v_mfma_f32_32x32x64_f8f6f4"
             | "v_mfma_f32_16x16x128_f8f6f4"
             | "v_mfma_f32_32x32x16_bf16"
@@ -1670,7 +1722,10 @@ fn lower_scalar_load(
     Ok(LoweredInstr::ScalarLoad {
         dst,
         base: sgprs(base).ok_or("expected an aligned SGPR base pair")?,
-        offset: immediate(offset, 0xfffff).ok_or("expected a nonnegative 20-bit byte offset")?,
+        offset: immediate(offset, 0xfffff)
+            .map(ScalarSrc::Const)
+            .or_else(|| sgpr(offset).map(ScalarSrc::Sgpr))
+            .ok_or("expected an SGPR or a nonnegative 20-bit byte offset")?,
     })
 }
 
@@ -2393,9 +2448,7 @@ fn lower_packed_f32<const N: usize>(
     let high = high.unwrap_or([true; N]);
     let negate_low = negate_low.unwrap_or([false; N]);
     let negate_high = negate_high.unwrap_or([false; N]);
-    // gfx950 cannot select [0,1] for binary low results, or src1/src2 high words for FMA.
-    // LLVM's validateOpSel enforces these restrictions independently of source register class.
-    if (N == 2 && !low[0] && low[1]) || (N == 3 && (low[1] || low[2])) {
+    if N == 3 && (low[1] || low[2]) {
         return Err("unsupported packed f32 low-word selectors on gfx950");
     }
 

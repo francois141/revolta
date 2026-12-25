@@ -749,6 +749,10 @@ pub(super) fn evaluate_vop3_bin_op(
     // Bit `n` is set for each lane `n` below this one; each masked count examines one word of it.
     let lower_lanes = (1u64 << lane) - 1;
     fold_concrete_words(arena, lane, [a, b], |[a, b]| match op {
+        Vop3BinOp::PkLshlRevB16 => {
+            let shift = a & 15;
+            ((b << shift) & 0xffff) | ((b & 0xffff_0000) << shift)
+        }
         Vop3BinOp::MulLoU32 => a.wrapping_mul(b),
         Vop3BinOp::MulHiU32 => ((u64::from(a) * u64::from(b)) >> 32) as u32,
         Vop3BinOp::MulHiI32 => ((i64::from(a as i32) * i64::from(b as i32)) >> 32) as u32,
@@ -1093,7 +1097,7 @@ fn kept_e4m3_bytes(arena: &mut ExprArena, old: Option<Word>) -> [ExprId; 4] {
     let bits = match old {
         Some(Word::E4m3(bytes)) => return bytes,
         Some(Word::Value(value)) => concrete_word(arena, value),
-        Some(Word::Bf16 { .. }) | None => None,
+        Some(Word::Bf16 { .. } | Word::I8(_) | Word::I32Dot { .. } | Word::Signs(_)) | None => None,
     };
     std::array::from_fn(|i| {
         bits.and_then(|bits| {
