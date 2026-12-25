@@ -1100,21 +1100,17 @@ fn same_shape(left: &RegionOperand, right: &RegionOperand) -> Result<(), Stateme
     ]))
 }
 
-/// Check that a DMA's regions have one shape once extent-1 dimensions are dropped too: a
-/// DMA moves elements in row-major order, which those dimensions do not change.
+/// Check that a DMA's regions have as many elements: it moves them in row-major order,
+/// whatever their shapes.
 fn same_elements(left: &RegionOperand, right: &RegionOperand) -> Result<(), StatementError> {
-    let squeezed = |shape: &Shape| -> Vec<u64> {
-        shape
-            .0
-            .iter()
-            .copied()
-            .filter(|&extent| extent != 1)
-            .collect()
-    };
-    if squeezed(&left.kept) == squeezed(&right.kept) {
+    if left.kept.element_count() == right.kept.element_count() {
         return Ok(());
     }
-    same_shape(left, right)
+
+    Err(StatementError::ShapeMismatch([
+        left.described(),
+        right.described(),
+    ]))
 }
 
 /// A shape's partitions and its free extents other than 1, which `same_shape` and
