@@ -43,7 +43,7 @@ use crate::ir::{
     Operand, TensormapFence,
 };
 use revolta_common::logging::{info, warn};
-use revolta_expr::arithmetic::{lut, select};
+use revolta_expr::arithmetic::{clamp, lut, select};
 use revolta_expr::symbolic_full::{
     ExprArena, ExprId, ExprNode, PrmtSelector, Real, StringId, Type, Width,
 };
@@ -1089,8 +1089,17 @@ impl<'p> Interpreter<'p> {
                                 nibble & 7
                             ),
                         })?;
+                        let is_integer =
+                            clamp::saturated_integer_range(&this.arena, byte).is_some();
                         Ok(if nibble & 8 == 0 {
                             byte
+                        } else if is_integer {
+                            return Err(EvalError::Unsupported {
+                                pc,
+                                what: format!(
+                                    "prmt selector {selector:#06x}: sign fill of an integer byte"
+                                ),
+                            });
                         } else {
                             this.arena.neg(Type::Float(Width(8)), byte)
                         })
@@ -1156,6 +1165,8 @@ impl<'p> Interpreter<'p> {
                     let lo = self.apply_clamp(*clamp, lane_ty, lo);
                     let hi = self.apply_clamp(*clamp, lane_ty, hi);
                     self.write_reg(t, *dst, Value::Pair(lo, hi));
+                } else if let Some(v) = self.low_byte_and(t, pc, *op, *ty, src_a, src_b)? {
+                    self.write_reg(t, *dst, v);
                 } else if let Some(v) = self.pair_bitwise_binop(t, pc, *op, *ty, src_a, src_b)? {
                     self.write_reg(t, *dst, v);
                 } else if let Some(v) = self.quad_bitwise_binop(t, pc, *op, *ty, src_a, src_b)? {

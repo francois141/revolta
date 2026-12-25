@@ -512,6 +512,7 @@ impl<'p> Interpreter<'p> {
             && ty.bits() < reg_bits
             && !self.arena.is_undefined(e)
             && !self.arena.is_concrete(e)
+            && !(ty.bits() < 32 && self.is_saturated_to(e, ty.bits()))
             && !self.is_input_of_width(e, ty.bits())
         {
             return Err(EvalError::Unsupported {
@@ -592,6 +593,13 @@ impl<'p> Interpreter<'p> {
         }
 
         let dst_bits = reg_bits(dst);
+        let negative = clamp::saturated_integer_range(&self.arena, e).is_some_and(|(lo, _)| lo < 0);
+        if negative && ty.bits() < dst_bits && !ty.is_signed_int() {
+            return Err(EvalError::Unsupported {
+                pc,
+                what: format!("zero-extending {}-bit load of a signed value", ty.bits()),
+            });
+        }
         if let Some(pair) = self.zero_extend_to_pair(ty.bits(), ty.is_signed_int(), dst_bits, e) {
             return Ok(pair);
         }
@@ -897,6 +905,43 @@ impl<'p> Interpreter<'p> {
             .expect("an integer destination")
     }
 
+    /// `and` of a register with 255 keeps the byte in its low lane and zeroes the others: how
+    /// nvcc packs `cvt.rni.sat.s8` and `cvt.satfinite.e4m3x2` results into words. `None` when
+    /// the masked value is not such a byte.
+    pub(in crate::eval) fn low_byte_and(
+        &mut self,
+        t: ThreadId,
+        pc: InstrId,
+        op: BinOp,
+        ty: ScalarType,
+        src_a: &Operand,
+        src_b: &Operand,
+    ) -> EvalResult<Option<Value>> {
+        if op != BinOp::And {
+            return Ok(None);
+        }
+        let a = self.operand_value(t, pc, src_a)?;
+        let b = self.operand_value(t, pc, src_b)?;
+        let is_mask =
+            |v: Value| matches!(v, Value::Scalar(e) if self.arena.as_int_const(e) == Some(0xff));
+        let masked = match (is_mask(a), is_mask(b)) {
+            (false, true) => a,
+            (true, false) => b,
+            _ => return Ok(None),
+        };
+
+        let zero = self.arena.int(0);
+        Ok(match (masked, ty.bits()) {
+            (Value::Pair(byte, _), 16) => Some(Value::Pair(byte, zero)),
+            (Value::Quad(byte, ..), 32) => Some(Value::Quad(byte, zero, zero, zero)),
+            (Value::Scalar(e), 32) if self.is_saturated_to(e, 8) => {
+                Some(Value::Quad(e, zero, zero, zero))
+            }
+            (Value::Scalar(e), 16) if self.is_saturated_to(e, 8) => Some(Value::Pair(e, zero)),
+            _ => None,
+        })
+    }
+
     /// Whether `e` is an input element of at most `bits` bits, which a wider register holds
     /// zero-extended.
     fn is_input_of_width(&self, e: ExprId, bits: u32) -> bool {
@@ -906,6 +951,15 @@ impl<'p> Interpreter<'p> {
         let name = self.arena.string(array);
         let array = self.config.arrays.iter().find(|array| array.name == name);
         array.is_some_and(|array| 8 * array.elem_width <= u64::from(bits))
+    }
+
+    /// Whether `e` is a saturated integer whose low `bits` bits determine it.
+    fn is_saturated_to(&self, e: ExprId, bits: u32) -> bool {
+        clamp::saturated_integer_range(&self.arena, e).is_some_and(|(lo, hi)| {
+            let signed = lo >= -(1 << (bits - 1)) && hi < 1 << (bits - 1);
+            let unsigned = lo >= 0 && hi < 1 << bits;
+            signed || unsigned
+        })
     }
 
     /// `bmsk.{clamp,wrap}.b32` over concrete operands (PTX ISA 9.7.1.22, Semantics).

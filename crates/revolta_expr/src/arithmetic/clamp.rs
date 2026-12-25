@@ -43,6 +43,21 @@ pub fn within(arena: &mut ExprArena, ty: Type, x: ExprId, limit: f64) -> ExprId 
     arena.min(ty, raised, high)
 }
 
+/// The range of `e` when it is an integer saturated by `min(max(x, lo), hi)`.
+pub fn saturated_integer_range(arena: &ExprArena, e: ExprId) -> Option<(i64, i64)> {
+    let ExprNode::Min(raised, hi) = *arena.value_node(e) else {
+        return None;
+    };
+    let ExprNode::Max(_, lo) = *arena.value_node(raised) else {
+        return None;
+    };
+    matches!(
+        arena.ty(arena.value(e)),
+        Some(Type::Int(..) | Type::Bits(_))
+    )
+    .then_some((arena.as_int_const(lo)?, arena.as_int_const(hi)?))
+}
+
 fn lower_bound(arena: &ExprArena, e: ExprId) -> f64 {
     match *arena.value_node(e) {
         ExprNode::Max(a, b) => lower_bound(arena, a).max(lower_bound(arena, b)),

@@ -806,6 +806,21 @@ fn test_cvt_integer_rounding_bmsk_and_set() {
 }
 
 #[test]
+fn test_quantized_bytes_pack_into_words() {
+    let mut config = PtxAnalysisConfig::new((1, 1, 1));
+    config.arrays = vec![
+        array("in", 0x10000, 4, 2, ArrayKind::Input),
+        array("q", 0x20000, 1, 4, ArrayKind::Output),
+        array("e", 0x30000, 1, 4, ArrayKind::Output),
+        array("b", 0x40000, 1, 2, ArrayKind::Output),
+    ];
+    config.params = ["in", "q", "e", "b"]
+        .map(|name| ParamValue::ArrayPtr(name.to_string()))
+        .to_vec();
+    analyze!("success/quantized_bytes_pack_into_words", config);
+}
+
+#[test]
 fn test_integer_ops_read_a_computed_floats_bits() {
     let mut config = PtxAnalysisConfig::new((1, 1, 1));
     config.arrays = vec![array("out", 0x20000, 4, 3, ArrayKind::Output)];
