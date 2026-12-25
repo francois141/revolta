@@ -14,9 +14,9 @@ pub use eval::{
     evaluate_sharing_aliases, footprints, record_graph,
 };
 pub use ir::{
-    ActivationFunc, ArithOp, Descriptors, Index, Initial, InstrId, LoopId, LoopIteration, LoopKind,
-    LoweredInstr, LoweredKernel, Memory, Mover, NoReorderId, Origin, Reordering, ScalarOperand,
-    ScalarStep, Shape, Tensor, TensorId, TensorRegion,
+    ActivationFunc, ArithOp, Descriptors, ElementOp, Index, Initial, InstrId, LoopId,
+    LoopIteration, LoopKind, LoweredInstr, LoweredKernel, Memory, Mover, NoReorderId, Origin,
+    Reordering, ScalarOperand, ScalarStep, Shape, Tensor, TensorId, TensorRegion,
 };
 pub use launch::TrainiumAnalysisConfig;
 pub use lower::{LowerError, PatternProblem, StatementError, lower_kernel};
