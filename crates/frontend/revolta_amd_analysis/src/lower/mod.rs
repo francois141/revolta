@@ -630,11 +630,14 @@ fn lower_as_written(
         ("v_bfe_i32", operands) => lower_ternary_op(ir::TernaryOp::BfeI32, operands),
         ("v_alignbit_b32", operands) => lower_ternary_op(ir::TernaryOp::AlignBit32, operands),
         ("v_perm_b32", operands) => lower_ternary_op(ir::TernaryOp::Perm32, operands),
-        ("v_and_b32_sdwa", operands) => lower_sdwa(ir::SdwaOp::And32, operands),
-        ("v_or_b32_sdwa", operands) => lower_sdwa(ir::SdwaOp::Or32, operands),
-        ("v_xor_b32_sdwa", operands) => lower_sdwa(ir::SdwaOp::Xor32, operands),
+        ("v_and_b32_sdwa", operands) => lower_sdwa(ir::SdwaOp::And32, operands)
+            .or_else(|_| lower_sdwa_int(ir::BinOp::And32, operands)),
+        ("v_or_b32_sdwa", operands) => lower_sdwa(ir::SdwaOp::Or32, operands)
+            .or_else(|_| lower_sdwa_int(ir::BinOp::Or32, operands)),
+        ("v_xor_b32_sdwa", operands) => lower_sdwa(ir::SdwaOp::Xor32, operands)
+            .or_else(|_| lower_sdwa_int(ir::BinOp::Xor32, operands)),
         ("v_cndmask_b32_sdwa", operands) => lower_sdwa(ir::SdwaOp::CndMask32, operands),
-        ("v_lshlrev_b32_sdwa", [dst, shift, value, selectors @ ..]) => match selectors {
+        ("v_lshlrev_b32_sdwa", operands @ [dst, shift, value, selectors @ ..]) => match selectors {
             [
                 Operand::SdwaDstDword,
                 Operand::SdwaDstUnusedPad,
@@ -651,7 +654,7 @@ fn lower_as_written(
                 extension: ir::HalfExtension::Zero,
                 src1: vop3_src(shift).ok_or("expected a VGPR, an SGPR or an inline shift")?,
             }),
-            _ => Err("expected dst_sel:DWORD dst_unused:UNUSED_PAD src0_sel:DWORD src1_sel:WORD_n"),
+            _ => lower_sdwa_int(ir::BinOp::LShlRev32, operands),
         },
         (mnemonic, operands)
             if let Some(op) = mnemonic.strip_suffix("_sdwa").and_then(word_bin_op) =>
