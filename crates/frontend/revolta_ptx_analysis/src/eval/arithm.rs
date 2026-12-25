@@ -15,7 +15,7 @@ use crate::ir::{BinOp, Clamp, CmpOp, InstrId, IntegerRounding, Operand, UnaryOp}
 use revolta_common::logging::warn;
 use revolta_expr::arithmetic::encoding::FloatFormat;
 use revolta_expr::arithmetic::{clamp, compare, convert, float_fields, sign};
-use revolta_expr::symbolic_full::{ExprArena, ExprId, ExprNode, Signedness, Type, Width};
+use revolta_expr::symbolic_full::{ExprArena, ExprId, ExprNode, Real, Signedness, Type, Width};
 
 /// Which 16-bit half of a `.b32` funnel-shift operand to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +40,14 @@ impl<'p> Interpreter<'p> {
             return self.eval_pred_binop(pc, op, a, b);
         }
 
+        let (a, b) = if ty.is_float() {
+            (a, b)
+        } else {
+            (
+                self.integer_bits(pc, ty.bits(), a)?,
+                self.integer_bits(pc, ty.bits(), b)?,
+            )
+        };
         if !ty.is_float()
             && let (Some(ca), Some(cb)) = (self.arena.as_i64(a), self.arena.as_i64(b))
         {
@@ -276,7 +284,10 @@ impl<'p> Interpreter<'p> {
             op,
             UnaryOp::Not | UnaryOp::Popc | UnaryOp::Brev | UnaryOp::Bfind | UnaryOp::BfindShiftAmt
         ) {
-            a
+            match ty.is_predicate() {
+                true => a,
+                false => self.integer_bits(pc, ty.bits(), a)?,
+            }
         } else {
             self.canon_operand(pc, ty, a)?
         };
@@ -380,15 +391,25 @@ impl<'p> Interpreter<'p> {
             return canon_float_operand(&mut self.arena, pc, ty, operand);
         }
 
-        Ok(self.canon_int_operand(ty, operand))
+        self.canon_int_operand(pc, ty, operand)
     }
 
     /// [`Self::canon_operand`] for an integer, bits or predicate `ty`.
-    fn canon_int_operand(&mut self, ty: ScalarType, operand: ExprId) -> ExprId {
+    fn canon_int_operand(
+        &mut self,
+        pc: InstrId,
+        ty: ScalarType,
+        operand: ExprId,
+    ) -> EvalResult<ExprId> {
         if ty.is_predicate() {
-            return operand;
+            return Ok(operand);
         }
 
+        let bits = self.integer_bits(pc, ty.bits(), operand)?;
+        Ok(self.canon_int_value(ty, bits))
+    }
+
+    fn canon_int_value(&mut self, ty: ScalarType, operand: ExprId) -> ExprId {
         let Some(value) = self.arena.as_int_const(operand) else {
             return operand;
         };
@@ -399,6 +420,31 @@ impl<'p> Interpreter<'p> {
         }
 
         self.arena.int(canonical)
+    }
+
+    /// `e` as an instruction on `bits`-bit integers reads it: a constant float's encoding, any
+    /// other value unchanged. A float the format cannot hold exactly was rounded by the hardware,
+    /// so its bits are unknown.
+    pub(in crate::eval) fn integer_bits(
+        &mut self,
+        pc: InstrId,
+        bits: u32,
+        e: ExprId,
+    ) -> EvalResult<ExprId> {
+        let ExprNode::RealConst(value) = self.arena.value_node(e) else {
+            return Ok(e);
+        };
+        let encoding = match bits {
+            _ if *value == Real::zero() => Some(0),
+            32 => FloatFormat::F32.encode(value),
+            64 => FloatFormat::F64.encode(value),
+            _ => None,
+        };
+        let encoding = encoding.ok_or_else(|| EvalError::Unsupported {
+            pc,
+            what: format!("the {bits}-bit pattern of the computed float constant {value}"),
+        })?;
+        Ok(self.arena.int(encoding as i64))
     }
 
     /// Canonicalize a value crossing a store: concrete integers keep the store
@@ -541,7 +587,7 @@ impl<'p> Interpreter<'p> {
             return Ok(v); // packed f16 pairs
         };
         if self.arena.is_concrete(e) {
-            return Ok(Value::Scalar(self.canon_int_operand(ty, e)));
+            return Ok(Value::Scalar(self.canon_int_value(ty, e)));
         }
 
         let dst_bits = reg_bits(dst);
@@ -565,25 +611,37 @@ impl<'p> Interpreter<'p> {
 
     /// Widening product: operands are reinterpreted at the source type, and
     /// the product is exact in the 2x-wide destination type.
-    pub(in crate::eval) fn mul_wide(&mut self, src_ty: ScalarType, a: ExprId, b: ExprId) -> ExprId {
-        let a = self.canon_int_operand(src_ty, a);
-        let b = self.canon_int_operand(src_ty, b);
-        self.arena.mul(wide_type(src_ty), a, b)
+    pub(in crate::eval) fn mul_wide(
+        &mut self,
+        pc: InstrId,
+        src_ty: ScalarType,
+        a: ExprId,
+        b: ExprId,
+    ) -> EvalResult<ExprId> {
+        let a = self.canon_int_operand(pc, src_ty, a)?;
+        let b = self.canon_int_operand(pc, src_ty, b)?;
+        Ok(self.arena.mul(wide_type(src_ty), a, b))
     }
 
     /// High half of the widening product (nvcc's divide-by-constant idiom).
     /// Composed from existing nodes so it works symbolically and folds when
     /// concrete: `(a * b) >> bits`.
-    pub(in crate::eval) fn mul_hi(&mut self, ty: ScalarType, a: ExprId, b: ExprId) -> ExprId {
-        let a = self.canon_int_operand(ty, a);
-        let b = self.canon_int_operand(ty, b);
+    pub(in crate::eval) fn mul_hi(
+        &mut self,
+        pc: InstrId,
+        ty: ScalarType,
+        a: ExprId,
+        b: ExprId,
+    ) -> EvalResult<ExprId> {
+        let a = self.canon_int_operand(pc, ty, a)?;
+        let b = self.canon_int_operand(pc, ty, b)?;
         let bits = self.arena.int(ty.bits().min(64) as i64);
         let product = self.arena.mul(wide_type(ty), a, b);
-        if ty.is_signed_int() {
+        Ok(if ty.is_signed_int() {
             self.arena.shr(wide_type(ty), product, bits)
         } else {
             self.arena.lshr(wide_type(ty), product, bits)
-        }
+        })
     }
 
     /// The high half of a 64-bit product: exact on concrete operands (in 128
@@ -650,6 +708,14 @@ impl<'p> Interpreter<'p> {
         a: ExprId,
         b: ExprId,
     ) -> EvalResult<ExprId> {
+        let (a, b) = if ty.is_float() || ty.is_predicate() {
+            (a, b)
+        } else {
+            (
+                self.integer_bits(pc, ty.bits(), a)?,
+                self.integer_bits(pc, ty.bits(), b)?,
+            )
+        };
         // Concrete integer comparisons need width/signedness care
         // (`setp.lt.u32` on canonical values would misorder negatives).
         if !ty.is_float()
@@ -755,11 +821,11 @@ impl<'p> Interpreter<'p> {
         // Integer source: read at the *source* format first (ISA Table 15), so
         // `and.b32`'s 4294967288 is -8 under `cvt.s64.s32`. Symbolic integers
         // pass through (data, not addresses, in a structured-CTA).
-        let a = self.canon_int_operand(src_ty, a);
+        let a = self.canon_int_operand(pc, src_ty, a)?;
         if dst_ty.is_float() {
             return Ok(self.arena.to_float(expr_type(dst_ty), a));
         }
-        Ok(self.canon_int_operand(dst_ty, a))
+        Ok(self.canon_int_value(dst_ty, a))
     }
 
     /// `cvt` with integer rounding, exact on a concrete value. A symbolic one is rounded

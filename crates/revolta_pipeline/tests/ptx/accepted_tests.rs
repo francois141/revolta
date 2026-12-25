@@ -805,6 +805,14 @@ fn test_cvt_integer_rounding_bmsk_and_set() {
     analyze!("success/cvt_integer_rounding_bmsk_and_set", config);
 }
 
+#[test]
+fn test_integer_ops_read_a_computed_floats_bits() {
+    let mut config = PtxAnalysisConfig::new((1, 1, 1));
+    config.arrays = vec![array("out", 0x20000, 4, 3, ArrayKind::Output)];
+    config.params = vec![ParamValue::ArrayPtr("out".to_string())];
+    analyze!("success/integer_ops_read_a_computed_floats_bits", config);
+}
+
 /// `atom` lowers though this one's acquire is not modeled: only executing it stops the run, so a
 /// kernel whose launch skips it (EfficientNMS outside its ONNX output) is analyzed in full.
 #[test]

@@ -1,0 +1,29 @@
+.version 8.0
+.target sm_90
+.address_size 64
+
+// Integer instructions on 0.5 + 0.25 read its encoding, 0x3F400000: a top-k kernel packs a score
+// and an index into one integer key this way. out[0..2] are 0xBF400000, 0 and 1.
+.visible .entry k(
+    .param .u64 k_param_0
+)
+{
+    .reg .pred %p<2>;
+    .reg .f32 %f<4>;
+    .reg .b32 %r<6>;
+    .reg .b64 %rd<2>;
+
+    ld.param.u64 %rd1, [k_param_0];
+    mov.f32 %f1, 0f3F000000;
+    mov.f32 %f2, 0f3E800000;
+    add.f32 %f3, %f1, %f2;
+    mov.b32 %r1, %f3;
+    xor.b32 %r2, %r1, -2147483648;
+    st.global.u32 [%rd1], %r2;
+    setp.lt.s32 %p1, %r1, 5;
+    selp.b32 %r3, 1, 0, %p1;
+    st.global.u32 [%rd1+4], %r3;
+    bfe.u32 %r4, %r1, 22, 2;
+    st.global.u32 [%rd1+8], %r4;
+    ret;
+}
