@@ -12,8 +12,8 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use crate::common::trainium::{
-    fixture_source, lower_attention, lower_mamba, lower_sample, nki_sample_source, reduced_tiles,
-    tileable_attention_kernels, tileable_mamba_kernels,
+    fixture_source, fixtures_dir, lower_attention, lower_mamba, lower_sample, nki_sample_source,
+    reduced_tiles, tileable_attention_kernels, tileable_mamba_kernels, tracer,
 };
 use revolta_graph::ConflictKind::{self, ReadWrite, WriteRead, WriteWrite};
 use revolta_graph::{EventGraph, EventId, ExecContext, Terminal, ThreadIdx};
@@ -21,7 +21,7 @@ use revolta_graph::{GraphConclusion, GraphReport, check_graph};
 use revolta_trainium_analysis::frontend::parse::{Constant, KernelCall, TileSizes};
 use revolta_trainium_analysis::{
     Execution, InstrId, LoweredKernel, NoReorder, OrderingPolicy, OutOfBandDmas, PlacedTiles,
-    Reductions, Reordering, WriteAfterWrite, evaluate, footprints, record_graph,
+    Reductions, Reordering, WriteAfterWrite, evaluate, footprints, lower_kernel, record_graph,
 };
 
 /// Each parameter's name and shape.
@@ -145,6 +145,38 @@ fn nki_out_of_band_dmas_race_unless_the_policy_orders_them() {
     };
     let (_, report) = check_under(ordered, name, &shapes);
     assert_eq!(report.conclusion(), GraphConclusion::Verified);
+}
+
+/// `core_barrier.py` on two cores, with its barrier or without, recorded and checked.
+fn check_on_two_cores(ordered: bool) -> (EventGraph, GraphReport) {
+    let path = fixtures_dir().join("success/core_barrier.py");
+    let call = KernelCall {
+        constants: &[("ordered", Constant::Bool(ordered))],
+        ..KernelCall::new(&[("a", &[4, 2])])
+    };
+    let two = std::num::NonZeroU32::new(2).unwrap();
+    let kernel = tracer()
+        .trace_cores(&path, &[], "kernel", &call, two)
+        .unwrap();
+
+    let graph = record(&lower_kernel(&kernel).unwrap(), OrderingPolicy::BASELINE);
+    let report = check_graph(&graph);
+    (graph, report)
+}
+
+// Test that a core reading what the other wrote races with it unless a `core_barrier` on that
+// tensor stands between them.
+#[test]
+fn nki_cores_sharing_a_tensor_race_without_a_core_barrier() {
+    let (_, report) = check_on_two_cores(true);
+    assert_eq!(report.conclusion(), GraphConclusion::Verified);
+
+    let (graph, report) = check_on_two_cores(false);
+    assert_eq!(report.conclusion(), GraphConclusion::Rejected);
+    assert_eq!(
+        conflicts(&graph, &report),
+        BTreeSet::from([(1, 4, WriteRead)])
+    );
 }
 
 // Test that kernels whose every reuse of a location is read or rewritten in order verify:

@@ -80,7 +80,9 @@ def main():
 
 def trace(request, _trace):
     trace = _trace.reset(
-        _trace.TileSizes(**request["tile_sizes"]), request["nc_version"]
+        _trace.TileSizes(**request["tile_sizes"]),
+        request["nc_version"],
+        _trace.Program(**request["program"]),
     )
     module = load_module(Path(request["file"]).resolve(), request["search_path"])
     function = getattr(module, request["kernel"], None)

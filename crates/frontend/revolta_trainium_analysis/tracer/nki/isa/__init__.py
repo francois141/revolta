@@ -130,6 +130,7 @@ POSITIONAL = {
     "nc_n_gather": ("dst", "data", "indices"),
     "tensor_partition_reduce": ("dst", "op", "data"),
     "max8": ("dst", "src"),
+    "core_barrier": ("data", "cores", "engine"),
 }
 
 # Operands that name an instruction or choose how fast it runs, not what it computes.

@@ -49,9 +49,18 @@ class TileSizes:
 
 
 @dataclass
+class Program:
+    """Which of the cores the kernel is launched on this trace runs."""
+
+    id: int = 0
+    count: int = 1
+
+
+@dataclass
 class Trace:
     tile_sizes: TileSizes = field(default_factory=TileSizes)
     nc_version: int = 3
+    program: Program = field(default_factory=Program)
     names: set = field(default_factory=set)
     body: list = field(default_factory=list)
     loops: list = field(default_factory=list)
@@ -91,9 +100,9 @@ class Trace:
 TRACE = Trace()
 
 
-def reset(tile_sizes, nc_version):
+def reset(tile_sizes, nc_version, program):
     global TRACE
-    TRACE = Trace(tile_sizes=tile_sizes, nc_version=nc_version)
+    TRACE = Trace(tile_sizes=tile_sizes, nc_version=nc_version, program=program)
     return TRACE
 
 
@@ -961,7 +970,8 @@ def extents(shape, what):
     return result
 
 
-def declare_hbm(shape, dtype, name=None):
+def declare_hbm(shape, dtype, name=None, shared=True):
+    """An HBM tensor; every core sees one `shared` tensor, told apart by its `name`."""
     shape = extents(shape, "an HBM tensor")
     tensor = Tensor(tensor_name(name), shape, "hbm", dtype)
     TRACE.body.append(
@@ -970,6 +980,7 @@ def declare_hbm(shape, dtype, name=None):
                 "name": tensor.name,
                 "shape": shape,
                 "dtype": wire_dtype(dtype),
+                "sharing": {"shared": name or ""} if shared else {"private": None},
             }
         }
     )
