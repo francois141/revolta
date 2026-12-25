@@ -20,8 +20,8 @@ pub struct LoweredKernel {
     pub instructions: IdVec<InstrId, LoweredInstr>,
     /// Where each instruction was emitted, by the same ids as `instructions`.
     pub origins: IdVec<InstrId, Origin>,
-    /// The HBM tensor it allocates and returns, if any.
-    pub returned: Option<TensorId>,
+    /// The HBM tensors it allocates and returns, in order, each once.
+    pub returned: Vec<TensorId>,
 }
 
 impl fmt::Display for LoweredKernel {
@@ -72,9 +72,11 @@ impl fmt::Display for LoweredKernel {
 
         let params: Vec<&str> = self.params.iter().map(|&param| name(param)).collect();
         write!(f, "kernel {}({})", self.name, params.join(", "))?;
-        match self.returned {
-            Some(returned) => writeln!(f, " -> {}", name(returned))?,
-            None => writeln!(f)?,
+        if self.returned.is_empty() {
+            writeln!(f)?;
+        } else {
+            let returned: Vec<&str> = self.returned.iter().map(|&tensor| name(tensor)).collect();
+            writeln!(f, " -> {}", returned.join(", "))?;
         }
 
         for tensor in self.tensors.values() {

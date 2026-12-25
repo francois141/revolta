@@ -359,7 +359,7 @@ fn canonical(kernel: &Kernel) -> Kernel {
             Statement::DeclareHbm(tensor) => &tensor.name,
             Statement::Instruction(_) => continue,
         };
-        if Some(declared) != kernel.returned.as_ref() {
+        if !kernel.returned.contains(declared) {
             let renamed = TensorName(format!("t{}", names.len()));
             names.insert(declared.clone(), renamed);
         }

@@ -568,8 +568,8 @@ fn kernel(program: &Program, name: &str, call: &KernelCall) -> Result<Kernel, Pa
     }
 
     let returned = match run(&function.body, &mut trace, &mut frame)? {
-        Value::None => None,
-        Value::Tensor(tensor) => Some(tensor),
+        Value::None => Vec::new(),
+        Value::Tensor(tensor) => vec![tensor],
         other => bail!(line, "a kernel can only return a tensor, not `{other}`"),
     };
 

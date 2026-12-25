@@ -92,27 +92,43 @@ def trace(request, _trace):
 
     params, arguments = bind(function, request, _trace)
     trace.kernel_code = function.__code__
-    returned, binding = call_kernel(function, arguments)
-    if returned is not None and not isinstance(returned, _trace.Tensor):
-        raise _trace.Unsupported(
-            f"a kernel returning `{type(returned).__name__}` is not supported"
-        )
+    returned, bindings = call_kernel(function, arguments)
     body = trace.body
-    if returned is not None and binding is not None and binding not in trace.names:
-        body = renamed(body, returned.name, binding)
-        returned.name = binding
+    tensors = returned_tensors(returned, _trace)
+    for tensor in tensors:
+        names = [name for name, value in bindings.items() if value is tensor]
+        if len(names) == 1 and names[0] not in trace.names:
+            body = renamed(body, tensor.name, names[0])
+            tensor.name = names[0]
+            trace.names.add(tensor.name)
     return {
         "name": request["kernel"],
         "params": params,
         "body": body,
-        "returned": None if returned is None else returned.name,
+        "returned": [tensor.name for tensor in tensors],
     }
 
 
+def returned_tensors(returned, _trace):
+    """The distinct tensors a kernel returns, in order: one, a tuple or list of them, whose
+    `None` items are outputs the call did not ask for, or none."""
+    items = returned if isinstance(returned, (tuple, list)) else [returned]
+    tensors = []
+    for item in items:
+        if item is None or any(item is tensor for tensor in tensors):
+            continue
+        if not isinstance(item, _trace.Tensor):
+            raise _trace.Unsupported(
+                f"a kernel returning `{type(item).__name__}` is not supported"
+            )
+        tensors.append(item)
+    return tensors
+
+
 def call_kernel(function, arguments):
-    """The kernel's return value, and the name of the kernel's own variable bound to it when
-    it returns: the output array's name when a helper declared the tensor, as the parser
-    names a tensor a helper returns after its caller's binding."""
+    """The kernel's return value, and its own variables when it returns: they name an output
+    array a helper declared, as the parser names a tensor a helper returns after its
+    caller's binding."""
     seen = {}
 
     def profile(frame, event, arg):
@@ -125,10 +141,7 @@ def call_kernel(function, arguments):
         returned = function(**arguments)
     finally:
         sys.setprofile(previous)
-    names = [
-        name for name, value in seen.get("locals", {}).items() if value is returned
-    ]
-    return returned, (names[0] if len(names) == 1 else None)
+    return returned, seen.get("locals", {})
 
 
 def renamed(value, old, new):

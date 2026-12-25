@@ -103,9 +103,9 @@ pub fn lower_kernel(kernel: &Kernel) -> Result<LoweredKernel, LowerError> {
     scope.placed_all_or_none()?;
     let returned = kernel
         .returned
-        .as_ref()
+        .iter()
         .map(|tensor| scope.returned(tensor))
-        .transpose()?;
+        .collect::<Result<_, _>>()?;
 
     Ok(LoweredKernel {
         name: kernel.name.clone(),

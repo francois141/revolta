@@ -19,8 +19,8 @@ pub struct Kernel {
     /// Every tensor a statement names is a parameter or a tensor declared by an
     /// earlier statement, and no name is declared twice.
     pub body: Vec<Statement>,
-    /// The tensor named by the `return` ending the body, if any.
-    pub returned: Option<TensorName>,
+    /// The tensors the `return` ending the body names, in order, each once.
+    pub returned: Vec<TensorName>,
 }
 
 /// An argument, with the shape of the call the kernel is specialized to.
@@ -376,8 +376,9 @@ impl fmt::Display for Kernel {
         for statement in &self.body {
             writeln!(f, "  {statement}")?;
         }
-        if let Some(returned) = &self.returned {
-            writeln!(f, "  return {returned}")?;
+        if !self.returned.is_empty() {
+            let returned: Vec<&str> = self.returned.iter().map(|name| name.0.as_str()).collect();
+            writeln!(f, "  return {}", returned.join(", "))?;
         }
         Ok(())
     }
