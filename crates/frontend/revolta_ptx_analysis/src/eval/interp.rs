@@ -1088,11 +1088,14 @@ impl<'p> Interpreter<'p> {
                 lut,
             } => {
                 let table = self.concrete_operand(t, pc, lut, "lop3 LUT")? as u8;
-                let sources = [
+                let mut sources = [
                     self.scalar_operand(t, pc, src_a)?,
                     self.scalar_operand(t, pc, src_b)?,
                     self.scalar_operand(t, pc, src_c)?,
                 ];
+                for source in &mut sources {
+                    *source = self.integer_bits(pc, 32, *source)?;
+                }
                 let value = match lut::evaluate(&mut self.arena, table, sources) {
                     lut::LutValue::Word(word) => Value::Scalar(word),
                     lut::LutValue::F16Pair([low, high]) => Value::Pair(low, high),
@@ -1198,7 +1201,7 @@ impl<'p> Interpreter<'p> {
                 let c = self.scalar_operand(t, pc, src_c)?;
                 let product = match mode {
                     crate::ir::MulMode::Lo => self.eval_binop(t, pc, BinOp::Mul, *ty, a, b)?,
-                    crate::ir::MulMode::Wide => self.mul_wide(*ty, a, b),
+                    crate::ir::MulMode::Wide => self.mul_wide(pc, *ty, a, b)?,
                     // Same guard as MulHi: mul_hi composes `(a*b) >> bits`,
                     // which cannot represent the high half above 32 bits.
                     crate::ir::MulMode::Hi if ty.bits() > 32 => self
@@ -1207,7 +1210,7 @@ impl<'p> Interpreter<'p> {
                             pc,
                             what: format!("mad.hi at width {} on a symbolic operand", ty.bits()),
                         })?,
-                    crate::ir::MulMode::Hi => self.mul_hi(*ty, a, b),
+                    crate::ir::MulMode::Hi => self.mul_hi(pc, *ty, a, b)?,
                 };
                 let r = match mode {
                     crate::ir::MulMode::Lo => {
@@ -1227,7 +1230,7 @@ impl<'p> Interpreter<'p> {
             } => {
                 let a = self.scalar_operand(t, pc, src_a)?;
                 let b = self.scalar_operand(t, pc, src_b)?;
-                let r = self.mul_wide(*src_ty, a, b);
+                let r = self.mul_wide(pc, *src_ty, a, b)?;
                 self.write_reg(t, *dst, Value::Scalar(r));
             }
 
@@ -1246,7 +1249,7 @@ impl<'p> Interpreter<'p> {
                             what: format!("mul.hi at width {} on a symbolic operand", ty.bits()),
                         })?
                 } else {
-                    self.mul_hi(*ty, a, b)
+                    self.mul_hi(pc, *ty, a, b)?
                 };
                 self.write_reg(t, *dst, Value::Scalar(r));
             }
@@ -2560,6 +2563,12 @@ impl<'p> Interpreter<'p> {
         what: &'static str,
     ) -> EvalResult<i64> {
         let e = self.scalar_operand(t, pc, op)?;
+        let e = match op {
+            Operand::Reg(reg) if reg.class != RegClass::Pred => {
+                self.integer_bits(pc, reg_bits(*reg), e)?
+            }
+            _ => e,
+        };
         self.arena.as_i64(e).ok_or(EvalError::NotConcrete {
             thread: t,
             pc,
