@@ -6,6 +6,10 @@ from . import language as language, typing as typing
 from ._trace import Member
 
 
+# The release whose documentation and simulator the tracer follows.
+__version__ = "0.8.1"
+
+
 def jit(function=None, **options):
     """`@nki.jit` and `@nki.jit(mode=...)`: the function itself, traced when Revolta calls it."""
     if function is None:
