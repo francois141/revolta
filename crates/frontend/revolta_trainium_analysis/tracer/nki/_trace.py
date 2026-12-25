@@ -816,7 +816,7 @@ def operand(keyword, value):
     if isinstance(value, bool):
         return {"bool": value}
     if is_int(value):
-        return {"int": non_negative(value, f"integer operand `{keyword}`")}
+        return {"int": int(value)} if value >= 0 else {"scalar": float(value)}
     if isinstance(value, float) or (
         type(value).__module__ == "numpy" and hasattr(value, "dtype")
     ):

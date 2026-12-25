@@ -1093,8 +1093,13 @@ fn scalar_operand(
     partitions: u64,
     scope: &Scope,
 ) -> Result<ScalarOperand, StatementError> {
-    if let Operand::Scalar(value) = operand {
-        return Ok(ScalarOperand::Constant(*value));
+    match operand {
+        Operand::Scalar(value) => return Ok(ScalarOperand::Constant(*value)),
+        Operand::Int(value) => {
+            let value = Scalar::new(*value as f64).expect("an integer is finite");
+            return Ok(ScalarOperand::Constant(value));
+        }
+        _ => {}
     }
     let tile = scope.tile(operand, keyword)?;
     if tile.region.tile_extents() != [partitions, 1] {
