@@ -43,6 +43,16 @@ pub enum Statement {
     DeclareHbm(HbmDecl),
     /// `nisa.<opcode>(operand=..., ...)`.
     Instruction(Instruction),
+    /// `nisa.core_barrier(data, cores)`, which every core of a joined kernel reaches.
+    Barrier(Barrier),
+}
+
+/// A point no core passes before every core reaches it: each access to `data` a core makes
+/// after it follows every access to `data` any core made before it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Barrier {
+    pub data: Operand,
+    pub origin: Origin,
 }
 
 /// An on-chip tile.
@@ -167,10 +177,15 @@ pub struct Instruction {
 /// program order, but how the compiler may reorder an instruction depends on these.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Origin {
+    pub core: CoreId,
     /// The enclosing loop iterations, outermost first, across helper calls.
     pub loops: Vec<LoopIteration>,
     pub reordering: Reordering,
 }
+
+/// A core of the logical NeuronCore running a kernel: its `nl.program_id()`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CoreId(pub u32);
 
 /// One iteration of one execution of a `for` statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +243,9 @@ impl fmt::Display for Origin {
             .collect();
         if let Reordering::Forbidden { block } = self.reordering {
             parts.push(format!("no_reorder#{}", block.0));
+        }
+        if self.core != CoreId(0) {
+            parts.push(format!("core#{}", self.core.0));
         }
         match parts.is_empty() {
             true => Ok(()),
@@ -444,6 +462,8 @@ impl fmt::Display for Statement {
                 write!(f, "{}({})", instruction.opcode, operands.join(", "))?;
                 write!(f, "{}", instruction.origin)
             }
+
+            Self::Barrier(barrier) => write!(f, "core_barrier({})", barrier.data),
         }
     }
 }

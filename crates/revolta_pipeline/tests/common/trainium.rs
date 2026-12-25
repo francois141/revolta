@@ -13,8 +13,8 @@ use revolta_expr::SymbolicOutputs;
 use revolta_graph::{GraphConclusion, check_graph};
 use revolta_pipeline::{KernelInput, LaunchSource};
 use revolta_trainium_analysis::frontend::ast::{
-    Dtype, HbmDecl, Instruction, Kernel, LoopId, LoopIteration, LoopKind, NoReorderId, Operand,
-    Origin, Reordering, Statement, TensorName, TileDecl,
+    Barrier, Dtype, HbmDecl, Instruction, Kernel, LoopId, LoopIteration, LoopKind, NoReorderId,
+    Operand, Origin, Reordering, Statement, TensorName, TileDecl,
 };
 use revolta_trainium_analysis::frontend::error::ParseError;
 use revolta_trainium_analysis::frontend::parse::{self, KernelCall, TileSizes};
@@ -288,6 +288,7 @@ fn render_footprints(kernel: &LoweredKernel) -> String {
                 let mode = match access.mode {
                     Mode::Read => "read".to_string(),
                     Mode::Write => "write".to_string(),
+                    Mode::Synchronize => "synchronize".to_string(),
                     Mode::Accumulate(Reducer::Matmul) => "accumulate(matmul)".to_string(),
                     Mode::Accumulate(Reducer::Elementwise(op)) => {
                         format!("accumulate({})", op.name())
@@ -357,7 +358,7 @@ fn canonical(kernel: &Kernel) -> Kernel {
         let declared = match statement {
             Statement::Declare(tile) => &tile.name,
             Statement::DeclareHbm(tensor) => &tensor.name,
-            Statement::Instruction(_) => continue,
+            Statement::Instruction(_) | Statement::Barrier(_) => continue,
         };
         if !kernel.returned.contains(declared) {
             let renamed = TensorName(format!("t{}", names.len()));
@@ -381,6 +382,10 @@ fn canonical(kernel: &Kernel) -> Kernel {
                 name: rename(&tensor.name),
                 dtype: rename_dtype(&tensor.dtype, &rename),
                 ..tensor.clone()
+            }),
+            Statement::Barrier(barrier) => Statement::Barrier(Barrier {
+                data: rename_operand(&barrier.data, &rename),
+                ..barrier.clone()
             }),
             Statement::Instruction(instruction) => {
                 let loops = instruction
@@ -413,7 +418,11 @@ fn canonical(kernel: &Kernel) -> Kernel {
                 Statement::Instruction(Instruction {
                     opcode: instruction.opcode.clone(),
                     operands,
-                    origin: Origin { loops, reordering },
+                    origin: Origin {
+                        core: instruction.origin.core,
+                        loops,
+                        reordering,
+                    },
                 })
             }
         })

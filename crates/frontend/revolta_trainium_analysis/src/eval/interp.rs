@@ -170,6 +170,7 @@ impl<'a> Interpreter<'a> {
                     });
                 }
             }
+            LoweredInstr::CoreBarrier { .. } => {}
             LoweredInstr::DmaSum { dst, srcs } => {
                 let sources = srcs[0].shape.indices().zip(srcs[1].shape.indices());
                 let pairs = indices(instr, dst, &self.tensors)?.zip(sources);

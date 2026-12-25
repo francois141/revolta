@@ -13,7 +13,7 @@ use revolta_graph::{
 };
 
 use crate::ir::{
-    ArithOp, Descriptors, InstrId, LoopKind, LoweredKernel, Memory, NoReorderId, Origin,
+    ArithOp, CoreId, Descriptors, InstrId, LoopKind, LoweredKernel, Memory, NoReorderId, Origin,
     Reordering, TensorId,
 };
 
@@ -134,6 +134,7 @@ impl OrderingPolicy {
     fn touch(self, mode: Mode) -> Touch {
         match (mode, self.reductions) {
             (Mode::Read, _) => Touch::Read,
+            (Mode::Synchronize, _) => Touch::Barrier,
             (Mode::Write, _) => Touch::Write,
             (Mode::Accumulate(Reducer::Matmul), _)
             | (Mode::Accumulate(Reducer::Elementwise(ArithOp::Add)), Reductions::MatmulAndAdd) => {
@@ -169,7 +170,7 @@ impl Execution {
     }
 }
 
-/// The spacing of locations' address ranges: above any placed byte (`128 << 32`).
+/// The spacing of locations' address ranges: above any placed byte of two cores (`256 << 32`).
 const LOCATION_STRIDE: u64 = 1 << 40;
 
 /// The event graph of `kernel`'s instructions under `policy`, in program order, ending as
@@ -199,6 +200,7 @@ pub fn record_graph(
     let mut graph = GraphBuilder::new(provenance, instructions);
     let additions = graph.commuting_group("reduction", "reduction(add)");
 
+    let cores: Vec<CoreId> = kernel.cores().into_iter().collect();
     let mut locations = Locations::default();
     let mut hazards = Hazards::default();
     let mut signals: IdVec<InstrId, GenerationId> = IdVec::new();
@@ -207,10 +209,20 @@ pub fn record_graph(
         let thread = ThreadIdx(instr.0);
         let pc = ProgramPoint(instr.0);
 
+        let core = kernel.origins[instr].core;
+        let ordered = |access: &Access| match access.mode {
+            Mode::Synchronize => cores.clone(),
+            Mode::Read | Mode::Write | Mode::Accumulate(_) => vec![core],
+        };
+        let own_by_core = || {
+            own.iter()
+                .flat_map(|access| ordered(access).into_iter().map(move |core| (core, access)))
+        };
+
         let mut producers: Vec<InstrId> = Vec::new();
-        for access in own {
+        for (core, access) in own_by_core() {
             let touch = policy.touch(access.mode);
-            let history = hazards.of(policy, access);
+            let history = hazards.of(policy, core, access);
             for run in &access.runs {
                 if touch.reads() {
                     producers.extend(history.writers.overlapping(run).flat_map(Written::all));
@@ -268,13 +280,13 @@ pub fn record_graph(
             });
         }
 
-        for access in own {
+        for (core, access) in own_by_core() {
             let touch = policy.touch(access.mode);
-            let history = hazards.of(policy, access);
+            let history = hazards.of(policy, core, access);
             for run in &access.runs {
                 match touch {
                     Touch::Read => {}
-                    Touch::Write | Touch::ReadWrite => {
+                    Touch::Write | Touch::ReadWrite | Touch::Barrier => {
                         history.readers.update(run, |readers| {
                             readers.retain(|reader| producers.binary_search(reader).is_err())
                         });
@@ -325,6 +337,8 @@ enum Touch {
     Write,
     ReadWrite,
     AddReduction,
+    /// Ordered as a read, then a write, but no access.
+    Barrier,
 }
 
 impl Touch {
@@ -344,8 +358,9 @@ impl Touch {
             Touch::Write => (write, None),
             Touch::ReadWrite => (Effect::Read, Some(write)),
             Touch::AddReduction => (Effect::CommutingWrite(additions), None),
+            Touch::Barrier => return [None, None].into_iter().flatten(),
         };
-        std::iter::once(first).chain(second)
+        [Some(first), second].into_iter().flatten()
     }
 }
 
@@ -397,9 +412,9 @@ impl Locations {
     }
 }
 
-/// What the compiler tracks hazards on: a location, and under `PlacedTiles::ByTensor` the
-/// tensor a placed tile's access goes through.
-type HazardKey = (Location, Option<TensorId>);
+/// What the compiler tracks hazards on: one core's program, a location, and under
+/// `PlacedTiles::ByTensor` the tensor a placed tile's access goes through.
+type HazardKey = (CoreId, Location, Option<TensorId>);
 
 /// Each hazard key's writers and readers so far.
 #[derive(Default)]
@@ -431,12 +446,12 @@ impl Written {
 }
 
 impl Hazards {
-    fn of(&mut self, policy: OrderingPolicy, access: &Access) -> &mut History {
+    fn of(&mut self, policy: OrderingPolicy, core: CoreId, access: &Access) -> &mut History {
         let tensor = match (access.location, policy.placed_tiles) {
             (Location::Placed(_), PlacedTiles::ByTensor) => Some(access.tensor),
             (Location::Placed(_), PlacedTiles::ByAddress) | (Location::Elements(_), _) => None,
         };
-        let key = (access.location, tensor);
+        let key = (core, access.location, tensor);
         let index = match self.keys.iter().position(|&known| known == key) {
             Some(index) => index,
             None => {

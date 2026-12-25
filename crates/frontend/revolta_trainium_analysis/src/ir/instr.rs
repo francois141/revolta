@@ -197,6 +197,12 @@ pub enum LoweredInstr {
         src: TensorRegion,
         mask: Vec<Option<u64>>,
     },
+
+    // =========================================================================
+    // Cross-Core
+    // =========================================================================
+    /// `core_barrier`: every core's later accesses to `data` follow every core's earlier ones.
+    CoreBarrier { data: TensorRegion },
 }
 
 impl LoweredInstr {
@@ -239,6 +245,7 @@ impl LoweredInstr {
             LoweredInstr::CopyPredicated { .. } => "tensor_copy_predicated",
             LoweredInstr::Iota { .. } => "iota",
             LoweredInstr::RangeSelect { .. } => "range_select",
+            LoweredInstr::CoreBarrier { .. } => "core_barrier",
         }
     }
 }

@@ -14,9 +14,9 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use super::ast::{
-    Address, Bounds, Buffer, Dtype, HbmDecl, Instruction, Kernel, LoopId, LoopIteration, LoopKind,
-    NoReorderId, Operand, Origin, Param, Partitions, Reordering, RowBase, Scalar, Statement,
-    Subscript, TensorName, TileDecl, TileShape,
+    Address, Bounds, Buffer, CoreId, Dtype, HbmDecl, Instruction, Kernel, LoopId, LoopIteration,
+    LoopKind, NoReorderId, Operand, Origin, Param, Partitions, Reordering, RowBase, Scalar,
+    Statement, Subscript, TensorName, TileDecl, TileShape,
 };
 use super::parse::{Constant, KernelCall};
 
@@ -547,6 +547,7 @@ impl WireDtype {
 impl WireOrigin {
     fn read(self) -> Origin {
         Origin {
+            core: CoreId::default(),
             loops: self
                 .loops
                 .into_iter()
