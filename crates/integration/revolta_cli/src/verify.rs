@@ -3,12 +3,19 @@
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use revolta_pipeline::{verify_kernel_canonical, verify_kernel_lean, verify_race};
+use revolta_pipeline::{
+    CanonicalBackend, EquivCheckOptions, verify_against_kernel, verify_kernel_canonical,
+    verify_kernel_lean, verify_race,
+};
 
-use crate::cli::{KernelArgs, VerifyKernelArgs};
+use crate::cli::{KernelArgs, VerifyKernelArgs, VerifyPairArgs};
 use crate::error::{emit_error, report_output_error, report_pipeline_failure};
-use crate::output::{report_canonical_verified, report_lean_verified, report_race_verified};
-use crate::parse_kernel::{parse_canonical_backend, parse_kernel_input, parse_lean_backend};
+use crate::output::{
+    report_canonical_verified, report_lean_verified, report_pair_verified, report_race_verified,
+};
+use crate::parse_kernel::{
+    parse_canonical_backend, parse_kernel_input, parse_lean_backend, parse_reference_input,
+};
 use crate::parse_spec::parse_spec_input;
 
 pub(crate) fn cmd_verify_race(args: KernelArgs, out: &mut dyn Write) -> io::Result<ExitCode> {
@@ -55,6 +62,27 @@ pub(crate) fn cmd_verify_kernel(
             Ok(verified) => report_canonical_verified(out, &args.kernel_args, &verified),
             Err(err) => return report_pipeline_failure(out, &args.kernel_args, err),
         }
+    };
+
+    match output_result {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(err) => report_output_error(out, err),
+    }
+}
+
+pub(crate) fn cmd_verify_pair(args: VerifyPairArgs, out: &mut dyn Write) -> io::Result<ExitCode> {
+    let input = parse_kernel_input(&args.kernel_args);
+    let reference = parse_reference_input(&args);
+    let backend = CanonicalBackend {
+        options: EquivCheckOptions {
+            sample: args.sample_args.sample,
+            ..EquivCheckOptions::default()
+        },
+    };
+
+    let output_result = match verify_against_kernel(&input, &reference, &backend) {
+        Ok(verified) => report_pair_verified(out, &args.kernel_args, &verified),
+        Err(err) => return report_pipeline_failure(out, &args.kernel_args, err),
     };
 
     match output_result {

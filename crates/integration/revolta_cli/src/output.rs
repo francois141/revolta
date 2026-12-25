@@ -4,7 +4,9 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use revolta_pipeline::{AnalyzedKernel, CanonicalSolution, KernelVerification, LeanSolution};
+use revolta_pipeline::{
+    AnalyzedKernel, CanonicalCoverage, CanonicalSolution, KernelVerification, LeanSolution,
+};
 
 use crate::cli::KernelArgs;
 
@@ -26,6 +28,15 @@ pub(crate) fn report_canonical_verified(
     out: &mut dyn Write,
     args: &KernelArgs,
     verified: &KernelVerification<CanonicalSolution>,
+) -> Result<(), OutputError> {
+    let report = verified.format_report(args.print_outputs);
+    write_report_and_exprs(out, args, &verified.kernel, &report)
+}
+
+pub(crate) fn report_pair_verified(
+    out: &mut dyn Write,
+    args: &KernelArgs,
+    verified: &KernelVerification<CanonicalCoverage>,
 ) -> Result<(), OutputError> {
     let report = verified.format_report(args.print_outputs);
     write_report_and_exprs(out, args, &verified.kernel, &report)

@@ -34,6 +34,30 @@ pub(crate) enum Commands {
 
     /// Check a kernel for race freedom and spec equivalence
     VerifyKernel(VerifyKernelArgs),
+
+    /// Check a kernel for race freedom and equivalence with a reference kernel
+    VerifyPair(VerifyPairArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct VerifyPairArgs {
+    #[command(flatten)]
+    pub(crate) kernel_args: KernelArgs,
+
+    /// Reference kernel file (defaults to the kernel's file)
+    #[arg(long, value_name = "FILE")]
+    pub(crate) reference: Option<PathBuf>,
+
+    /// Reference kernel name (defaults to the first entry in its file)
+    #[arg(long, value_name = "KERNEL")]
+    pub(crate) reference_kernel: Option<String>,
+
+    /// JSON launch configuration file of the reference kernel
+    #[arg(long, value_name = "FILE")]
+    pub(crate) reference_config: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub(crate) sample_args: SampleArgs,
 }
 
 #[derive(Args)]
@@ -80,6 +104,13 @@ pub(crate) struct VerifyKernelArgs {
 
     #[command(flatten)]
     pub(crate) lean_backend_args: LeanBackendArgs,
+}
+
+#[derive(Args)]
+pub(crate) struct SampleArgs {
+    /// Max elements to check per output array (0 = all)
+    #[arg(long, default_value_t = 0)]
+    pub(crate) sample: u64,
 }
 
 #[derive(Args)]

@@ -53,6 +53,7 @@ pub(crate) fn to_py_error(py: Python<'_>, err: PipelineError, elapsed: Duration)
             }
             err
         }
+        PipelineError::KernelsDiffer { .. } => EquivalenceError::new_err(err.to_string()),
         other => RevoltaError::new_err(other.to_string()),
     }
 }
