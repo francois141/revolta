@@ -2255,6 +2255,8 @@ pub(super) fn lower_set(
             "boolean-combine modifier (.and/.or/.xor)",
         ));
     };
+    check_not_packed(*src_type, "set")?;
+
     let dst = ctx.resolve_dst_typed(dst)?;
     let src_a = ctx.resolve_operand_typed(src_a)?;
     let src_b = ctx.resolve_operand_typed(src_b)?;
