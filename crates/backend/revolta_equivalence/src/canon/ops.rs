@@ -567,9 +567,30 @@ impl Session {
     /// compare in linear time. Returns None when no such q exists (fall back
     /// to cross-multiplication).
     fn try_monomial_quotient(&mut self, a: Rat, b: Rat) -> Result<Option<bool>, CanonError> {
-        let da = self.arena.polys.get(a.denom).clone();
-        let db = self.arena.polys.get(b.denom).clone();
-        if da.is_empty() || db.is_empty() || da.len() != db.len() {
+        let key = (a.denom, b.denom);
+        let (qt, qc) = if let Some(&quotient) = self.denominator_quotients.get(&key) {
+            quotient
+        } else {
+            let Some(quotient) = self.denominator_quotient(a.denom, b.denom)? else {
+                return Ok(None);
+            };
+            self.denominator_quotients.insert(key, quotient);
+            quotient
+        };
+
+        let nb = self.arena.polys.get(b.numer).clone();
+        let scaled = self.poly_mul_monomial_vec(nb, qt, &qc)?;
+        Ok(Some(&scaled == self.arena.polys.get(a.numer)))
+    }
+
+    fn denominator_quotient(
+        &mut self,
+        a: PolyId,
+        b: PolyId,
+    ) -> Result<Option<(TermId, Coeff)>, CanonError> {
+        let da = self.arena.polys.get(a).clone();
+        let db = self.arena.polys.get(b).clone();
+        if da.is_empty() || da.len() != db.len() {
             return Ok(None);
         }
 
@@ -580,14 +601,14 @@ impl Session {
                 continue;
             };
             let qc = ca.mul(&cb.recip()?)?;
-            let scaled = self.poly_mul_monomial_vec(db.clone(), qt, &qc)?;
-            if scaled != da {
+            // Reject a mismatched translation before expanding the whole denominator.
+            let probe = self.term_mul(db[0].0, qt)?;
+            if da.binary_search_by(|(term, _)| probe.cmp(term)).is_err() {
                 continue;
             }
-            let nb = self.arena.polys.get(b.numer).clone();
-            let scaled_numer = self.poly_mul_monomial_vec(nb, qt, &qc)?;
-            let na = self.arena.polys.get(a.numer);
-            return Ok(Some(&scaled_numer == na));
+            if self.poly_mul_monomial_vec(db.clone(), qt, &qc)? == da {
+                return Ok(Some((qt, qc)));
+            }
         }
         Ok(None)
     }

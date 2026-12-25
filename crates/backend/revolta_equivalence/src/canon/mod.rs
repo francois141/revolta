@@ -14,7 +14,7 @@ use revolta_expr::{ExprArena, ExprId};
 pub use arena::{CanonArena, Rat};
 pub use coeff::{Coeff, CoeffError};
 
-use arena::TermId;
+use arena::{PolyId, TermId};
 
 /// Which kernel of a VC pair an expression comes from (memo key component;
 /// the two kernels have independent `ExprArena`s with overlapping ids).
@@ -73,6 +73,7 @@ pub struct Session {
     pub(crate) arena: CanonArena,
     pub(crate) expr_memo: HashMap<(Side, ExprId), Rat>,
     pub(crate) term_mul_memo: HashMap<(TermId, TermId), TermId>,
+    denominator_quotients: HashMap<(PolyId, PolyId), (TermId, Coeff)>,
     /// Per side: how many parents each `ExprId` has (over the whole arena)
     pub(crate) ref_counts: HashMap<Side, Vec<u32>>,
     pub(crate) ops: u64,
@@ -89,6 +90,7 @@ impl Session {
             arena: CanonArena::new(),
             expr_memo: HashMap::new(),
             term_mul_memo: HashMap::new(),
+            denominator_quotients: HashMap::new(),
             ref_counts: HashMap::new(),
             ops: 0,
             budget,
@@ -118,7 +120,10 @@ impl Session {
     ) -> Result<bool, CanonError> {
         let ra = self.canonicalize(Side::Reference, arena_a, a)?;
         let rb = self.canonicalize(Side::Optimized, arena_b, b)?;
-        self.equivalent(ra, rb)
+        if self.equivalent(ra, rb)? {
+            return Ok(true);
+        }
+        self.equivalent_log_sums(ra, rb)
     }
 }
 

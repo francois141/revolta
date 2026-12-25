@@ -332,6 +332,7 @@ impl Parser {
                 Ok(SpecExpr::reduce(ReduceOp::Sum, var, start, end, body))
             }
             "exp" => Ok(self.parse_unary_call()?.exp()),
+            "exp2" => Ok(SpecExpr::Exp2(Box::new(self.parse_unary_call()?))),
             "log" => Ok(self.parse_unary_call()?.log()),
             "sqrt" => Ok(self.parse_unary_call()?.sqrt()),
             "abs" => Ok(self.parse_unary_call()?.abs()),

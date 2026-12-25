@@ -13,17 +13,6 @@ pub(super) fn lower_rcp(
     target.div(one, a)
 }
 
-/// `a * b + c`, folding exactly as the product then the sum do.
-pub(super) fn lower_fma(
-    target: &mut simplified::ExprArena,
-    a: simplified::ExprId,
-    b: simplified::ExprId,
-    c: simplified::ExprId,
-) -> simplified::ExprId {
-    let product = target.mul(a, b);
-    target.add(product, c)
-}
-
 /// `tanh(a)` as `(e^{2a} - 1) / (e^{2a} + 1)`.
 pub(super) fn lower_tanh(
     target: &mut simplified::ExprArena,

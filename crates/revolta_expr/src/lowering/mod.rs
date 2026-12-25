@@ -29,6 +29,10 @@ pub(crate) fn lower_operation(
     lowering: Lowering,
 ) -> Option<simplified::ExprId> {
     use full::ExprNode::*;
+    let product = |target: &mut simplified::ExprArena, a, b| match lowering {
+        Lowering::Folded => base2::lower_mul(target, child(a), child(b)),
+        Lowering::Exact => target.mul(child(a), child(b)),
+    };
     Some(match *node {
         IntConst(_)
         | RealConst(_)
@@ -41,10 +45,7 @@ pub(crate) fn lower_operation(
 
         Add(a, b) => target.add(child(a), child(b)),
         Sub(a, b) => target.sub(child(a), child(b)),
-        Mul(a, b) => match lowering {
-            Lowering::Folded => base2::lower_mul(target, child(a), child(b)),
-            Lowering::Exact => target.mul(child(a), child(b)),
-        },
+        Mul(a, b) => product(target, a, b),
         Div(a, b) => target.div(child(a), child(b)),
         Rem(a, b) => target.rem(child(a), child(b)),
         Neg(a) => target.neg(child(a)),
@@ -111,7 +112,10 @@ pub(crate) fn lower_operation(
         Not(a) => target.not(child(a)),
         Select(c, t, e) => target.select(child(c), child(t), child(e)),
         ToFloat(a) => target.to_float(child(a)),
-        Fma(a, b, c) => functions::lower_fma(target, child(a), child(b), child(c)),
+        Fma(a, b, c) => {
+            let ab = product(target, a, b);
+            target.add(ab, child(c))
+        }
         SymbolicRead { array, index } => target.symbolic_read(&strings[array], child(index)),
     })
 }
