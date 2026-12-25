@@ -1136,8 +1136,8 @@ pub enum LoweredInstr {
         ty: ScalarType,
     },
 
-    /// An atomic or memory access whose ordering or type is not modeled. Executing one stops the
-    /// run as unsupported; a kernel whose launch never reaches one is analyzed in full.
+    /// An atomic or memory access whose ordering or type is not modeled, or a failed assertion.
+    /// Executing one stops the run as unsupported; a kernel whose launch never reaches one is analyzed in full.
     Unmodeled { instruction: String },
 
     /// No operation (placeholder)

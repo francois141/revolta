@@ -9,6 +9,7 @@ use crate::ir::{
     Predicate,
 };
 
+use super::atomic::lower_unmodeled;
 use super::context::{LocalParamSlot, LoweringContext, unsupported};
 use super::error::{LowerError, LowerResult};
 
@@ -38,6 +39,9 @@ pub(super) fn lower_call(
     };
     if target_name == "vprintf" {
         return lower_vprintf(ctx, return_operands, predicate);
+    }
+    if target_name == "__assertfail" {
+        return lower_unmodeled(ctx, "call __assertfail".to_string(), predicate);
     }
     if target_name != "__symexpf" {
         return Err(LowerError::UnsupportedInstruction {
