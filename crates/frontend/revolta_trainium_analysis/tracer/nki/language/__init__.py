@@ -81,6 +81,8 @@ class _TileSize:
     # A PSUM bank's free size in fp32 elements: one of Revolta's eight 2 KiB banks.
     psum_fmax = 2048 // 4
     psum_bank_fmax = 2048 // 4
+    # As nki 0.8.1 gives them for Trn2.
+    sbuf_size_bytes = 128 * 224 * 1024
 
     def __init__(self):
         # Constants the docs name without a value (`sbuf_min_align`, ...): a wrapper that
