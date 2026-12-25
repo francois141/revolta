@@ -785,6 +785,12 @@ fn lower_instruction(
             let [dst, data] = [scope.tile(dst, "dst")?, scope.region(src, "src")?];
             let (first, middle, last) = match axes {
                 None | Some(Operand::None) => data.ends()?,
+                Some(Operand::Ints(axes))
+                    if matches!(axes[..], [2, 1, 0] | [3, 1, 2, 0])
+                        && axes.len() == data.kept.0.len() =>
+                {
+                    data.ends()?
+                }
                 Some(Operand::Ints(axes)) if axes[..] == [1, 0] => {
                     let [rows, columns] = data.matrix()?;
                     (rows, Vec::new(), columns)

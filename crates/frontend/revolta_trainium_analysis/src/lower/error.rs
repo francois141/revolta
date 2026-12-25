@@ -106,7 +106,7 @@ pub enum StatementError {
     /// docs require of tensor indirection.
     IndirectEngine(Operand),
 
-    /// A `dma_transpose` `axes` other than `(1, 0)`, a 2-D transpose.
+    /// A `dma_transpose` `axes` other than the ones whose layout change NKI defines.
     UnsupportedTransposeAxes(Operand),
 
     /// A DMA's `dge_mode` other than `nisa.dge_mode.unknown`, `none`, `hwdge` or `swdge`
@@ -298,7 +298,7 @@ impl fmt::Display for StatementError {
             ),
             Self::UnsupportedTransposeAxes(axes) => write!(
                 f,
-                "unsupported `axes` `{axes}`: only `(1, 0)`, a 2-D transpose"
+                "unsupported `axes` `{axes}`: only `(1, 0)`, `(2, 1, 0)` or `(3, 1, 2, 0)`"
             ),
             Self::UnsupportedOobMode(mode) => write!(
                 f,
