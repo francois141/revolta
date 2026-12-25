@@ -15,7 +15,21 @@ NKI_LANGUAGE = "nki.language"
 NKI_ISA = "nki.isa"
 PARTITIONS_MAX = 128
 PSUM_PARTITION_BYTES = 16 * 1024
-ELEMENT_BYTES = {"float32": 4, "bfloat16": 2, "float16": 2}
+ELEMENT_BYTES = {
+    "float32": 4,
+    "int32": 4,
+    "uint32": 4,
+    "bfloat16": 2,
+    "float16": 2,
+    "int16": 2,
+    "uint16": 2,
+    "float8_e4m3": 1,
+    "float8_e4m3fn": 1,
+    "float8_e5m2": 1,
+    "int8": 1,
+    "uint8": 1,
+    "bool_": 1,
+}
 
 
 class Unsupported(Exception):
