@@ -6,9 +6,9 @@ use std::fmt;
 use id_collections::IdVec;
 
 use super::{
-    Accumulation, ArithOp, Copied, Descriptors, Initial, InstrId, Layout, LoweredInstr, MatmulPass,
-    Mover, Order, Origin, Reduction, ScalarOperand, ScalarStep, Selection, Sign, Tensor, TensorId,
-    TensorRegion,
+    Accumulation, ArithOp, Copied, Descriptors, ElementOp, Initial, InstrId, Layout, LoweredInstr,
+    MatmulPass, Mover, Order, Origin, Reduction, ScalarOperand, ScalarStep, Selection, Sign,
+    Tensor, TensorId, TensorRegion,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,7 +223,7 @@ impl fmt::Display for LoweredKernel {
                     operand1,
                     reduce,
                 } => {
-                    let applied = |(op, order): (ArithOp, Order), first: String, second| {
+                    let applied = |(op, order): (ElementOp, Order), first: String, second| {
                         let [left, right] = match order {
                             Order::Given => [first, second],
                             Order::Reversed => [second, first],

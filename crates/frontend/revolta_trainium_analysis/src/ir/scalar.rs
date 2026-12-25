@@ -2,7 +2,7 @@
 
 use crate::frontend::ast::Scalar;
 
-use super::{ArithOp, Order, TensorRegion};
+use super::{ElementOp, Order, TensorRegion};
 
 /// A scalar operand: a literal, or a `[partitions, 1]` region whose single free
 /// element broadcasts across the destination's free axis.
@@ -16,7 +16,7 @@ pub enum ScalarOperand {
 /// `order` is `Reversed` (`reverse0`, `reverse1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScalarStep {
-    pub op: ArithOp,
+    pub op: ElementOp,
     pub operand: ScalarOperand,
     pub order: Order,
 }

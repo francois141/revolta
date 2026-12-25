@@ -7,8 +7,8 @@ use std::ops::Range;
 use id_collections::IdVec;
 
 use crate::ir::{
-    Accumulation, ArithOp, Index, InstrId, LoweredInstr, LoweredKernel, Memory, Reduction,
-    ScalarOperand, ScalarStep, TensorId, TensorRegion,
+    Accumulation, ArithOp, ElementOp, Index, InstrId, LoweredInstr, LoweredKernel, Memory,
+    Reduction, ScalarOperand, ScalarStep, TensorId, TensorRegion,
 };
 
 use super::alias;
@@ -113,19 +113,18 @@ fn accesses(kernel: &LoweredKernel, instruction: &LoweredInstr) -> Vec<Access> {
             access(Mode::Write, dst),
         ],
         LoweredInstr::Arith { op, dst, lhs, rhs } => {
-            let folded = if !accumulates(*op) {
-                None
-            } else if dst == lhs {
+            let other = if dst == lhs {
                 Some(rhs)
             } else if dst == rhs {
                 Some(lhs)
             } else {
                 None
             };
-            match folded {
-                Some(other) => vec![
+
+            match other.zip(accumulator(*op)) {
+                Some((other, op)) => vec![
                     access(Mode::Read, other),
-                    access(Mode::Accumulate(Reducer::Elementwise(*op)), dst),
+                    access(Mode::Accumulate(Reducer::Elementwise(op)), dst),
                 ],
                 None => vec![
                     access(Mode::Read, lhs),
@@ -245,12 +244,15 @@ fn accesses(kernel: &LoweredKernel, instruction: &LoweredInstr) -> Vec<Access> {
     }
 }
 
-/// Whether `dst = dst op x` folds `x` into `dst` associatively and commutatively. Listed per
+/// `op` if `dst = dst op x` folds `x` into `dst` associatively and commutatively. Listed per
 /// op, so a new `ArithOp` cannot become an accumulation without a decision.
-fn accumulates(op: ArithOp) -> bool {
+fn accumulator(op: ElementOp) -> Option<ArithOp> {
+    let ElementOp::Arith(op) = op else {
+        return None;
+    };
     match op {
-        ArithOp::Add | ArithOp::Multiply | ArithOp::Maximum | ArithOp::Minimum => true,
-        ArithOp::Subtract => false,
+        ArithOp::Add | ArithOp::Multiply | ArithOp::Maximum | ArithOp::Minimum => Some(op),
+        ArithOp::Subtract => None,
     }
 }
 

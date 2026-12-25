@@ -9,8 +9,9 @@ use revolta_expr::FullOutputs;
 use revolta_expr::symbolic_full::{ExprArena, ExprId, ExprNode, Real, Type};
 
 use crate::ir::{
-    Accumulation, ActivationFunc, ArithOp, Comparison, Copied, Index, InstrId, LoweredInstr,
-    LoweredKernel, MatmulPass, Order, Reduction, ScalarOperand, Sign, TensorId, TensorRegion,
+    Accumulation, ActivationFunc, ArithOp, Comparison, Copied, ElementOp, Index, InstrId,
+    LoweredInstr, LoweredKernel, MatmulPass, Order, Reduction, ScalarOperand, Sign, TensorId,
+    TensorRegion,
 };
 
 use super::EvalError;
@@ -186,7 +187,7 @@ impl<'a> Interpreter<'a> {
                 for at in elements(dst) {
                     let a = self.read(instr, lhs, at)?;
                     let b = self.read(instr, rhs, at)?;
-                    let value = self.arith(*op, a, b);
+                    let value = self.elementwise(*op, a, b);
                     writes.push(Write::at(dst, at, value));
                 }
             }
@@ -573,11 +574,43 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    fn elementwise(&mut self, op: ElementOp, a: ExprId, b: ExprId) -> ExprId {
+        match op {
+            ElementOp::Arith(op) => self.arith(op, a, b),
+            ElementOp::Compare(comparison) => {
+                let [zero, one] = [0, 1].map(|bit| self.arena.int(bit));
+
+                if let (Some(a), Some(b)) = (self.arena.as_f64(a), self.arena.as_f64(b)) {
+                    return if comparison.holds(a, b) { one } else { zero };
+                }
+
+                let holds = self.compare(comparison, a, b);
+                self.arena.select(Type::Real, holds, one, zero)
+            }
+        }
+    }
+
+    fn compare(&mut self, comparison: Comparison, a: ExprId, b: ExprId) -> ExprId {
+        match comparison {
+            Comparison::Equal => self.arena.eq(Type::Real, a, b),
+            Comparison::NotEqual => self.arena.ne(Type::Real, a, b),
+            Comparison::Less => self.arena.lt(Type::Real, a, b),
+            Comparison::LessEqual => self.arena.le(Type::Real, a, b),
+            Comparison::Greater => self.arena.gt(Type::Real, a, b),
+            Comparison::GreaterEqual => self.arena.ge(Type::Real, a, b),
+        }
+    }
+
     /// `op(first, second)`, or `op(second, first)` if `order` reverses it.
-    fn ordered(&mut self, (op, order): (ArithOp, Order), first: ExprId, second: ExprId) -> ExprId {
+    fn ordered(
+        &mut self,
+        (op, order): (impl Into<ElementOp>, Order),
+        first: ExprId,
+        second: ExprId,
+    ) -> ExprId {
         match order {
-            Order::Given => self.arith(op, first, second),
-            Order::Reversed => self.arith(op, second, first),
+            Order::Given => self.elementwise(op.into(), first, second),
+            Order::Reversed => self.elementwise(op.into(), second, first),
         }
     }
 
@@ -618,14 +651,7 @@ impl<'a> Interpreter<'a> {
             .expect("a position is a number");
         let mut condition = None;
         for &(bound, comparison) in tests {
-            let test = match comparison {
-                Comparison::Equal => self.arena.eq(Type::Real, position, bound),
-                Comparison::NotEqual => self.arena.ne(Type::Real, position, bound),
-                Comparison::Less => self.arena.lt(Type::Real, position, bound),
-                Comparison::LessEqual => self.arena.le(Type::Real, position, bound),
-                Comparison::Greater => self.arena.gt(Type::Real, position, bound),
-                Comparison::GreaterEqual => self.arena.ge(Type::Real, position, bound),
-            };
+            let test = self.compare(comparison, position, bound);
             condition = Some(match condition {
                 None => test,
                 Some(both) => self.arena.and(Type::Pred, both, test),

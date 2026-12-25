@@ -4,7 +4,9 @@ use id_collections::id_type;
 
 use crate::frontend::ast::Scalar;
 
-use super::{ActivationFunc, ArithOp, Comparison, ScalarOperand, ScalarStep, TensorRegion};
+use super::{
+    ActivationFunc, ArithOp, Comparison, ElementOp, ScalarOperand, ScalarStep, TensorRegion,
+};
 
 /// An instruction's position in its kernel body.
 #[id_type]
@@ -70,7 +72,7 @@ pub enum LoweredInstr {
     // =========================================================================
     /// `dst = op(lhs, rhs)` elementwise over regions of one shape.
     Arith {
-        op: ArithOp,
+        op: ElementOp,
         dst: TensorRegion,
         lhs: TensorRegion,
         rhs: TensorRegion,
@@ -118,9 +120,9 @@ pub enum LoweredInstr {
     ScalarTensorTensor {
         dst: TensorRegion,
         data: TensorRegion,
-        op0: (ArithOp, Order),
+        op0: (ElementOp, Order),
         operand0: ScalarOperand,
-        op1: (ArithOp, Order),
+        op1: (ElementOp, Order),
         operand1: TensorRegion,
         reduce: Option<Reduction>,
     },

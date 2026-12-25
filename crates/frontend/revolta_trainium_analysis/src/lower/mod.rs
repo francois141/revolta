@@ -14,9 +14,9 @@ use crate::frontend::ast::{
     TensorName, resolve_region,
 };
 use crate::ir::{
-    Accumulation, ActivationFunc, ArithOp, Comparison, Copied, Descriptors, Index, Initial, Layout,
-    LoweredInstr, LoweredKernel, MatmulPass, Memory, Mover, Order, Reduction, ScalarOperand,
-    ScalarStep, Selection, Shape, Sign, Tensor, TensorId, TensorRegion,
+    Accumulation, ActivationFunc, ArithOp, Comparison, Copied, Descriptors, ElementOp, Index,
+    Initial, Layout, LoweredInstr, LoweredKernel, MatmulPass, Memory, Mover, Order, Reduction,
+    ScalarOperand, ScalarStep, Selection, Shape, Sign, Tensor, TensorId, TensorRegion,
 };
 
 pub use error::{LowerError, PatternProblem, StatementError};
@@ -336,7 +336,7 @@ fn lower_instruction(
         // =====================================================================
         "tensor_tensor" => {
             let [dst, data1, data2, op] = operands(instruction, &["dst", "data1", "data2", "op"])?;
-            let op = arith_op(op)?;
+            let op = element_op(op)?;
             let [dst, lhs, rhs] = [
                 scope.tile(dst, "dst")?,
                 scope.tile(data1, "data1")?,
@@ -544,9 +544,9 @@ fn lower_instruction(
                 }
             };
             Ok(LoweredInstr::ScalarTensorTensor {
-                op0: (arith_op(op0)?, order(reverse0, "reverse0")?),
+                op0: (element_op(op0)?, order(reverse0, "reverse0")?),
                 operand0: scalar_operand(operand0, "operand0", partitions, scope)?,
-                op1: (arith_op(op1)?, order(reverse1, "reverse1")?),
+                op1: (element_op(op1)?, order(reverse1, "reverse1")?),
                 operand1: operand1.region,
                 reduce,
                 dst: dst.region,
@@ -957,6 +957,13 @@ fn arith_op(operand: &Operand) -> Result<ArithOp, StatementError> {
         .ok_or_else(|| StatementError::UnsupportedArithOp(operand.clone()))
 }
 
+/// An elementwise op: an `arith_op`, or a comparison.
+fn element_op(operand: &Operand) -> Result<ElementOp, StatementError> {
+    comparison(operand)
+        .map(ElementOp::Compare)
+        .or_else(|_| arith_op(operand).map(ElementOp::Arith))
+}
+
 /// A `nki.language` comparison, e.g. `nl.greater_equal`.
 fn comparison(operand: &Operand) -> Result<Comparison, StatementError> {
     let name = language_member(operand);
@@ -1014,7 +1021,7 @@ fn scalar_step(
     scope: &Scope,
 ) -> Result<ScalarStep, StatementError> {
     Ok(ScalarStep {
-        op: arith_op(op)?,
+        op: element_op(op)?,
         operand: scalar_operand(operand, keyword, partitions, scope)?,
         order: Order::Given,
     })

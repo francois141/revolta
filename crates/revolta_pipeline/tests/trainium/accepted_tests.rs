@@ -9,6 +9,43 @@ use crate::common;
 use revolta_trainium_analysis::frontend::parse::KernelCall;
 use revolta_trainium_analysis::{EvalError, evaluate, evaluate_sharing_aliases};
 
+// Test comparisons as elementwise ops, symbolic and concrete, whose results nki 0.8.1's
+// `nki.simulate` gives as 1 and 0, and DMAs between regions of different shapes.
+#[test]
+fn elementwise_comparisons_give_one_or_zero() {
+    let path = common::trainium::fixtures_dir().join("success/elementwise_compare.py");
+    let call = KernelCall::new(&[("x", &[2, 2]), ("y", &[2, 2])]);
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let outputs = evaluate(&lowered).unwrap();
+
+    let actual: Vec<Vec<_>> = outputs
+        .outputs
+        .iter()
+        .filter(|(_, elements)| !elements.is_empty())
+        .map(|(_, elements)| {
+            elements
+                .iter()
+                .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            [
+                "((x[0] < y[0]) ? 1 : 0)",
+                "((x[1] < y[1]) ? 1 : 0)",
+                "((x[2] < y[2]) ? 1 : 0)",
+                "((x[3] < y[3]) ? 1 : 0)",
+            ],
+            ["(0 * 3)", "(0 * 3)", "(1 * 3)", "(0 * 3)"],
+        ]
+    );
+}
+
 #[test]
 fn tensor_annotations_and_type_checks_accept_tensors_and_views() {
     let path = common::trainium::fixtures_dir().join("success/tensor_annotations.py");
