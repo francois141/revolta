@@ -167,6 +167,11 @@ pub enum SpecExpr {
     Abs(Box<SpecExpr>),
     Sign(Box<SpecExpr>),
     Erf(Box<SpecExpr>),
+    /// The nearest integer, ties to even.
+    Rint(Box<SpecExpr>),
+    Floor(Box<SpecExpr>),
+    /// Rounded toward zero.
+    Trunc(Box<SpecExpr>),
     /// The opaque bitwise operations on 32-bit words, as a kernel's `.b32` instructions compute
     /// them: `and`, `or`, `xor`, `shl` and `shr` (logical) of a word and a word or shift amount.
     BitAnd(Box<SpecExpr>, Box<SpecExpr>),
@@ -781,6 +786,9 @@ fn free_vars(expr: &SpecExpr, out: &mut std::collections::HashSet<String>) {
         | SpecExpr::Abs(a)
         | SpecExpr::Sign(a)
         | SpecExpr::Erf(a)
+        | SpecExpr::Rint(a)
+        | SpecExpr::Floor(a)
+        | SpecExpr::Trunc(a)
         | SpecExpr::BitNot(a)
         | SpecExpr::Popc(a) => {
             free_vars(a, out);
@@ -1006,6 +1014,18 @@ fn eval(
         SpecExpr::Erf(a) => {
             let a = eval(a, env, bindings, arena, array_ids, memo)?;
             Ok(arena.erf(Type::Real, a))
+        }
+        SpecExpr::Rint(a) => {
+            let a = eval(a, env, bindings, arena, array_ids, memo)?;
+            Ok(arena.round_even(Type::Real, a))
+        }
+        SpecExpr::Floor(a) => {
+            let a = eval(a, env, bindings, arena, array_ids, memo)?;
+            Ok(arena.floor(Type::Real, a))
+        }
+        SpecExpr::Trunc(a) => {
+            let a = eval(a, env, bindings, arena, array_ids, memo)?;
+            Ok(arena.trunc(Type::Real, a))
         }
         SpecExpr::BitAnd(a, b)
         | SpecExpr::BitOr(a, b)

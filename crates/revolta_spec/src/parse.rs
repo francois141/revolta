@@ -337,6 +337,9 @@ impl Parser {
             "abs" => Ok(self.parse_unary_call()?.abs()),
             "sign" => Ok(self.parse_unary_call()?.sign()),
             "erf" => Ok(self.parse_unary_call()?.erf()),
+            "rint" => Ok(SpecExpr::Rint(Box::new(self.parse_unary_call()?))),
+            "floor" => Ok(SpecExpr::Floor(Box::new(self.parse_unary_call()?))),
+            "trunc" => Ok(SpecExpr::Trunc(Box::new(self.parse_unary_call()?))),
             "tanh" => Ok(desugar_tanh(self.parse_unary_call()?)),
             "and" | "or" | "xor" | "shl" | "shr" => {
                 let (a, b) = self.parse_binary_call()?;
