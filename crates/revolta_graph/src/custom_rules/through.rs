@@ -151,37 +151,60 @@ fn runs(
     order: &HappensBefore<'_>,
     check: &CustomCheck,
     steps: &[Step],
-    a: EventId,
-    b: EventId,
+    source: EventId,
+    target: EventId,
 ) -> bool {
     let graph = order.graph();
-    let target = graph.footprint(b);
-    let mut frontier = vec![a];
+    let target_footprint = graph.footprint(target);
 
-    for step in steps {
-        let threads = step.by_thread.iter();
-        let allowed = threads.filter(|(t, _)| step.allows(graph, **t, a, b));
+    let source_thread = graph.acting_thread(source);
+    let target_thread = graph
+        .acting_thread(target)
+        .filter(|thread| Some(*thread) != source_thread);
 
-        let in_scope = |e| match check.region(step.label, e) {
+    let mut frontier = vec![source];
+
+    for (step_index, step) in steps.iter().enumerate() {
+        // Shared data is commonly fenced by the producer before a barrier
+        // or by the consumer after the barrier.
+        let endpoint_threads = source_thread
+            .into_iter()
+            .chain(target_thread)
+            .filter_map(|thread| step.by_thread.get_key_value(&thread));
+
+        let other_threads = step.by_thread.iter().filter(|(thread, _)| {
+            Some(**thread) != source_thread && Some(**thread) != target_thread
+        });
+
+        let threads = endpoint_threads.chain(other_threads);
+        let allowed_threads =
+            threads.filter(|(thread, _)| step.allows(graph, **thread, source, target));
+
+        let in_scope = |event| match check.region(step.label, event) {
             None => true,
-            Some(region) => target.is_some_and(|t| region.overlaps(t)),
+            Some(region) => target_footprint.is_some_and(|footprint| region.overlaps(footprint)),
         };
 
         // The earliest matching event on a thread can reach every successor of a later match.
-        let next: Vec<EventId> = allowed
-            .filter_map(|(_, events)| {
-                let follows = |e: EventId| frontier.iter().any(|&x| order.precedes(x, e));
-                let mut candidates = events.iter().copied();
-                candidates.find(|&e| in_scope(e) && follows(e))
-            })
-            .collect();
+        let mut matches = allowed_threads.filter_map(|(_, events)| {
+            let is_reachable =
+                |event: EventId| frontier.iter().any(|&prior| order.precedes(prior, event));
+            let mut candidates = events.iter().copied();
+            candidates.find(|&event| in_scope(event) && is_reachable(event))
+        });
 
-        if next.is_empty() {
+        // At the last step, the first candidate that precedes the target completes the path.
+        if step_index + 1 == steps.len() {
+            return matches.any(|event| order.precedes(event, target));
+        }
+
+        let next_frontier: Vec<_> = matches.collect();
+        if next_frontier.is_empty() {
             return false;
         }
 
-        frontier = next;
+        frontier = next_frontier;
     }
 
-    frontier.iter().any(|&x| order.precedes(x, b))
+    frontier.iter().any(|&event| order.precedes(event, target))
 }
