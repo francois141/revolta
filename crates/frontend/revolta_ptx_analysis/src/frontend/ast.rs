@@ -2150,13 +2150,15 @@ pub enum CvtInstr {
         src_a: Operand,
         src_b: Operand,
     },
-    /// Two-source packed-half conversion `cvt.rnd.{f16x2,bf16x2}.f32 d, a, b`
+    /// Two-source packed-half conversion `cvt.rnd.{f16x2,bf16x2,e4m3x2}.f32 d, a, b`
     /// (no `.pack`). `a` goes to the *high* half and `b` to the low, opposite
     /// to `mov.b32 d, {lo, hi}`'s brace order - hence `src_hi`/`src_lo`.
     PackHalves {
         rnd: Option<CvtRounding>,
         /// `.relu`: each half clamps at zero
         relu: bool,
+        /// `.satfinite`: each half clamps to the largest finite magnitudes
+        satfinite: bool,
         dst_type: ScalarType,
         src_type: ScalarType,
         dst: Operand,
