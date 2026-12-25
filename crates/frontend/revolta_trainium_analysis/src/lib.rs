@@ -18,5 +18,5 @@ pub use ir::{
     LoopIteration, LoopKind, LoweredInstr, LoweredKernel, Memory, Mover, NoReorderId, Origin,
     Reordering, ScalarOperand, ScalarStep, Shape, Tensor, TensorId, TensorRegion,
 };
-pub use launch::TrainiumAnalysisConfig;
+pub use launch::{LoadError, TraceSource, TrainiumAnalysisConfig};
 pub use lower::{LowerError, PatternProblem, StatementError, lower_kernel};

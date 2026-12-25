@@ -11,14 +11,22 @@
 //!   "contents": {"idx": [0, 2, 1]},
 //!   "tile_sizes": {"pmax": 64},
 //!   "nc_version": 3,
-//!   "write_after_write": "ordered"
+//!   "write_after_write": "ordered",
+//!   "trace": {"file": "/repo/src/pkg/kernel.py", "search_path": ["/repo/src"],
+//!             "host_stubs": ["torch"]}
 //! }
 //! ```
+//!
+//! `trace` runs `file` under CPython (`frontend::trace`) instead of parsing the source, so
+//! give it only trusted code. `write_after_write` is `OrderingPolicy`'s choice, `unordered`
+//! by default.
 //!
 //! Every key is optional: without `shapes`, the kernel's own `assert param.shape == (...)`
 //! statements give its parameters' shapes, so a self-describing kernel needs no launch at all.
 
 use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -29,6 +37,7 @@ use crate::frontend::error::ParseError;
 use crate::frontend::parse::{
     Constant, KernelCall, NcVersion, TileSizes, asserted_shapes, parse_kernel_for_call,
 };
+use crate::frontend::trace::{TraceError, Tracer};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrainiumAnalysisConfig {
@@ -43,7 +52,39 @@ pub struct TrainiumAnalysisConfig {
     pub tile_sizes: TileSizes,
     pub nc_version: NcVersion,
     pub policy: OrderingPolicy,
+    /// How to trace the kernel under CPython; none parses its source.
+    pub trace: Option<TraceSource>,
 }
+
+/// The file `Tracer::trace` runs, with the roots its imports resolve under and the host-only
+/// modules it replaces by stubs.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TraceSource {
+    pub file: PathBuf,
+    #[serde(default)]
+    pub search_path: Vec<PathBuf>,
+    #[serde(default)]
+    pub host_stubs: Vec<String>,
+}
+
+/// Why a config's kernel could not be read.
+#[derive(Debug)]
+pub enum LoadError {
+    Parse(ParseError),
+    Trace(TraceError),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Parse(error) => write!(f, "{error}"),
+            Self::Trace(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
 
 /// A kernel argument that is not a tensor, as a launch file writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -74,6 +115,7 @@ impl Default for TrainiumAnalysisConfig {
             tile_sizes: TileSizes::HARDWARE,
             nc_version: NcVersion::default(),
             policy: OrderingPolicy::BASELINE,
+            trace: None,
         }
     }
 }
@@ -100,6 +142,7 @@ struct RawLaunch {
     tile_sizes: BTreeMap<String, u64>,
     nc_version: Option<u32>,
     write_after_write: Option<RawWriteAfterWrite>,
+    trace: Option<TraceSource>,
 }
 
 impl TrainiumAnalysisConfig {
@@ -146,7 +189,23 @@ impl TrainiumAnalysisConfig {
                 write_after_write,
                 ..OrderingPolicy::BASELINE
             },
+            trace: raw.trace,
         })
+    }
+
+    /// Kernel `name` for this config's call: traced from `trace`'s file if there is one, else
+    /// parsed from `source`.
+    pub fn load(&self, source: &str, name: &str) -> Result<Kernel, LoadError> {
+        let Some(trace) = &self.trace else {
+            return self.parse(source, name).map_err(LoadError::Parse);
+        };
+        let stubs: Vec<&str> = trace.host_stubs.iter().map(String::as_str).collect();
+        let tracer = Tracer::from_env().stubbing(&stubs);
+
+        self.with_call(&self.shapes, |call| {
+            tracer.trace(&trace.file, &trace.search_path, name, call)
+        })
+        .map_err(LoadError::Trace)
     }
 
     /// Kernel `name` of `source`, parsed for this config's call.
@@ -159,6 +218,17 @@ impl TrainiumAnalysisConfig {
             &self.shapes
         };
 
+        self.with_call(shapes, |call| {
+            parse_kernel_for_call(source, &[], name, call)
+        })
+    }
+
+    /// `read` of the call this config describes, its parameters of the given `shapes`.
+    fn with_call<T>(
+        &self,
+        shapes: &[(String, Vec<u64>)],
+        read: impl FnOnce(&KernelCall) -> T,
+    ) -> T {
         let shapes: Vec<(&str, &[u64])> = shapes
             .iter()
             .map(|(param, extents)| (param.as_str(), extents.as_slice()))
@@ -179,16 +249,14 @@ impl TrainiumAnalysisConfig {
             .map(|(param, elements)| (param.as_str(), elements.as_slice()))
             .collect();
 
-        let call = KernelCall {
+        read(&KernelCall {
             shapes: &shapes,
             dtypes: &dtypes,
             constants: &constants,
             contents: &contents,
             tile_sizes: self.tile_sizes,
             nc_version: self.nc_version,
-        };
-
-        parse_kernel_for_call(source, &[], name, &call)
+        })
     }
 }
 

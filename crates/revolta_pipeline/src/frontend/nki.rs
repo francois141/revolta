@@ -19,7 +19,7 @@ pub(super) fn execute(
     let config = TrainiumAnalysisConfig::from_launch(launch).map_err(FrontendError::Launch)?;
     let selected_kernel = select_kernel_name(kernel, || jit_functions(source))?;
 
-    let (parsed_kernel, parse) = timed(|| config.parse(source, &selected_kernel));
+    let (parsed_kernel, parse) = timed(|| config.load(source, &selected_kernel));
     let parsed_kernel = parsed_kernel.map_err(|err| FrontendFailure::Parse {
         title: "NKI parse error".into(),
         message: Some(err.to_string()),
