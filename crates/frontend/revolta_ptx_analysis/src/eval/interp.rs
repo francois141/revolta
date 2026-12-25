@@ -1425,6 +1425,10 @@ impl<'p> Interpreter<'p> {
                 // before `cvt.e4m3x2`): a `Quad` has no bits to truncate, so
                 // keep its low `Pair`, as `truncates_pair` does.
                 let truncates_quad = int_to_int && src_ty.bits() == 32 && dst_ty.bits() == 16;
+                let zero_extends_bytes = int_to_int
+                    && src_ty.bits() == 16
+                    && dst_ty.bits() == 32
+                    && !src_ty.is_signed_int();
                 // `cvt.u16.u64` of a 4x16 quad (TileLang's lane extraction after a
                 // vectorized f16 load) keeps its lowest lane, `cvt.u32.u64` its low two.
                 let truncates_wide_quad = int_to_int && src_ty.bits() == 64;
@@ -1436,6 +1440,11 @@ impl<'p> Interpreter<'p> {
                     // its low half (PTX ISA 9.7.9.21: integer narrowing truncates).
                     Value::Pair(lo, _) if truncates_quad => Value::Scalar(lo),
                     Value::Quad(b0, b1, _, _) if truncates_quad => Value::Pair(b0, b1),
+                    // A 16-bit register's pair holds two bytes, zero-extended to a word's four.
+                    Value::Pair(b0, b1) if zero_extends_bytes => {
+                        let zero = self.arena.int(0);
+                        Value::Quad(b0, b1, zero, zero)
+                    }
                     Value::Quad(l0, _, _, _) if truncates_wide_quad && dst_ty.bits() == 16 => {
                         Value::Scalar(l0)
                     }
