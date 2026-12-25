@@ -796,6 +796,7 @@ impl<'p> Interpreter<'p> {
             None => r,
             Some(Clamp::Relu) => clamp::relu(&mut self.arena, expr_type(ty), r),
             Some(Clamp::Sat) => clamp::saturate(&mut self.arena, expr_type(ty), r),
+            Some(Clamp::FiniteE4m3) => clamp::within(&mut self.arena, expr_type(ty), r, 448.0),
         }
     }
 

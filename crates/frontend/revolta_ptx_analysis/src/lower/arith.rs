@@ -2127,6 +2127,7 @@ pub(super) fn lower_cvt(
         CvtInstr::PackHalves {
             rnd,
             relu,
+            satfinite,
             dst_type,
             src_type,
             dst,
@@ -2160,7 +2161,18 @@ pub(super) fn lower_cvt(
             let dst_half_ty = match dst_type {
                 ScalarType::F16x2 => ScalarType::F16,
                 ScalarType::Bf16x2 => ScalarType::Bf16,
-                _ => unreachable!("parse_cvt only builds PackHalves for f16x2/bf16x2 destinations"),
+                ScalarType::E4m3x2 => ScalarType::E4m3,
+                _ => unreachable!("parse_cvt only builds PackHalves for these destinations"),
+            };
+            let clamp = match (*relu, *satfinite, dst_half_ty) {
+                (false, true, ScalarType::E4m3) => Some(Clamp::FiniteE4m3),
+                (relu, false, ScalarType::F16 | ScalarType::Bf16) => relu.then_some(Clamp::Relu),
+                _ => {
+                    return Err(unsupported(
+                        "cvt",
+                        "an .e4m3x2 destination without .satfinite, or with .relu",
+                    ));
+                }
             };
 
             let dst = ctx.resolve_dst(dst)?;
@@ -2173,7 +2185,7 @@ pub(super) fn lower_cvt(
                     src_lo,
                     dst_half_ty,
                     src_ty: *src_type,
-                    clamp: relu.then_some(Clamp::Relu),
+                    clamp,
                 },
                 predicate,
             )?;

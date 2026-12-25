@@ -276,6 +276,8 @@ pub enum Clamp {
     Sat,
     /// `.relu`: clamp the result to [0.0, +inf).
     Relu,
+    /// `.satfinite` of an `e4m3` result: clamp to its finite range, [-448.0, 448.0].
+    FiniteE4m3,
 }
 
 /// A lowered instruction - fully resolved with no strings
@@ -536,10 +538,10 @@ pub enum LoweredInstr {
         src_hi: Operand,
         src_lo: Operand,
         /// Per-lane destination type (`F16` for an `f16x2` dst, `Bf16` for
-        /// `bf16x2`), precomputed at lowering time.
+        /// `bf16x2`, `E4m3` for `e4m3x2`), precomputed at lowering time.
         dst_half_ty: ScalarType,
         src_ty: ScalarType,
-        /// `.relu`, applied to each converted half
+        /// `.relu` or `.satfinite`, applied to each converted half
         clamp: Option<Clamp>,
     },
 

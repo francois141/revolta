@@ -112,6 +112,8 @@ impl ScalarTypeExt for ScalarType {
                 | ScalarType::F64
                 | ScalarType::Bf16
                 | ScalarType::Tf32
+                | ScalarType::E4m3
+                | ScalarType::E5m2
                 | ScalarType::F16x2
                 | ScalarType::Bf16x2
                 | ScalarType::F32x2

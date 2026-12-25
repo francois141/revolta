@@ -2986,7 +2986,12 @@ fn parse_cvt(
                 dst,
                 src,
             },
-            Some(src_lo) if matches!(dst_type, ScalarType::F16x2 | ScalarType::Bf16x2) => {
+            Some(src_lo)
+                if matches!(
+                    dst_type,
+                    ScalarType::F16x2 | ScalarType::Bf16x2 | ScalarType::E4m3x2
+                ) =>
+            {
                 if ftz {
                     return Err(InstrParseError::InvalidModifierForType {
                         modifier: "ftz",
@@ -2999,7 +3004,7 @@ fn parse_cvt(
                         ty: dst_type,
                     });
                 }
-                if satfinite {
+                if satfinite && dst_type != ScalarType::E4m3x2 {
                     return Err(InstrParseError::InvalidModifierForType {
                         modifier: "satfinite",
                         ty: dst_type,
@@ -3008,6 +3013,7 @@ fn parse_cvt(
                 CvtInstr::PackHalves {
                     rnd,
                     relu,
+                    satfinite,
                     dst_type,
                     src_type,
                     dst,

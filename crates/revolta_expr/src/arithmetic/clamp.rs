@@ -30,3 +30,31 @@ pub fn is_saturated(arena: &ExprArena, e: ExprId) -> bool {
     };
     matches!(*arena.node(low), ExprNode::Max(a, b) if is(a, 0.0) || is(b, 0.0))
 }
+
+/// `x` clamped to `[-limit, limit]`; `x` itself when its own clamps already keep it there.
+pub fn within(arena: &mut ExprArena, ty: Type, x: ExprId, limit: f64) -> ExprId {
+    if lower_bound(arena, x) >= -limit && upper_bound(arena, x) <= limit {
+        return x;
+    }
+
+    let [low, high] =
+        [-limit, limit].map(|bound| arena.real(Real::from_f64(bound).expect("a finite limit")));
+    let raised = arena.max(ty, x, low);
+    arena.min(ty, raised, high)
+}
+
+fn lower_bound(arena: &ExprArena, e: ExprId) -> f64 {
+    match *arena.value_node(e) {
+        ExprNode::Max(a, b) => lower_bound(arena, a).max(lower_bound(arena, b)),
+        ExprNode::Min(a, b) => lower_bound(arena, a).min(lower_bound(arena, b)),
+        _ => arena.as_f64(e).unwrap_or(f64::NEG_INFINITY),
+    }
+}
+
+fn upper_bound(arena: &ExprArena, e: ExprId) -> f64 {
+    match *arena.value_node(e) {
+        ExprNode::Max(a, b) => upper_bound(arena, a).max(upper_bound(arena, b)),
+        ExprNode::Min(a, b) => upper_bound(arena, a).min(upper_bound(arena, b)),
+        _ => arena.as_f64(e).unwrap_or(f64::INFINITY),
+    }
+}
