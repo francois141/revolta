@@ -128,7 +128,12 @@ fn lower_instruction(
     instruction: &Instruction,
     scope: &Scope,
 ) -> Result<LoweredInstr, StatementError> {
-    let (instruction, engine) = without_engine(instruction)?;
+    let is_dma = matches!(instruction.opcode.as_str(), "dma_copy" | "dma_transpose");
+    let (instruction, engine) = if is_dma {
+        (Cow::Owned(without_dma_tuning(instruction)), None)
+    } else {
+        without_engine(instruction)?
+    };
     let instruction = &instruction;
     match instruction.opcode.as_str() {
         // =====================================================================
@@ -815,6 +820,15 @@ fn without_dge_mode(
         Some(other) => return Err(StatementError::UnsupportedDgeMode(other)),
     };
     Ok((instruction, descriptors))
+}
+
+/// A DMA without the operands that only choose which engines and queues run it.
+fn without_dma_tuning(instruction: &Instruction) -> Instruction {
+    let mut instruction = instruction.clone();
+    for keyword in ["priority", "engine", "dma_engines"] {
+        instruction.operands.remove(keyword);
+    }
+    instruction
 }
 
 /// `instruction` without its `engine=`, which must name a compute engine if given, and
