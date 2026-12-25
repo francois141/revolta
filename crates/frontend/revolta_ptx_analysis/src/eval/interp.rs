@@ -1484,6 +1484,17 @@ impl<'p> Interpreter<'p> {
                 self.write_reg(t, *dst, Value::Scalar(r));
             }
 
+            LoweredInstr::CvtSaturate {
+                dst,
+                src,
+                dst_ty,
+                src_ty,
+            } => {
+                let a = self.scalar_operand(t, pc, src)?;
+                let r = self.eval_cvt_saturate(pc, *dst_ty, *src_ty, a)?;
+                self.write_reg(t, *dst, Value::Scalar(r));
+            }
+
             LoweredInstr::Bmsk {
                 dst,
                 start,

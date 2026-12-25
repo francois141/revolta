@@ -1984,6 +1984,19 @@ pub(super) fn lower_cvt(
                     predicate,
                 );
             }
+            if *sat && dst_type.is_integer() && src_type.is_integer() {
+                let dst = ctx.resolve_dst(dst)?;
+                let src = ctx.resolve_operand(src)?;
+                return ctx.emit(
+                    LoweredInstr::CvtSaturate {
+                        dst,
+                        src,
+                        dst_ty: *dst_type,
+                        src_ty: *src_type,
+                    },
+                    predicate,
+                );
+            }
             // `.e4m3x2` source (PTX ISA 9.7.9.22, `cvt.rn.f16x2.e4m3x2`):
             // its result is a `Pair`, so it bypasses the scalar path below
             // (see `LoweredInstr::CvtE4m3x2ToF16x2`).
@@ -2034,8 +2047,7 @@ pub(super) fn lower_cvt(
                 return Err(unsupported("cvt", ".satfinite modifier"));
             }
             // Float->float `.sat`/`.relu` are exact clamps over the reals
-            // (`Clamp`). Integer-destination `.sat` is a different operation
-            // and stays rejected, as do illegal destination types.
+            // (`Clamp`); illegal destination types are rejected.
             let clamp = match (*sat, *relu) {
                 (false, false) => None,
                 (true, true) => {
@@ -2053,7 +2065,7 @@ pub(super) fn lower_cvt(
                         return Err(unsupported(
                             "cvt",
                             ".sat modifier outside a float->float form with .f16/.f32/.f64 \
-                             destination (integer saturation is not modeled)",
+                             destination",
                         ));
                     }
                     Some(Clamp::Sat)

@@ -268,8 +268,8 @@ pub enum MulMode {
 }
 
 /// Float result clamp (PTX `.sat`/`.relu`), exact over the reals: `min(max(x,
-/// 0), 1)` and `max(x, 0)` (NaN handling is out of model). Integer
-/// `.sat`/`.relu` stay rejected.
+/// 0), 1)` and `max(x, 0)` (NaN handling is out of model). An integer `.sat` is a
+/// `CvtSaturate` instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Clamp {
     /// `.sat`: clamp the result to [0.0, 1.0].
@@ -509,6 +509,14 @@ pub enum LoweredInstr {
         dst_ty: ScalarType,
         src_ty: ScalarType,
         rounding: IntegerRounding,
+    },
+
+    /// `cvt.sat` between integer types (PTX ISA 9.7.9.21): clamped to `dst_ty`'s range.
+    CvtSaturate {
+        dst: RegId,
+        src: Operand,
+        dst_ty: ScalarType,
+        src_ty: ScalarType,
     },
 
     /// `cvt.rn{.relu}.f16x2.e4m3x2` (PTX ISA 9.7.9.22), the only fp8
@@ -1234,6 +1242,7 @@ define_instr_kinds!(
     Selp,
     Cvt,
     CvtRoundInt,
+    CvtSaturate,
     CvtE4m3x2ToF16x2,
     CvtPackHalves,
     UnpackHalves,

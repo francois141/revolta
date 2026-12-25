@@ -170,6 +170,7 @@ fn computes_into_registers(instr: &LoweredInstr) -> bool {
             | LoweredInstr::Selp { .. }
             | LoweredInstr::Cvt { .. }
             | LoweredInstr::CvtRoundInt { .. }
+            | LoweredInstr::CvtSaturate { .. }
             | LoweredInstr::Bmsk { .. }
             | LoweredInstr::Set { .. }
             | LoweredInstr::CvtE4m3x2ToF16x2 { .. }

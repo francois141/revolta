@@ -864,6 +864,32 @@ impl<'p> Interpreter<'p> {
         Ok(self.saturate_integer(dst_ty, rounded))
     }
 
+    /// `cvt.sat` between integer types.
+    pub(in crate::eval) fn eval_cvt_saturate(
+        &mut self,
+        pc: InstrId,
+        dst_ty: ScalarType,
+        src_ty: ScalarType,
+        a: ExprId,
+    ) -> EvalResult<ExprId> {
+        let a = self.canon_int_operand(pc, src_ty, a)?;
+        let Some(value) = self.arena.as_int_const(a) else {
+            return Ok(self.saturate_integer(dst_ty, a));
+        };
+
+        let value = if src_ty.is_signed_int() {
+            i128::from(value)
+        } else {
+            i128::from(value as u64)
+        };
+        let (lo, hi) = convert::integer_bounds(expr_type(dst_ty)).expect("an integer destination");
+        let saturated = value.clamp(lo, hi) as i64;
+        let bits = dst_ty.bits().min(64);
+        Ok(self
+            .arena
+            .int(canon_int(saturated, bits, dst_ty.is_signed_int())))
+    }
+
     fn saturate_integer(&mut self, ty: ScalarType, value: ExprId) -> ExprId {
         convert::saturate_integer(&mut self.arena, expr_type(ty), value)
             .expect("an integer destination")
