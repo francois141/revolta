@@ -5,7 +5,7 @@ operands by keyword, for lowering to accept or reject; its other members (`engin
 import functools
 
 from .. import _trace
-from .._trace import NKI_ISA, KernelError, Member, Unsupported, operand
+from .._trace import NKI_ISA, NKI_LANGUAGE, KernelError, Member, Unsupported, operand
 
 # Each instruction's parameters in the order AWS's `nki.isa` reference declares them, so a
 # positional operand gets its documented keyword; an instruction not listed takes keywords only.
@@ -187,6 +187,18 @@ def get_nc_sub_version():
     return 0
 
 
+def _cleared(operands):
+    """The tensor an integer multiply by 0 of its own bits clears, if `operands` are one's."""
+    dst, data = operands.get("dst"), operands.get("data")
+    if not isinstance(dst, _trace.Bits) or not isinstance(data, _trace.Bits):
+        return None
+    multiplies = operands.get("op0") == Member(f"{NKI_LANGUAGE}.multiply")
+    zero = _trace.is_int(operands.get("operand0")) and operands["operand0"] == 0
+    known = operands.keys() <= {"dst", "data", "op0", "operand0", "engine"}
+    same = dst.view.wire() == data.view.wire()
+    return dst.view if multiplies and zero and known and same else None
+
+
 DOUBLE_ROW = ("double_row", Member(f"{NKI_ISA}.matmul_perf_mode.double_row"))
 NO_PERF_MODE = (None, "none", Member(f"{NKI_ISA}.matmul_perf_mode.none"))
 
@@ -249,6 +261,9 @@ class _Opcode(Member):
                     f"operand `{keyword}` of `nisa.{opcode}` is given twice"
                 )
             operands[keyword] = value
+        cleared = _cleared(operands) if opcode == "tensor_scalar" else None
+        if cleared is not None:
+            return self._emit("memset", {"dst": cleared, "value": 0.0})
         for given in _matmul(**operands) if opcode == "nc_matmul" else [operands]:
             self._emit(opcode, given)
 

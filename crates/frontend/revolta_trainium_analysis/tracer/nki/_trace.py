@@ -412,6 +412,12 @@ class Views:
         return self._with(pairs, view.offset)
 
     def view(self, dtype):
+        view = self.pattern_view()
+        if view.tensor.dtype == dtype:
+            return view
+        size = ELEMENT_BYTES.get(view.tensor.dtype_name)
+        if size is not None and size == ELEMENT_BYTES.get(dtype_name(dtype)):
+            return Bits(view)
         raise Unsupported(
             "reinterpreting a tensor's bits as another dtype is not modelled"
         )
@@ -693,6 +699,14 @@ class Pattern(Views):
                 "offset": self._offset,
             }
         }
+
+
+class Bits:
+    """A view's elements reinterpreted as a dtype of their size: no operand but of the
+    integer multiply by 0 that clears them, whatever they held."""
+
+    def __init__(self, view):
+        self.view = view
 
 
 ROW_BASES = {"vector_offset": "per_partition", "scalar_offset": "shared"}
