@@ -2362,8 +2362,9 @@ fn read_address(
     let offset = non_negative(offset, "a byte offset", line)?;
 
     let element_bytes = match trace.dtype_name(dtype).as_deref() {
-        Some("float32") => 4,
-        Some("bfloat16" | "float16") => 2,
+        Some("float32" | "int32" | "uint32") => 4,
+        Some("bfloat16" | "float16" | "int16" | "uint16") => 2,
+        Some("float8_e4m3" | "float8_e4m3fn" | "float8_e5m2" | "int8" | "uint8" | "bool_") => 1,
         Some(other) => bail!(
             line,
             "a tile placed by `address=` of dtype `{other}` is not supported"
