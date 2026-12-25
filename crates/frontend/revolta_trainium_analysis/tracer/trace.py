@@ -96,7 +96,11 @@ def trace(request, _trace):
     body = trace.body
     tensors = returned_tensors(returned, _trace)
     for tensor in tensors:
-        names = [name for name, value in bindings.items() if value is tensor]
+        names = [
+            name
+            for name, value in bindings.items()
+            if whole_tensor(value, _trace) is tensor
+        ]
         if len(names) == 1 and names[0] not in trace.names:
             body = renamed(body, tensor.name, names[0])
             tensor.name = names[0]
@@ -109,12 +113,21 @@ def trace(request, _trace):
     }
 
 
+def whole_tensor(value, _trace):
+    """The tensor whose every element `value` views in the tensor's order, else `value`."""
+    if isinstance(value, _trace.Views) and value.covers_tensor():
+        return value.pattern_view().tensor
+    return value
+
+
 def returned_tensors(returned, _trace):
     """The distinct tensors a kernel returns, in order: one, a tuple or list of them, whose
-    `None` items are outputs the call did not ask for, or none."""
+    `None` items are outputs the call did not ask for, or none. A reshape of a whole tensor
+    returns that tensor."""
     items = returned if isinstance(returned, (tuple, list)) else [returned]
     tensors = []
     for item in items:
+        item = whole_tensor(item, _trace)
         if item is None or any(item is tensor for tensor in tensors):
             continue
         if not isinstance(item, _trace.Tensor):

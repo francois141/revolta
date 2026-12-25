@@ -250,6 +250,11 @@ class Views:
             expected *= count
         return True
 
+    def covers_tensor(self):
+        """Whether the view holds every element of its tensor, in the tensor's own order."""
+        size = math.prod(self.pattern_view().tensor.shape)
+        return self.offset == 0 and self.size == size and self.is_contiguous()
+
     def slice(self, dim, start, end, step=1):
         view = self.pattern_view()
         rank = len(view.pattern)
