@@ -185,12 +185,17 @@ fn runs(
             Some(region) => target_footprint.is_some_and(|footprint| region.overlaps(footprint)),
         };
 
-        // The earliest matching event on a thread can reach every successor of a later match.
         let mut matches = allowed_threads.filter_map(|(_, events)| {
             let is_reachable =
                 |event: EventId| frontier.iter().any(|&prior| order.precedes(prior, event));
-            let mut candidates = events.iter().copied();
-            candidates.find(|&event| in_scope(event) && is_reachable(event))
+
+            // Binary search works because once an event is reachable, all later events
+            // on that thread are too. Region overlap can vary, so we scan for it linearly.
+            let first_reachable = events.partition_point(|&event| !is_reachable(event));
+            events[first_reachable..]
+                .iter()
+                .copied()
+                .find(|&event| in_scope(event))
         });
 
         // At the last step, the first candidate that precedes the target completes the path.
