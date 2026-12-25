@@ -158,9 +158,6 @@ pub enum StatementError {
         indices: usize,
     },
 
-    /// A tile region indexing the partition dimension, which every tile operand keeps.
-    PartitionIndexed(TensorName),
-
     /// A `tensor.ap(...)` view that does not name elements of its tensor as a view must.
     AccessPattern {
         tensor: TensorName,
@@ -335,11 +332,6 @@ impl fmt::Display for StatementError {
                 f,
                 "a subscript of `{tensor}{shape}` takes at most {} indices, not {indices}",
                 shape.0.len()
-            ),
-            Self::PartitionIndexed(tensor) => write!(
-                f,
-                "a region of the tile `{tensor}` must slice its partition dimension, \
-                 not index it"
             ),
             Self::NotAMatrix { tensor, shape } => write!(
                 f,
