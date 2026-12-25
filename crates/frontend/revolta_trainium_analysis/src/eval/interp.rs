@@ -21,7 +21,8 @@ use super::tensor::TensorState;
 /// Run `kernel` and return, in parameter order, each argument it wrote, then the tensor it
 /// returns, each with its written elements by offset. An unwritten argument element holds
 /// its input symbol; any other unwritten element reads `Undefined`, an error only once an
-/// output reaches it (as PTX's), since a kernel may evict a whole tile and refill its gaps.
+/// output reaches it (as PTX's), since a kernel may evict a whole tile and refill its gaps;
+/// so is an element of a returned tensor that nothing wrote.
 pub fn evaluate(kernel: &LoweredKernel) -> Result<FullOutputs, EvalError> {
     run(kernel, AliasReads::Reject)
 }
@@ -55,10 +56,11 @@ fn run(kernel: &LoweredKernel, alias_reads: AliasReads) -> Result<FullOutputs, E
         .copied()
         .collect();
     let undefined_reads = std::mem::take(&mut interp.undefined_reads);
+    let unwritten = interp.unwritten_output(&kernel.returned);
     let outputs = interp.into_outputs(&outputs);
     match first_undefined_reached(&outputs, &undefined_reads) {
         Some(read) => Err(read.clone()),
-        None => Ok(outputs),
+        None => unwritten.map_or(Ok(outputs), Err),
     }
 }
 
@@ -840,6 +842,19 @@ impl<'a> Interpreter<'a> {
             }
         }
         Ok(())
+    }
+
+    fn unwritten_output(&self, returned: &[TensorId]) -> Option<EvalError> {
+        returned.iter().find_map(|&output| {
+            let state = &self.tensors[output];
+            let (first, unwritten) = state.unwritten()?;
+            Some(EvalError::UnwrittenOutput {
+                tensor: state.name().to_owned(),
+                first,
+                unwritten,
+                elements: state.tensor().shape.element_count()?,
+            })
+        })
     }
 
     fn into_outputs(self, outputs: &[TensorId]) -> FullOutputs {

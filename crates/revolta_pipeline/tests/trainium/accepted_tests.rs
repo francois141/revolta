@@ -87,7 +87,7 @@ fn dynamic_dmas_move_the_rows_their_indices_name() {
             ("window", "0: x[6], 1: x[7], 2: x[8], 3: x[9]".to_string()),
             (
                 "scattered",
-                "0: x[0], 1: x[1], 4: x[2], 5: x[3]".to_string()
+                "0: x[0], 1: x[1], 2: x[8], 3: x[9], 4: x[2], 5: x[3]".to_string()
             ),
         ]
     );

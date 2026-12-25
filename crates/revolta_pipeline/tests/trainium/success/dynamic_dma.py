@@ -5,7 +5,7 @@ import nki.language as nl
 
 # DMAs at run-time rows, returned together: `gathered` reads rows 5 and 2 of `x` (row 7 is
 # out of bounds, and skipped), `window` two rows from row 3, `scattered` puts row 1 of `x`
-# at 2 and row 0 at 0.
+# at 2 and row 0 at 0, over rows 3 to 5.
 @nki.jit
 def kernel(x, rows, start, places, dtype: nl.DType | None = None):
     row = nl.ndarray((3, 1), dtype=nl.uint32, buffer=nl.sbuf)
@@ -32,5 +32,6 @@ def kernel(x, rows, start, places, dtype: nl.DType | None = None):
     pair = nl.ndarray((2, 2), dtype=x.dtype, buffer=nl.sbuf)
     nisa.dma_copy(dst=pair, src=x[0:2, :])
     scattered = nl.ndarray((3, 2), dtype=x.dtype, buffer=nl.shared_hbm)
+    nisa.dma_copy(dst=scattered, src=x[3:6, :])
     nisa.dma_copy(dst=scattered.vector_select(0, place), src=pair)
     return gathered, window, scattered
