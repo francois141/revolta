@@ -1,5 +1,5 @@
 //! Kernel verification pipeline. `verify` holds the entry points (`verify_race`,
-//! `verify_kernel_canonical`, and `verify_kernel_lean`), which run kernels through these modules:
+//! `verify_kernel_canonical`, `verify_kernel_lean`, and `verify_against_kernel`), which run kernels through these modules:
 //!
 //! ```text
 //! input     load kernel, launch config, and spec sources
@@ -20,7 +20,7 @@ mod result;
 mod spec;
 mod verify;
 
-pub use verify::{verify_kernel_canonical, verify_kernel_lean, verify_race};
+pub use verify::{verify_against_kernel, verify_kernel_canonical, verify_kernel_lean, verify_race};
 
 pub use input::{KernelInput, LaunchSource, SpecInput, SpecSource};
 

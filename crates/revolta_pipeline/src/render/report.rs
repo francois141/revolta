@@ -23,7 +23,7 @@ impl PipelineError {
     pub fn format_report(&self, max_outputs: u64) -> Option<String> {
         match self {
             Self::GraphCheckFailed(kernel) => Some(kernel.format_report(max_outputs)),
-            Self::EquivalenceFailed { kernel, cause } => {
+            Self::EquivalenceFailed { kernel, cause } | Self::KernelsDiffer { kernel, cause } => {
                 Some(build_report(kernel, max_outputs, |out| {
                     write_equivalence_failure(out, cause)
                 }))
@@ -38,6 +38,22 @@ impl KernelVerification<CanonicalSolution> {
         build_report(&self.kernel, max_outputs, |out| {
             out.write_char('\n')?;
             write_canonical_section(out, self)
+        })
+    }
+}
+
+impl KernelVerification<CanonicalCoverage> {
+    pub fn format_report(&self, max_outputs: u64) -> String {
+        build_report(&self.kernel, max_outputs, |out| match self.solution {
+            CanonicalCoverage::Full { .. } => write!(
+                out,
+                "\nVERIFIED: every graph check passed and the kernels' outputs are equal"
+            ),
+            CanonicalCoverage::Sampled { checked, total } => write!(
+                out,
+                "\nSAMPLED: every graph check passed and {checked}/{total} sampled outputs of the \
+                 kernels are equal"
+            ),
         })
     }
 }

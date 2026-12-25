@@ -39,6 +39,11 @@ pub enum PipelineError {
         kernel: Box<AnalyzedKernel>,
         cause: EquivalenceFailure,
     },
+    KernelsDiffer {
+        kernel: Box<AnalyzedKernel>,
+        cause: EquivalenceFailure,
+    },
+    Reference(Box<PipelineError>),
 }
 
 #[derive(Debug)]
@@ -81,7 +86,9 @@ pub struct SourcePosition {
 impl PipelineError {
     pub fn kernel(&self) -> Option<&AnalyzedKernel> {
         match self {
-            Self::GraphCheckFailed(kernel) | Self::EquivalenceFailed { kernel, .. } => Some(kernel),
+            Self::GraphCheckFailed(kernel)
+            | Self::EquivalenceFailed { kernel, .. }
+            | Self::KernelsDiffer { kernel, .. } => Some(kernel),
             _ => None,
         }
     }
@@ -196,6 +203,11 @@ impl fmt::Display for PipelineError {
                 _ => "the graph checks could not verify the kernel",
             }),
             Self::EquivalenceFailed { cause, .. } => write!(f, "{cause}"),
+            Self::KernelsDiffer { cause, .. } => write!(
+                f,
+                "the outputs are not proved equal to the reference kernel's: {cause}"
+            ),
+            Self::Reference(error) => write!(f, "reference kernel: {error}"),
         }
     }
 }

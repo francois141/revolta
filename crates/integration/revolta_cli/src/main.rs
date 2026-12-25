@@ -15,7 +15,7 @@ use revolta_common::logging::info;
 use revolta_common::run_log::RunLog;
 
 use cli::{Cli, Commands};
-use verify::{cmd_verify_kernel, cmd_verify_race};
+use verify::{cmd_verify_kernel, cmd_verify_pair, cmd_verify_race};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -23,6 +23,7 @@ fn main() -> ExitCode {
     let command_name = match &cli.command {
         Commands::VerifyRace(_) => "verify-race",
         Commands::VerifyKernel(_) => "verify-kernel",
+        Commands::VerifyPair(_) => "verify-pair",
     };
     let log = RunLog::open(&cli.log_dir, command_name, cli.no_log_file);
 
@@ -38,6 +39,7 @@ fn main() -> ExitCode {
     let run = match cli.command {
         Commands::VerifyRace(args) => cmd_verify_race(args, &mut *out),
         Commands::VerifyKernel(args) => cmd_verify_kernel(args, &mut *out),
+        Commands::VerifyPair(args) => cmd_verify_pair(args, &mut *out),
     };
 
     let code = match run.and_then(|code| out.flush().map(|()| code)) {

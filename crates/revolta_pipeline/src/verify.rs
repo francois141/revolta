@@ -1,5 +1,7 @@
 //! Pipeline entry points for frontend execution, graph checks, and solving.
 
+use std::collections::BTreeSet;
+
 use revolta_common::launch::LaunchFile;
 use revolta_common::logging::info;
 use revolta_common::timing::timed;
@@ -7,7 +9,10 @@ use revolta_expr::SymbolicOutputs;
 use revolta_expr::lower::Lowering;
 use revolta_graph::{EventGraph, GraphConclusion, check_graph};
 
-use crate::backend::{Backend, CanonicalBackend, CanonicalSolution, LeanBackend, LeanSolution};
+use crate::backend::{
+    Backend, CanonicalBackend, CanonicalCoverage, CanonicalSolution, LeanBackend, LeanSolution,
+    check_equivalence,
+};
 use crate::error::{EquivalenceFailure, PipelineError};
 use crate::input::{KernelInput, SpecInput};
 use crate::result::{AnalyzedKernel, KernelVerification, StageTimes};
@@ -33,6 +38,84 @@ pub fn verify_kernel_lean(
     backend: &LeanBackend,
 ) -> Result<KernelVerification<LeanSolution>, PipelineError> {
     verify_kernel(kernel_input, spec_input, backend)
+}
+
+/// Check that a kernel writes the same elements as `reference_input`'s kernel, with equal values.
+/// Both must pass the graph checks; inputs and outputs correspond by name.
+pub fn verify_against_kernel(
+    kernel_input: &KernelInput,
+    reference_input: &KernelInput,
+    backend: &CanonicalBackend,
+) -> Result<KernelVerification<CanonicalCoverage>, PipelineError> {
+    let reference =
+        verify_race(reference_input).map_err(|error| PipelineError::Reference(Box::new(error)))?;
+    let kernel = verify_race(kernel_input)?;
+
+    let (verdict, solve_time) = timed(|| compare_outputs(&reference, &kernel, backend));
+
+    match verdict {
+        Ok(solution) => Ok(KernelVerification {
+            kernel,
+            solution,
+            solve_time,
+        }),
+        Err(cause) => Err(PipelineError::KernelsDiffer {
+            kernel: Box::new(kernel),
+            cause,
+        }),
+    }
+}
+
+fn compare_outputs(
+    reference: &AnalyzedKernel,
+    kernel: &AnalyzedKernel,
+    backend: &CanonicalBackend,
+) -> Result<CanonicalCoverage, EquivalenceFailure> {
+    let reference = reference
+        .outputs
+        .as_ref()
+        .map_err(|reason| EquivalenceFailure::OutputsUnavailable(format!("reference: {reason}")))?;
+    let kernel = kernel
+        .outputs
+        .as_ref()
+        .map_err(|reason| EquivalenceFailure::OutputsUnavailable(reason.clone()))?;
+
+    let arrays: BTreeSet<String> = [reference, kernel]
+        .iter()
+        .flat_map(|outputs| &outputs.outputs)
+        .filter(|(_, elements)| !elements.is_empty())
+        .map(|(array, _)| array.clone())
+        .collect();
+    let arrays: Vec<String> = arrays.into_iter().collect();
+    if arrays.is_empty() {
+        return Err(EquivalenceFailure::OutputsUnavailable(
+            "neither kernel writes an output".into(),
+        ));
+    }
+
+    for array in &arrays {
+        let [expected, written] =
+            [reference, kernel].map(|outputs| written_indices(outputs, array));
+        if expected != written {
+            return Err(EquivalenceFailure::IndexSetMismatch {
+                array: array.clone(),
+                unwritten: expected.difference(&written).copied().collect(),
+                unexpected: written.difference(&expected).copied().collect(),
+            });
+        }
+    }
+
+    check_equivalence(reference, kernel, &arrays, &backend.options)
+        .map_err(EquivalenceFailure::Canonical)
+}
+
+fn written_indices(outputs: &SymbolicOutputs, array: &str) -> BTreeSet<u64> {
+    outputs
+        .outputs
+        .iter()
+        .filter(|(name, _)| name == array)
+        .flat_map(|(_, elements)| elements.iter().map(|&(index, _)| index))
+        .collect()
 }
 
 fn verify_kernel<B>(
