@@ -1583,18 +1583,19 @@ impl Scope {
         })
     }
 
-    /// Operand `keyword`, a region of an on-chip tile that keeps its partition dimension.
+    /// Operand `keyword`, a region of an on-chip tile. NKI runs an instruction given
+    /// `tile[p]` on that one partition, so its partition dimension stays, of extent 1.
     fn tile(
         &self,
         operand: &Operand,
         keyword: &'static str,
     ) -> Result<RegionOperand<'_>, StatementError> {
-        let tile = self.region(operand, keyword)?;
+        let mut tile = self.region(operand, keyword)?;
         if !matches!(tile.memory, Memory::Sbuf | Memory::Psum) {
             return Err(StatementError::OffChip(tile.name.clone()));
         }
         if tile.region.indexes_first_dimension() {
-            return Err(StatementError::PartitionIndexed(tile.name.clone()));
+            tile.kept.0.insert(0, 1);
         }
         Ok(tile)
     }
