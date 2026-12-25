@@ -6,9 +6,9 @@ use std::fmt;
 use id_collections::IdVec;
 
 use super::{
-    Accumulation, ArithOp, Copied, Descriptors, ElementOp, Initial, InstrId, Layout, LoweredInstr,
-    MatmulPass, Mover, Order, Origin, Reduction, ScalarOperand, ScalarStep, Selection, Sign,
-    Tensor, TensorId, TensorRegion,
+    Accumulation, ArithOp, Copied, Descriptors, DynamicRows, ElementOp, Initial, InstrId, Layout,
+    LoweredInstr, MatmulPass, Mover, Order, Origin, Reduction, RowBase, ScalarOperand, ScalarStep,
+    Selection, Sign, Tensor, TensorId, TensorRegion,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +56,20 @@ impl fmt::Display for LoweredKernel {
                 let pattern = pairs.join(", ");
                 format!("{}.ap([{pattern}], offset={offset})", name(region.tensor))
             }
+        };
+        let dynamic = |rows: &DynamicRows| {
+            let base = match rows.base {
+                RowBase::PerPartition => "vector_offset",
+                RowBase::Shared => "scalar_offset",
+            };
+            format!(
+                "{}.ap({:?}, offset={}, {base}={} * {})",
+                name(rows.tensor.tensor),
+                rows.pattern,
+                rows.offset,
+                region(&rows.index),
+                rows.stride,
+            )
         };
         let scalar = |operand: &ScalarOperand| match operand {
             ScalarOperand::Constant(value) => value.to_string(),
@@ -177,6 +191,12 @@ impl fmt::Display for LoweredKernel {
                     region(data),
                     region(index)
                 )?,
+                LoweredInstr::DmaGather { dst, rows } => {
+                    write!(f, "  {} = dma {}", region(dst), dynamic(rows))?
+                }
+                LoweredInstr::DmaScatter { rows, src } => {
+                    write!(f, "  {} = dma {}", dynamic(rows), region(src))?
+                }
                 LoweredInstr::Memset { dst, value } => {
                     write!(f, "  {} = memset({value})", region(dst))?
                 }

@@ -112,6 +112,16 @@ fn accesses(kernel: &LoweredKernel, instruction: &LoweredInstr) -> Vec<Access> {
             access(Mode::Read, index),
             access(Mode::Write, dst),
         ],
+        LoweredInstr::DmaGather { dst, rows } => vec![
+            access(Mode::Read, &rows.tensor),
+            access(Mode::Read, &rows.index),
+            access(Mode::Write, dst),
+        ],
+        LoweredInstr::DmaScatter { rows, src } => vec![
+            access(Mode::Read, src),
+            access(Mode::Read, &rows.index),
+            access(Mode::Write, &rows.tensor),
+        ],
         LoweredInstr::Arith { op, dst, lhs, rhs } => {
             let other = if dst == lhs {
                 Some(rhs)

@@ -9,13 +9,15 @@ mod kernel;
 mod scalar;
 mod tensor;
 
-pub use crate::frontend::ast::{LoopId, LoopIteration, LoopKind, NoReorderId, Origin, Reordering};
+pub use crate::frontend::ast::{
+    LoopId, LoopIteration, LoopKind, NoReorderId, Origin, Reordering, RowBase,
+};
 pub use activation::ActivationFunc;
 pub use arith::{ArithOp, ElementOp};
 pub use compare::Comparison;
 pub use instr::{
-    Accumulation, Copied, Descriptors, InstrId, LoweredInstr, MatmulPass, Mover, Order, Reduction,
-    Sign,
+    Accumulation, Copied, Descriptors, DynamicRows, InstrId, LoweredInstr, MatmulPass, Mover,
+    Order, OutOfBounds, Reduction, Sign,
 };
 pub use kernel::LoweredKernel;
 pub use scalar::{ScalarOperand, ScalarStep};

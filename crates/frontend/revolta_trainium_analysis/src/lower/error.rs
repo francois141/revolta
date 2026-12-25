@@ -112,6 +112,7 @@ pub enum StatementError {
     /// A DMA's `dge_mode` other than `nisa.dge_mode.unknown`, `none`, `hwdge` or `swdge`
     /// (or the first two's values, 0 and 3, as nkilib writes them).
     UnsupportedDgeMode(Operand),
+    UnsupportedOobMode(Operand),
 
     // =========================================================================
     // Operand Errors
@@ -302,6 +303,10 @@ impl fmt::Display for StatementError {
             Self::UnsupportedTransposeAxes(axes) => write!(
                 f,
                 "unsupported `axes` `{axes}`: only `(1, 0)`, a 2-D transpose"
+            ),
+            Self::UnsupportedOobMode(mode) => write!(
+                f,
+                "unsupported `oob_mode` `{mode}`: only `nisa.oob_mode.error` or `skip`"
             ),
             Self::UnsupportedDgeMode(mode) => write!(
                 f,

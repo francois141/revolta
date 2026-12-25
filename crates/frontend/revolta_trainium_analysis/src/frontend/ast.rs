@@ -355,6 +355,27 @@ pub enum Operand {
         index: TensorName,
         count: Option<u64>,
     },
+    /// `tensor.ap(pattern, offset, vector_offset=index)` or `scalar_offset=index`: a strided
+    /// view whose start the values of tile `index` move by `stride` elements each.
+    Dynamic {
+        tensor: TensorName,
+        pattern: Vec<[u64; 2]>,
+        offset: u64,
+        index: Box<Operand>,
+        base: RowBase,
+        stride: u64,
+        /// The extent of the dimension the index selects from, which bounds its values.
+        extent: u64,
+    },
+}
+
+/// What a dynamic access pattern's index gives a start to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowBase {
+    /// `vector_offset`: each partition, in place of its step of the pattern's first pair.
+    PerPartition,
+    /// `scalar_offset`: the whole pattern.
+    Shared,
 }
 
 impl fmt::Display for Kernel {
@@ -501,6 +522,25 @@ impl fmt::Display for Operand {
                 index,
                 count: Some(count),
             } => write!(f, "{tensor}.indirect({index}, num_elem={count})"),
+            Self::Dynamic {
+                tensor,
+                pattern,
+                offset,
+                index,
+                base,
+                stride,
+                extent,
+            } => {
+                let base = match base {
+                    RowBase::PerPartition => "vector_offset",
+                    RowBase::Shared => "scalar_offset",
+                };
+                write!(
+                    f,
+                    "{tensor}.ap({pattern:?}, offset={offset}, {base}={index} * {stride} below \
+                     {extent})"
+                )
+            }
         }
     }
 }

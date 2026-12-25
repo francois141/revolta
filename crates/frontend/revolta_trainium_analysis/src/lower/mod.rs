@@ -14,9 +14,10 @@ use crate::frontend::ast::{
     TensorName, resolve_region,
 };
 use crate::ir::{
-    Accumulation, ActivationFunc, ArithOp, Comparison, Copied, Descriptors, ElementOp, Index,
-    Initial, Layout, LoweredInstr, LoweredKernel, MatmulPass, Memory, Mover, Order, Reduction,
-    ScalarOperand, ScalarStep, Selection, Shape, Sign, Tensor, TensorId, TensorRegion,
+    Accumulation, ActivationFunc, ArithOp, Comparison, Copied, Descriptors, DynamicRows, ElementOp,
+    Index, Initial, Layout, LoweredInstr, LoweredKernel, MatmulPass, Memory, Mover, Order,
+    OutOfBounds, Reduction, RowBase, ScalarOperand, ScalarStep, Selection, Shape, Sign, Tensor,
+    TensorId, TensorRegion,
 };
 
 pub use error::{LowerError, PatternProblem, StatementError};
@@ -140,8 +141,29 @@ fn lower_instruction(
         // Data Movement
         // =====================================================================
         "dma_copy" => {
-            let (instruction, descriptors) = without_dge_mode(instruction)?;
+            let (instruction, out_of_bounds) = without_oob_mode(instruction)?;
+            let (instruction, descriptors) = without_dge_mode(&instruction)?;
             let [dst, src] = operands(&instruction, &["dst", "src"])?;
+
+            if matches!(src, Operand::Dynamic { .. }) {
+                let dst = scope.region(dst, "dst")?;
+                let rows = scope.dynamic_rows(src, out_of_bounds)?;
+                pattern_elements(&dst, &rows)?;
+                return Ok(LoweredInstr::DmaGather {
+                    dst: dst.region,
+                    rows,
+                });
+            }
+            if matches!(dst, Operand::Dynamic { .. }) {
+                let src = scope.region(src, "src")?;
+                let rows = scope.dynamic_rows(dst, out_of_bounds)?;
+                pattern_elements(&src, &rows)?;
+                return Ok(LoweredInstr::DmaScatter {
+                    rows,
+                    src: src.region,
+                });
+            }
+
             let [dst, src] = [scope.region(dst, "dst")?, scope.region(src, "src")?];
             same_elements(&dst, &src)?;
             Ok(LoweredInstr::Mov {
@@ -756,7 +778,8 @@ fn lower_instruction(
         // one (`axes=(1, 0)`), or with the default axes one swapping the ends of a region
         // whose other dimensions have extent 1.
         "dma_transpose" => {
-            let (instruction, descriptors) = without_dge_mode(instruction)?;
+            let (instruction, _) = without_oob_mode(instruction)?;
+            let (instruction, descriptors) = without_dge_mode(&instruction)?;
             let ([dst, src], [axes]) =
                 operands_with_optional(&instruction, &["dst", "src"], &["axes"])?;
             let [dst, data] = [scope.tile(dst, "dst")?, scope.region(src, "src")?];
@@ -829,6 +852,35 @@ fn without_dma_tuning(instruction: &Instruction) -> Instruction {
         instruction.operands.remove(keyword);
     }
     instruction
+}
+
+/// `instruction` without its `oob_mode=`, and what that asks for. It matters to a run-time
+/// index only: a static address is checked when it is lowered.
+fn without_oob_mode(
+    instruction: &Instruction,
+) -> Result<(Instruction, OutOfBounds), StatementError> {
+    let mut instruction = instruction.clone();
+    let mode = match instruction.operands.remove("oob_mode") {
+        None => OutOfBounds::Error,
+        Some(Operand::Member(member)) if member == "nki.isa.oob_mode.error" => OutOfBounds::Error,
+        Some(Operand::Member(member)) if member == "nki.isa.oob_mode.skip" => OutOfBounds::Skip,
+        Some(other) => return Err(StatementError::UnsupportedOobMode(other)),
+    };
+    Ok((instruction, mode))
+}
+
+/// Check that a DMA moves as many elements as the dynamic pattern on its other side has.
+fn pattern_elements(tile: &RegionOperand, rows: &DynamicRows) -> Result<(), StatementError> {
+    let pattern = Shape(rows.pattern.iter().map(|&[_, count]| count).collect());
+    if tile.kept.element_count() == pattern.element_count() {
+        return Ok(());
+    }
+    let (tensor, shape) = tile.described();
+    Err(StatementError::ResultShape {
+        tensor,
+        shape,
+        expected: pattern,
+    })
 }
 
 /// `instruction` without its `engine=`, which must name a compute engine if given, and
@@ -1331,7 +1383,9 @@ impl Scope {
                 offset,
             } => return self.pattern(tensor, pattern, *offset),
             Operand::Broadcast { tensor, shape } => return self.broadcast(tensor, shape),
-            Operand::Indirect { .. } => return Err(StatementError::IndirectOperand { keyword }),
+            Operand::Indirect { .. } | Operand::Dynamic { .. } => {
+                return Err(StatementError::IndirectOperand { keyword });
+            }
             _ => return Err(StatementError::NotATensor { keyword }),
         };
         let id = self.ids[name];
@@ -1379,6 +1433,48 @@ impl Scope {
                 },
             },
             kept: Shape(kept),
+        })
+    }
+
+    /// The run-time addressed rows of an HBM tensor that `operand`, an `Operand::Dynamic`,
+    /// names: its index an SBUF tile of one value per partition, or of one value in all.
+    fn dynamic_rows(
+        &self,
+        operand: &Operand,
+        out_of_bounds: OutOfBounds,
+    ) -> Result<DynamicRows, StatementError> {
+        let Operand::Dynamic {
+            tensor,
+            pattern,
+            offset,
+            index,
+            base,
+            stride,
+            extent,
+        } = operand
+        else {
+            unreachable!("the caller matched a dynamic operand");
+        };
+        let tensor = self.region(&Operand::Tensor(tensor.clone()), "src")?;
+        tensor.in_memory(Memory::Hbm)?;
+        let index = self.tile(index, "vector_offset")?;
+        index.in_memory(Memory::Sbuf)?;
+
+        let rows = match base {
+            RowBase::PerPartition => pattern[0][1],
+            RowBase::Shared => 1,
+        };
+        result_shape(&index, Shape(vec![rows, 1]))?;
+
+        Ok(DynamicRows {
+            tensor: tensor.region,
+            index: index.region,
+            base: *base,
+            offset: *offset,
+            stride: *stride,
+            extent: *extent,
+            pattern: pattern.clone(),
+            out_of_bounds,
         })
     }
 

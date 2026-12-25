@@ -46,6 +46,53 @@ fn elementwise_comparisons_give_one_or_zero() {
     );
 }
 
+// Test DMAs addressed by run-time indices, per partition and shared, and a kernel returning
+// several tensors, against the rows nki 0.8.1's `nki.simulate` moves.
+#[test]
+fn dynamic_dmas_move_the_rows_their_indices_name() {
+    let path = common::trainium::fixtures_dir().join("success/dynamic_dma.py");
+    let call = KernelCall {
+        contents: &[("rows", &[5, 7, 2]), ("start", &[3]), ("places", &[0, 2])],
+        ..KernelCall::new(&[
+            ("x", &[6, 2]),
+            ("rows", &[3, 1]),
+            ("start", &[1, 1]),
+            ("places", &[2, 1]),
+        ])
+    };
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let outputs = evaluate(&lowered).unwrap();
+
+    let actual: Vec<_> = outputs
+        .outputs
+        .iter()
+        .filter(|(_, elements)| !elements.is_empty())
+        .map(|(name, elements)| {
+            let elements = elements
+                .iter()
+                .map(|&(index, value)| format!("{index}: {}", outputs.arena.display_expr(value)));
+            (name.as_str(), elements.collect::<Vec<_>>().join(", "))
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            (
+                "gathered",
+                "0: x[10], 1: x[11], 2: x[4], 3: x[5]".to_string()
+            ),
+            ("window", "0: x[6], 1: x[7], 2: x[8], 3: x[9]".to_string()),
+            (
+                "scattered",
+                "0: x[0], 1: x[1], 4: x[2], 5: x[3]".to_string()
+            ),
+        ]
+    );
+}
+
 #[test]
 fn tensor_annotations_and_type_checks_accept_tensors_and_views() {
     let path = common::trainium::fixtures_dir().join("success/tensor_annotations.py");
