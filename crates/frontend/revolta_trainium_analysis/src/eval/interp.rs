@@ -50,8 +50,8 @@ fn run(kernel: &LoweredKernel, alias_reads: AliasReads) -> Result<FullOutputs, E
     let outputs: Vec<TensorId> = kernel
         .params
         .iter()
+        .chain(&kernel.returned)
         .copied()
-        .chain(kernel.returned)
         .collect();
     let undefined_reads = std::mem::take(&mut interp.undefined_reads);
     let outputs = interp.into_outputs(&outputs);

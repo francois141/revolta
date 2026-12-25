@@ -272,7 +272,7 @@ struct WireKernel {
     name: String,
     params: Vec<WireParam>,
     body: Vec<WireStatement>,
-    returned: Option<String>,
+    returned: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -447,7 +447,11 @@ impl WireKernel {
             .into_iter()
             .map(|statement| statement.read(&mut names))
             .collect::<Result<_, String>>()?;
-        let returned = self.returned.map(|name| names.get(name)).transpose()?;
+        let returned = self
+            .returned
+            .into_iter()
+            .map(|name| names.get(name))
+            .collect::<Result<_, String>>()?;
         Ok(Kernel {
             name: self.name,
             params,
