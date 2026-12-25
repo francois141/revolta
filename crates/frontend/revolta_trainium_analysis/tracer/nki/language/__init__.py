@@ -365,6 +365,8 @@ def transpose(x, **unsupported):
 def broadcast_to(x, shape, dtype=None):
     if dtype is not None:
         raise Unsupported("`nl.broadcast_to`'s `dtype` is not supported")
+    if isinstance(x, (Region, Pattern)):
+        return _broadcast_view(x.pattern_view(), shape)
     x = _tile(x, "x", "nl.broadcast_to")
     shape = [non_negative(extent, "an extent") for extent in shape]
     if len(shape) != len(x.shape) or any(
@@ -378,6 +380,23 @@ def broadcast_to(x, shape, dtype=None):
     return _emit(
         shape, "sbuf", x.dtype, "tensor_copy", {"src": Broadcast(x, shape).wire()}
     )
+
+
+def _broadcast_view(view, shape):
+    shape = [non_negative(extent, "an extent") for extent in shape]
+    if len(shape) != len(view.pattern) or any(
+        count != extent and count != 1
+        for (_, count), extent in zip(view.pattern, shape)
+    ):
+        raise KernelError(
+            f"`nl.broadcast_to` cannot broadcast {list(view.shape)} to {shape}"
+        )
+    pairs = [
+        [step if count == extent else 0, extent]
+        for (step, count), extent in zip(view.pattern, shape)
+    ]
+    source = Pattern(view.tensor, pairs, view.offset)
+    return _emit(shape, "sbuf", view.dtype, "tensor_copy", {"src": source.wire()})
 
 
 def _reject(unsupported, callee):
