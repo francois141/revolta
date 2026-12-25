@@ -2972,20 +2972,18 @@ impl<'p> Interpreter<'p> {
             let first = (addr.max(array.base) - array.base) / array.elem_width;
             let last = ((addr + width - 1).min(end - 1) - array.base) / array.elem_width;
             let mut array_sid: Option<StringId> = None;
-            // An index array's `contents` give its elements; without them element i is i.
-            let contents = (array.kind == crate::config::ArrayKind::IndexInput)
-                .then(|| {
-                    self.config
-                        .array_contents
-                        .iter()
-                        .find(|(name, _)| *name == array.name)
-                })
-                .flatten();
+            // An array's `contents` give its elements; without them element i of an index
+            // array is i.
+            let contents = self
+                .config
+                .array_contents
+                .iter()
+                .find(|(name, _)| *name == array.name);
             for i in first..=last {
                 let elem_addr = array.base + i * array.elem_width;
                 if !self.global.has_cell_at(elem_addr) {
                     let value = match (array.kind, contents) {
-                        (crate::config::ArrayKind::IndexInput, Some((_, elements))) => {
+                        (_, Some((_, elements))) => {
                             Element::Given(elements.get(i as usize).copied().unwrap_or(0) as i64)
                         }
                         (crate::config::ArrayKind::IndexInput, None) => Element::Given(i as i64),

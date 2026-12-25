@@ -149,7 +149,7 @@ pub struct Array {
     pub shape: Option<Vec<u64>>,
     pub len: Option<u64>,
     pub base: Option<Address>,
-    /// Concrete elements of an `in` or `index` array, each an integer of the element's width.
+    /// Concrete elements of an `in`, `inout` or `index` array, each an integer of the element's width.
     pub contents: Option<Vec<i64>>,
 }
 
@@ -237,8 +237,8 @@ fn place(array: Array, default_base: u64) -> Result<PlacedArray, String> {
 /// `contents` as the bits of `elem_width`-byte elements, a negative integer giving its two's
 /// complement.
 fn element_bits(kind: ArrayKind, elem_width: u64, contents: &[i64]) -> Result<Vec<u64>, String> {
-    if !matches!(kind, ArrayKind::In | ArrayKind::Index) {
-        return Err("only an `in` or `index` array has `contents`".into());
+    if !matches!(kind, ArrayKind::In | ArrayKind::Inout | ArrayKind::Index) {
+        return Err("only an array the kernel reads has `contents`".into());
     }
 
     let unused = match elem_width {
@@ -405,7 +405,7 @@ mod tests {
         );
         assert!(
             reject(r#"[{"name": "a", "kind": "out", "dtype": "f32", "len": 1, "contents": [1]}]"#)
-                .contains("only an `in` or `index` array has `contents`")
+                .contains("only an array the kernel reads has `contents`")
         );
     }
 

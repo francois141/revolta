@@ -169,7 +169,7 @@ pub struct PtxAnalysisConfig {
     pub zeroed_f32_outputs: Vec<String>,
     /// Abort analysis after this many executed instructions
     pub max_instructions: u64,
-    /// The bits of each element of an index array, by name
+    /// The bits of each element of an array read as concrete integers, by name
     pub array_contents: Vec<(String, Vec<u64>)>,
     /// The float element type of arrays declared with a float dtype, by name: a concrete bit
     /// pattern stored to such an output (a masked logit's `0xff800000`) reads back as that float
