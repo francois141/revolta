@@ -162,6 +162,7 @@ pub enum SpecExpr {
     Min(Box<SpecExpr>, Box<SpecExpr>),
     Max(Box<SpecExpr>, Box<SpecExpr>),
     Exp(Box<SpecExpr>),
+    Exp2(Box<SpecExpr>),
     Log(Box<SpecExpr>),
     Sqrt(Box<SpecExpr>),
     Abs(Box<SpecExpr>),
@@ -787,6 +788,7 @@ fn free_vars(expr: &SpecExpr, out: &mut std::collections::HashSet<String>) {
         }
         SpecExpr::Neg(a)
         | SpecExpr::Exp(a)
+        | SpecExpr::Exp2(a)
         | SpecExpr::Log(a)
         | SpecExpr::Sqrt(a)
         | SpecExpr::Abs(a)
@@ -1000,6 +1002,10 @@ fn eval(
         SpecExpr::Exp(a) => {
             let a = eval(a, env, bindings, arena, array_ids, memo)?;
             Ok(arena.exp(Type::Real, a))
+        }
+        SpecExpr::Exp2(a) => {
+            let a = eval(a, env, bindings, arena, array_ids, memo)?;
+            Ok(arena.exp2(Type::Real, a))
         }
         SpecExpr::Log(a) => {
             let a = eval(a, env, bindings, arena, array_ids, memo)?;

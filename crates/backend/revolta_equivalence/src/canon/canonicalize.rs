@@ -2,7 +2,9 @@
 //! bottom-up pass shared by both kernels. Only multi-parent nodes, roots, and
 //! exp/atom arguments are interned, else chains would retain O(K^2) prefixes.
 
-use revolta_expr::{ExprArena, ExprId, ExprNode};
+use std::collections::HashSet;
+
+use revolta_expr::{ExprArena, ExprId, ExprNode, RealRepr};
 
 use super::arena::{Atom, Factor, FactorId, PolyId, Rat, Term, TermId, UninterpOp};
 use super::coeff::Coeff;
@@ -268,6 +270,39 @@ impl Session {
         self.rat_mul_v(result, rest)
     }
 
+    // For positive u and v, c * (log(u) - log(v)) + p = 0 iff u * exp(p/c) = v.
+    pub(super) fn equivalent_log_sums(&mut self, a: Rat, b: Rat) -> Result<bool, CanonError> {
+        if a.denom != self.arena.one || b.denom != self.arena.one {
+            return Ok(false);
+        }
+        let difference = self.rat_sub_v(RatV::from_rat(a), RatV::from_rat(b))?;
+        let mut logs = Vec::new();
+        let mut rest = Vec::new();
+        for (term, coeff) in self.pv_into(difference.numer) {
+            if let Some(arg) = self.log_argument(term) {
+                logs.push((arg, coeff));
+            } else {
+                rest.push((term, coeff));
+            }
+        }
+
+        let [(u, c), (v, d)] = logs.as_slice() else {
+            return Ok(false);
+        };
+        if c.neg() != *d
+            || self.rat_sign(*u) != Sign::Positive
+            || self.rat_sign(*v) != Sign::Positive
+        {
+            return Ok(false);
+        }
+        let shift = self.poly_scale_vec(rest, &c.recip()?)?;
+        let shift = self.arena.intern_poly(shift);
+        let factor = self.fused_exp(shift);
+        let scaled = self.rat_mul_v(RatV::from_rat(*u), factor)?;
+        let scaled = self.ratv_intern(scaled);
+        self.equivalent(scaled, *v)
+    }
+
     /// A single fused exponential `e^{p}` as a rational.
     fn fused_exp(&mut self, p: PolyId) -> RatV {
         if p == self.arena.zero {
@@ -413,6 +448,16 @@ impl Session {
         let rb = self.canon_value(side, arena, b)?;
         let rb = self.ratv_intern(rb);
 
+        if is_max {
+            for (floor, sum) in [(a, rb), (b, ra)] {
+                if let ExprNode::RealConst(c) = arena.node(floor)
+                    && matches!(c.repr(), RealRepr::Rational(q) if *q <= 1)
+                    && self.normalized_exp_sum(sum)?
+                {
+                    return Ok(RatV::from_rat(sum));
+                }
+            }
+        }
         let mut args = Vec::new();
         for r in [ra, rb] {
             match self.as_bare_maxmin(r, is_max) {
@@ -443,7 +488,11 @@ impl Session {
         if !coeff.is_one() {
             return None;
         }
-        let term = self.arena.terms.get(*term_id);
+        self.maxmin_args(*term_id, want_max)
+    }
+
+    fn maxmin_args(&self, id: TermId, want_max: bool) -> Option<Vec<Rat>> {
+        let term = self.arena.terms.get(id);
         if term.exp.is_some() {
             return None;
         }
@@ -457,6 +506,52 @@ impl Session {
             Atom::MaxMin { is_max, args } if *is_max == want_max => Some(args.clone()),
             _ => None,
         }
+    }
+
+    // If every x in M = max(x) contributes exp(s * (x - M)), some term is one.
+    fn normalized_exp_sum(&mut self, sum: Rat) -> Result<bool, CanonError> {
+        if sum.denom != self.arena.one {
+            return Ok(false);
+        }
+        let terms = self.arena.polys.get(sum.numer);
+        let mut exponents = HashSet::with_capacity(terms.len());
+        for &(term, coefficient) in terms {
+            let term = self.arena.terms.get(term);
+            if !term.factors.is_empty() || !matches!(coefficient.as_integer(), Some(1..)) {
+                return Ok(false);
+            }
+            let Some(exp) = term.exp else {
+                return Ok(false);
+            };
+            exponents.insert(exp);
+        }
+        let Some(first) = terms
+            .first()
+            .and_then(|(t, _)| self.arena.terms.get(*t).exp)
+        else {
+            return Ok(false);
+        };
+        let shift = self
+            .arena
+            .polys
+            .get(first)
+            .iter()
+            .find_map(|&(t, scale)| self.maxmin_args(t, true).map(|args| (t, scale, args)));
+        let Some((maximum, scale, args)) = shift else {
+            return Ok(false);
+        };
+        for x in args {
+            if x.denom != self.arena.one {
+                return Ok(false);
+            }
+            let scaled =
+                self.poly_scale_vec(self.arena.polys.get(x.numer).clone(), &scale.neg())?;
+            let shifted = self.poly_add_vec(scaled, vec![(maximum, scale)])?;
+            if !exponents.contains(&self.arena.intern_poly(shifted)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn uninterp1(

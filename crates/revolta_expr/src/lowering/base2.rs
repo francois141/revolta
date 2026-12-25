@@ -38,13 +38,30 @@ pub(super) fn lower_mul(
     a: simplified::ExprId,
     b: simplified::ExprId,
 ) -> simplified::ExprId {
-    for (log2, constant) in [(a, b), (b, a)] {
-        if is_near(target, constant, std::f64::consts::LN_2)
-            && let simplified::ExprNode::Div(log, ln2) = *target.node(log2)
+    let natural_log = |id| {
+        if let simplified::ExprNode::Div(log, ln2) = *target.node(id)
             && is_near(target, ln2, std::f64::consts::LN_2)
             && matches!(target.node(log), simplified::ExprNode::Log(_))
         {
+            return Some(log);
+        }
+        None
+    };
+    for (value, constant) in [(a, b), (b, a)] {
+        if !is_near(target, constant, std::f64::consts::LN_2) {
+            continue;
+        }
+        if let Some(log) = natural_log(value) {
             return log;
+        }
+        // Online log-sum-exp converts the shift and the base-2 logarithm together.
+        if let simplified::ExprNode::Add(x, y) = *target.node(value)
+            && matches!(target.node(constant), simplified::ExprNode::RealConst(c)
+                if c.to_f64() == f64::from(std::f32::consts::LN_2))
+            && (natural_log(x).is_some() || natural_log(y).is_some())
+        {
+            let scale = ln2_f32(target);
+            return target.mul(value, scale);
         }
     }
     target.mul(a, b)
