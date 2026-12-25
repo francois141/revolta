@@ -278,3 +278,20 @@ fn a_transpose_whose_moving_operand_is_not_the_identity_is_an_error() {
         }
     );
 }
+
+#[test]
+fn returning_a_tensor_with_unwritten_elements_is_an_error() {
+    let path = common::trainium::fixtures_dir().join("execution_error/unwritten_output.py");
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &KernelCall::new(&[("a", &[2, 3])]))
+        .unwrap();
+    assert_eq!(
+        evaluate(&lower_kernel(&kernel).unwrap()).unwrap_err(),
+        EvalError::UnwrittenOutput {
+            tensor: "out".into(),
+            first: Index(vec![2, 0]),
+            unwritten: 3,
+            elements: 9,
+        }
+    );
+}

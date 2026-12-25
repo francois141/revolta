@@ -61,6 +61,15 @@ pub enum EvalError {
         index: Index,
     },
 
+    /// Elements of a tensor the kernel allocates and returns that nothing wrote, from
+    /// `first` on in row-major order.
+    UnwrittenOutput {
+        tensor: String,
+        first: Index,
+        unwritten: u64,
+        elements: u64,
+    },
+
     // =========================================================================
     // Shape Errors
     // =========================================================================
@@ -69,8 +78,8 @@ pub enum EvalError {
 }
 
 impl EvalError {
-    /// The instruction the run stopped at.
-    pub fn instr(&self) -> InstrId {
+    /// The instruction the run stopped at; none if it ran to its end.
+    pub fn instr(&self) -> Option<InstrId> {
         match self {
             Self::UninitializedRead { instr, .. }
             | Self::ClobberedRead { instr, .. }
@@ -78,7 +87,8 @@ impl EvalError {
             | Self::ScatteredTwice { instr, .. }
             | Self::IndirectReadings { instr, .. }
             | Self::NotIdentity { instr, .. }
-            | Self::ElementCountOverflow { instr, .. } => *instr,
+            | Self::ElementCountOverflow { instr, .. } => Some(*instr),
+            Self::UnwrittenOutput { .. } => None,
         }
     }
 }
@@ -146,6 +156,16 @@ impl fmt::Display for EvalError {
                 "instruction {}: a transpose's moving operand `{tensor}` is not the identity at \
                  {index}",
                 instr.0
+            ),
+            Self::UnwrittenOutput {
+                tensor,
+                first,
+                unwritten,
+                elements,
+            } => write!(
+                f,
+                "{unwritten} of the {elements} elements of the returned tensor `{tensor}` are \
+                 never written, first {first}"
             ),
             Self::ElementCountOverflow { instr, tensor } => write!(
                 f,

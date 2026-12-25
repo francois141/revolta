@@ -258,7 +258,7 @@ pub fn record_graph(
             }
         }
         if let Execution::Aborted(error) = execution
-            && error.instr() == instr
+            && error.instr() == Some(instr)
         {
             return graph.finish(Terminal::Aborted {
                 thread: Some(thread),
@@ -305,7 +305,16 @@ pub fn record_graph(
         debug_assert_eq!(signal, instr);
         graph.exit(thread, pc);
     }
-    graph.finish(Terminal::Completed)
+    let terminal = match execution {
+        Execution::Completed => Terminal::Completed,
+        Execution::Aborted(error) => Terminal::Aborted {
+            thread: None,
+            pc: None,
+            cause: AbortCause::Error,
+            reason: error.to_string(),
+        },
+    };
+    graph.finish(terminal)
 }
 
 /// What an access is to hazard tracking: a reduction commutes with reductions of its op,

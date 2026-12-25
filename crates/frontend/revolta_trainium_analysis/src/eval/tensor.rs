@@ -128,6 +128,18 @@ impl<'a> TensorState<'a> {
         }
     }
 
+    /// Its first element no instruction wrote, and how many there are.
+    pub(super) fn unwritten(&self) -> Option<(Index, u64)> {
+        let elements = self.tensor.shape.element_count()?;
+        let count = elements - self.written.len() as u64;
+        let first = self
+            .tensor
+            .shape
+            .indices()
+            .find(|index| !self.written.contains_key(index))?;
+        Some((first, count))
+    }
+
     /// The written elements by offset, sorted: row-major index order is offset order.
     pub(super) fn written_by_offset(&self) -> Vec<(u64, ExprId)> {
         self.written
