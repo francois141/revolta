@@ -132,11 +132,22 @@ pub fn check_conflicts(order: &HappensBefore<'_>) -> RaceResult {
         let (class, locations) = (class(access), locations(access));
         effects += 1;
         let view = order.view(b);
+        let mut last_pair = None;
 
         for location in locations {
             let frontier = frontiers.entry(location).or_default();
             for x in needed(frontier, class) {
-                if view.precedes(x) || same_op(graph, x, b) || in_order.ordered(order, x, b) {
+                if same_op(graph, x, b) {
+                    continue;
+                }
+
+                // Adjacent cells of an MMA tile often share the same event pair.
+                let ordered = match last_pair {
+                    Some((previous, result)) if previous == x => result,
+                    _ => view.precedes(x) || in_order.ordered(order, x, b),
+                };
+                last_pair = Some((x, ordered));
+                if ordered {
                     continue;
                 }
 
@@ -169,18 +180,19 @@ fn class(access: &MemAccess) -> Class {
     }
 }
 
-fn needed(frontier: &Frontier, class: Class) -> Vec<EventId> {
-    let mut needed = match class {
-        Class::Read => frontier.writes.clone(),
-        Class::Commuting(group) if frontier.group == Some(group) => frontier.before.clone(),
-        Class::Exclusive | Class::Commuting(_) => frontier.writes.clone(),
+fn needed(frontier: &Frontier, class: Class) -> impl Iterator<Item = EventId> + '_ {
+    let writes = match class {
+        Class::Commuting(group) if frontier.group == Some(group) => &frontier.before,
+        Class::Read | Class::Exclusive | Class::Commuting(_) => &frontier.writes,
     };
 
-    if class != Class::Read {
-        needed.extend(&frontier.reads);
-    }
+    let reads: &[EventId] = if class == Class::Read {
+        &[]
+    } else {
+        &frontier.reads
+    };
 
-    needed
+    writes.iter().chain(reads).copied()
 }
 
 fn update(frontier: &mut Frontier, class: Class, b: EventId, view: &View<'_, '_>) {
@@ -252,13 +264,16 @@ fn every_race(
                     continue;
                 }
 
-                if races.len() < RACE_CAP && reported.insert((x, b)) {
+                if reported.insert((x, b)) {
                     races.push(Race {
                         kind,
                         location,
                         earlier: x,
                         later: b,
                     });
+                    if races.len() == RACE_CAP {
+                        return races;
+                    }
                 }
             }
         }
