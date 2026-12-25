@@ -30,6 +30,11 @@ class HostStub(types.ModuleType):
     def __call__(self, *args, **kwargs):
         return HostStub(f"{self.__name__}()")
 
+    def __or__(self, other):
+        return self
+
+    __ror__ = __or__
+
     def __mro_entries__(self, bases):
         return (object,)
 

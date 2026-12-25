@@ -111,6 +111,13 @@ class Member:
     def __hash__(self):
         return hash(self._path)
 
+    def __or__(self, other):
+        """`nl.DType | None` in an annotation, which CPython evaluates."""
+        return Member(f"{self._path} | {other!r}")
+
+    def __ror__(self, other):
+        return Member(f"{other!r} | {self._path}")
+
     def __repr__(self):
         return self._path
 
