@@ -490,9 +490,6 @@ class Tensor(Views):
         count = None if num_elem is None else non_negative(num_elem, "num_elem")
         return Indirect(self, index, count)
 
-    def __bool__(self):
-        raise Unsupported(f"the truth of tensor `{self.name}` is not defined")
-
     def __iter__(self):
         raise Unsupported(f"iterating over tensor `{self.name}` is not supported")
 
@@ -618,11 +615,6 @@ class Region(Views):
 
     def ap(self, pattern, offset=None, **unsupported):
         return self.pattern_view().ap(pattern, offset, **unsupported)
-
-    def __bool__(self):
-        raise Unsupported(
-            f"the truth of a region of `{self.tensor.name}` is not defined"
-        )
 
     def wire(self):
         return {"region": {"tensor": self.tensor.name, "dims": self.dims}}
