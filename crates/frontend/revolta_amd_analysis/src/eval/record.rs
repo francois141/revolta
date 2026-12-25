@@ -3,8 +3,8 @@
 //! it, and the workgroup barrier. Nothing here feeds back into execution.
 
 use revolta_graph::{
-    AsyncOpId, BarrierArrivals, BarrierWait, Effect, Footprint, GenerationCounter, GroupWait,
-    OrdinaryAccess, ProgramPoint, Space, StoredValue, ThreadIdx,
+    AsyncOpId, AtomicUpdate, BarrierArrivals, BarrierWait, Effect, Footprint, GenerationCounter,
+    GroupWait, OrdinaryAccess, ProgramPoint, Space, StoredValue, ThreadIdx,
 };
 
 use std::collections::BTreeMap;
@@ -27,13 +27,21 @@ fn point(pc: InstrId) -> ProgramPoint {
 // ===== Record issue =====
 // Each DS instruction is an async operation over its lanes' LDS words.
 
-/// One LDS word a DS instruction accesses, with the source lane and register for a write.
+/// What a DS instruction does to one LDS word; a write names its source lane and register.
+#[derive(Debug, Clone, Copy)]
+enum LdsWordAccess {
+    Read,
+    Write { lane: usize, reg: LaneReg },
+    Atomic(AtomicUpdate),
+}
+
+/// One LDS word a DS instruction accesses.
 #[derive(Debug, Clone, Copy)]
 struct LdsWord {
     address: u32,
     /// 4, or 2 for a half-word store.
     width: u32,
-    source: Option<(usize, LaneReg)>,
+    access: LdsWordAccess,
 }
 
 impl Interpreter<'_> {
@@ -83,7 +91,7 @@ impl Interpreter<'_> {
         let mut first: BTreeMap<u32, (usize, LaneReg)> = BTreeMap::new();
         let mut kept = Vec::new();
         for word in words {
-            if let Some((lane, reg)) = word.source {
+            if let LdsWordAccess::Write { lane, reg } = word.access {
                 match first.get(&word.address) {
                     Some(&(earlier, earlier_reg)) if earlier != lane => {
                         if self.same_store(wave, half, (earlier, earlier_reg), (lane, reg))? {
@@ -143,7 +151,7 @@ impl Interpreter<'_> {
                             words.push(LdsWord {
                                 address,
                                 width: 4,
-                                source: Some((lane, reg)),
+                                access: LdsWordAccess::Write { lane, reg },
                             });
                         }
                     }
@@ -158,7 +166,7 @@ impl Interpreter<'_> {
                             words.push(LdsWord {
                                 address,
                                 width: 4,
-                                source: None,
+                                access: LdsWordAccess::Read,
                             });
                         }
                     }
@@ -171,7 +179,7 @@ impl Interpreter<'_> {
                         words.push(LdsWord {
                             address,
                             width: 4,
-                            source: None,
+                            access: LdsWordAccess::Read,
                         });
                     }
                 }
@@ -184,8 +192,30 @@ impl Interpreter<'_> {
                     words.push(LdsWord {
                         address: address as u32,
                         width: 2,
-                        source: Some((lane, src)),
+                        access: LdsWordAccess::Write { lane, reg: src },
                     });
+                }
+            }
+            LoweredInstr::DsAtomic {
+                op,
+                dst,
+                addr,
+                offset,
+                ..
+            } => {
+                let update = match dst {
+                    Some(_) => AtomicUpdate::OrderSensitive,
+                    None => AtomicUpdate::Commutative(op.name()),
+                };
+                for lane in active_lanes(exec) {
+                    let start = self.lds_address(wave, lane, addr, u32::from(offset))?;
+                    for address in self.lds.word_addresses(start, 1)? {
+                        words.push(LdsWord {
+                            address,
+                            width: 4,
+                            access: LdsWordAccess::Atomic(update),
+                        });
+                    }
                 }
             }
             LoweredInstr::DsPermute { .. } | LoweredInstr::DsSwizzle { .. } => {}
@@ -196,12 +226,13 @@ impl Interpreter<'_> {
 
     /// `wave`'s ordinary access of one LDS word.
     fn lds_access(&self, wave: WaveId, word: LdsWord) -> Result<OrdinaryAccess, EvalError> {
-        let effect = match word.source {
-            Some((lane, reg)) => {
+        let effect = match word.access {
+            LdsWordAccess::Write { lane, reg } => {
                 let stored = self.waves[wave].registers.read_lane_word(lane, reg)?;
                 Effect::Write(stored.stored())
             }
-            None => Effect::Read,
+            LdsWordAccess::Read => Effect::Read,
+            LdsWordAccess::Atomic(update) => Effect::Atomic(update),
         };
 
         Ok(OrdinaryAccess {
