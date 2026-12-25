@@ -828,8 +828,8 @@ impl<'p> Interpreter<'p> {
         Ok(self.canon_int_value(dst_ty, a))
     }
 
-    /// `cvt` with integer rounding, exact on a concrete value. A symbolic one is rounded
-    /// only when it is an integer converted to a float, which rounds to that integer.
+    /// `cvt` with integer rounding, exact on a concrete value and a rounding node on a symbolic
+    /// one, saturated to an integer destination's range.
     pub(in crate::eval) fn eval_cvt_round_int(
         &mut self,
         pc: InstrId,
@@ -840,22 +840,33 @@ impl<'p> Interpreter<'p> {
     ) -> EvalResult<ExprId> {
         let value = canon_float_operand(&mut self.arena, pc, src_ty, a)?;
         if let ExprNode::ToFloat(int) = *self.arena.value_node(value) {
-            return Ok(if dst_ty.is_float() { value } else { int });
+            return Ok(match (dst_ty.is_float(), dst_ty.bits()) {
+                (true, _) => value,
+                (false, 32..) => int,
+                (false, _) => self.saturate_integer(dst_ty, int),
+            });
         }
-        let symbolic = || EvalError::Unsupported {
-            pc,
-            what: format!("cvt rounding a symbolic .{src_ty:?} to an integer (no expression form)"),
-        };
         if dst_ty.is_float() {
-            let rounded = convert::round(&self.arena, value, rounding).ok_or_else(symbolic)?;
-            return Ok(self.arena.real(rounded));
+            return Ok(convert::round_value(
+                &mut self.arena,
+                expr_type(dst_ty),
+                value,
+                rounding,
+            ));
         }
-        let n = convert::to_integer(&self.arena, value, rounding, expr_type(dst_ty))
-            .ok_or_else(symbolic)?;
-        let bits = dst_ty.bits().min(64);
-        Ok(self
-            .arena
-            .int(canon_int(n as i64, bits, dst_ty.is_signed_int())))
+
+        if let Some(n) = convert::to_integer(&self.arena, value, rounding, expr_type(dst_ty)) {
+            let bits = dst_ty.bits().min(64);
+            let n = canon_int(n as i64, bits, dst_ty.is_signed_int());
+            return Ok(self.arena.int(n));
+        }
+        let rounded = convert::round_value(&mut self.arena, expr_type(src_ty), value, rounding);
+        Ok(self.saturate_integer(dst_ty, rounded))
+    }
+
+    fn saturate_integer(&mut self, ty: ScalarType, value: ExprId) -> ExprId {
+        convert::saturate_integer(&mut self.arena, expr_type(ty), value)
+            .expect("an integer destination")
     }
 
     /// `bmsk.{clamp,wrap}.b32` over concrete operands (PTX ISA 9.7.1.22, Semantics).
