@@ -846,7 +846,7 @@ fn lower_as_written(
             Encoding::E32 => lower_cmp(op, operands),
             Encoding::E64 => lower_cmp_e64(op, operands),
         },
-        (mnemonic, operands) if let Some(op) = sdwa_cmp16_opcode(mnemonic) => {
+        (mnemonic, operands) if let Some(op) = sdwa_cmp_opcode(mnemonic) => {
             lower_sdwa_cmp(op, operands)
         }
         ("v_cmp_lt_f32_e64", operands) => lower_cmp_e64(ir::CmpOp::LtF32, operands),
@@ -2104,14 +2104,35 @@ fn cmp16_opcode(mnemonic: &str) -> Option<(ir::CmpOp, Encoding)> {
     ))
 }
 
-/// `v_cmp_{lt,eq,le,gt,ne,ge}_{i16,u16}_sdwa`.
-fn sdwa_cmp16_opcode(mnemonic: &str) -> Option<ir::CmpOp> {
+/// `v_cmp_{lt,eq,le,gt,ne,ge}_{i16,u16,i32,u32}_sdwa`.
+fn sdwa_cmp_opcode(mnemonic: &str) -> Option<ir::CmpOp> {
+    if let Some((predicate, signedness, "sdwa")) = int_cmp_parts(mnemonic, ["i32", "u32"]) {
+        return Some(int32_cmp(predicate, signedness));
+    }
     match int_cmp_parts(mnemonic, ["i16", "u16"])? {
         (predicate, signedness, "sdwa") => Some(ir::CmpOp::Int16 {
             predicate,
             signedness,
         }),
         _ => None,
+    }
+}
+
+fn int32_cmp(predicate: ir::CmpPredicate, signedness: ir::Signedness) -> ir::CmpOp {
+    use ir::{CmpOp, CmpPredicate as P, Signedness::*};
+    match (predicate, signedness) {
+        (P::Lt, Signed) => CmpOp::LtI32,
+        (P::Eq, Signed) => CmpOp::EqI32,
+        (P::Le, Signed) => CmpOp::LeI32,
+        (P::Gt, Signed) => CmpOp::GtI32,
+        (P::Ne, Signed) => CmpOp::NeI32,
+        (P::Ge, Signed) => CmpOp::GeI32,
+        (P::Lt, Unsigned) => CmpOp::LtU32,
+        (P::Eq, Unsigned) => CmpOp::EqU32,
+        (P::Le, Unsigned) => CmpOp::LeU32,
+        (P::Gt, Unsigned) => CmpOp::GtU32,
+        (P::Ne, Unsigned) => CmpOp::NeU32,
+        (P::Ge, Unsigned) => CmpOp::GeU32,
     }
 }
 

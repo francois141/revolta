@@ -401,6 +401,20 @@ fn the_sdwa_forms_kernel_writes_its_expected_outputs() {
     );
 }
 
+// Test SDWA operations writing the high half or reading a byte, and a 32-bit SDWA comparison,
+// against the expected outputs in sdwa_words.out.
+#[test]
+fn the_sdwa_words_kernel_writes_its_expected_outputs() {
+    common::amd::check_run(
+        "success/sdwa_words",
+        &[
+            array("a", 0x10000, ArrayKind::Input),
+            array("b", 0x20000, ArrayKind::Input),
+            array_of("out", 0x30000, 3 * 64, ArrayKind::Output(F32)),
+        ],
+    );
+}
+
 // Test that a buffer load or store of four dwords is range-checked per dword: a dword past the
 // end loads 0 or is dropped, against the expected outputs in buffer_components.out.
 #[test]
