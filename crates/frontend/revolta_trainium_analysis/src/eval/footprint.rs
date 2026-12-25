@@ -251,6 +251,11 @@ fn accesses(kernel: &LoweredKernel, instruction: &LoweredInstr) -> Vec<Access> {
         LoweredInstr::Shuffle { dst, src, .. } => {
             vec![access(Mode::Read, src), access(Mode::Write, dst)]
         }
+        LoweredInstr::DmaSum { dst, srcs } => vec![
+            access(Mode::Read, &srcs[0]),
+            access(Mode::Read, &srcs[1]),
+            access(Mode::Write, dst),
+        ],
     }
 }
 

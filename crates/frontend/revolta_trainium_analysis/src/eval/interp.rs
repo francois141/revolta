@@ -170,6 +170,19 @@ impl<'a> Interpreter<'a> {
                     });
                 }
             }
+            LoweredInstr::DmaSum { dst, srcs } => {
+                let sources = srcs[0].shape.indices().zip(srcs[1].shape.indices());
+                let pairs = indices(instr, dst, &self.tensors)?.zip(sources);
+                for (to, (from0, from1)) in pairs {
+                    let a = self.element(instr, srcs[0].tensor, &srcs[0].element(&from0))?;
+                    let b = self.element(instr, srcs[1].tensor, &srcs[1].element(&from1))?;
+                    writes.push(Write {
+                        tensor: dst.tensor,
+                        index: dst.element(&to),
+                        value: self.arith(ArithOp::Add, a, b),
+                    });
+                }
+            }
             LoweredInstr::Memset { dst, value } => {
                 let value = self
                     .arena
