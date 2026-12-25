@@ -512,6 +512,7 @@ impl<'p> Interpreter<'p> {
             && ty.bits() < reg_bits
             && !self.arena.is_undefined(e)
             && !self.arena.is_concrete(e)
+            && !self.is_input_of_width(e, ty.bits())
         {
             return Err(EvalError::Unsupported {
                 pc,
@@ -894,6 +895,17 @@ impl<'p> Interpreter<'p> {
     fn saturate_integer(&mut self, ty: ScalarType, value: ExprId) -> ExprId {
         convert::saturate_integer(&mut self.arena, expr_type(ty), value)
             .expect("an integer destination")
+    }
+
+    /// Whether `e` is an input element of at most `bits` bits, which a wider register holds
+    /// zero-extended.
+    fn is_input_of_width(&self, e: ExprId, bits: u32) -> bool {
+        let ExprNode::InputElement { array, .. } = *self.arena.value_node(e) else {
+            return false;
+        };
+        let name = self.arena.string(array);
+        let array = self.config.arrays.iter().find(|array| array.name == name);
+        array.is_some_and(|array| 8 * array.elem_width <= u64::from(bits))
     }
 
     /// `bmsk.{clamp,wrap}.b32` over concrete operands (PTX ISA 9.7.1.22, Semantics).

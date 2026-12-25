@@ -242,7 +242,7 @@ struct MemRegions {
 pub struct Interpreter<'p> {
     pub(in crate::eval) program: &'p LoweredProgram,
     pub(in crate::eval) arena: ExprArena,
-    config: PtxAnalysisConfig,
+    pub(in crate::eval) config: PtxAnalysisConfig,
     pub(in crate::eval) n_threads: u32,
     /// Shared `Undefined` node returned for reads of never-written
     /// registers (see `read_reg`).
