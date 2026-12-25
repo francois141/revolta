@@ -132,8 +132,8 @@ POSITIONAL = {
     "max8": ("dst", "src"),
 }
 
-# Members that are queries of the hardware rather than instructions.
-QUERIES = {"get_nc_sub_version"}
+# Operands that name an instruction or choose how fast it runs, not what it computes.
+UNMODELED = ("name",)
 
 
 @functools.total_ordering
@@ -182,11 +182,14 @@ def get_nc_version():
     return NcVersion(_trace.TRACE.nc_version)
 
 
+def get_nc_sub_version():
+    """The core's stepping, which no modeled instruction depends on: nki 0.8.1's default."""
+    return 0
+
+
 class _Opcode(Member):
     def __call__(self, *args, **kwargs):
         opcode = self.member_of(NKI_ISA)
-        if opcode in QUERIES:
-            raise Unsupported(f"`nisa.{opcode}()` is not supported")
         if "." in opcode:
             raise Unsupported(f"`{self._path}` is not supported")
         params = POSITIONAL.get(opcode, ())
@@ -195,7 +198,8 @@ class _Opcode(Member):
                 f"`nisa.{opcode}` takes at most {len(params)} operands by position, the rest by keyword"
             )
         operands = {}
-        kwargs.pop("name", None)
+        for keyword in UNMODELED:
+            kwargs.pop(keyword, None)
         for keyword, value in [*zip(params, args), *kwargs.items()]:
             if keyword in operands:
                 raise KernelError(
