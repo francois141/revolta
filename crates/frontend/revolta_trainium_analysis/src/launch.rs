@@ -10,7 +10,8 @@
 //!   "constants": {"pool_size": 2, "shape2D": [3, 4], "causal": true},
 //!   "contents": {"idx": [0, 2, 1]},
 //!   "tile_sizes": {"pmax": 64},
-//!   "nc_version": 3
+//!   "nc_version": 3,
+//!   "write_after_write": "ordered"
 //! }
 //! ```
 //!
@@ -22,7 +23,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::eval::OrderingPolicy;
+use crate::eval::{OrderingPolicy, WriteAfterWrite};
 use crate::frontend::ast::Kernel;
 use crate::frontend::error::ParseError;
 use crate::frontend::parse::{
@@ -78,6 +79,13 @@ impl Default for TrainiumAnalysisConfig {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RawWriteAfterWrite {
+    Unordered,
+    Ordered,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawLaunch {
     #[serde(default)]
@@ -91,11 +99,12 @@ struct RawLaunch {
     #[serde(default)]
     tile_sizes: BTreeMap<String, u64>,
     nc_version: Option<u32>,
+    write_after_write: Option<RawWriteAfterWrite>,
 }
 
 impl TrainiumAnalysisConfig {
     /// The config of a launch file's NKI keys (see the module docs for the format), its graph
-    /// recorded under `OrderingPolicy::BASELINE`.
+    /// recorded under `OrderingPolicy::BASELINE` but for the choice the file makes.
     pub fn from_launch(launch: &Map<String, Value>) -> Result<Self, String> {
         let raw: RawLaunch =
             serde_json::from_value(Value::Object(launch.clone())).map_err(|e| e.to_string())?;
@@ -120,6 +129,12 @@ impl TrainiumAnalysisConfig {
             Some(other) => return Err(format!("`nc_version` is 2, 3 or 4, not {other}")),
         };
 
+        let write_after_write = match raw.write_after_write {
+            None => OrderingPolicy::BASELINE.write_after_write,
+            Some(RawWriteAfterWrite::Unordered) => WriteAfterWrite::Unordered,
+            Some(RawWriteAfterWrite::Ordered) => WriteAfterWrite::Ordered,
+        };
+
         Ok(Self {
             shapes: raw.shapes.into_iter().collect(),
             dtypes: raw.dtypes.into_iter().collect(),
@@ -127,7 +142,10 @@ impl TrainiumAnalysisConfig {
             contents: raw.contents.into_iter().collect(),
             tile_sizes,
             nc_version,
-            policy: OrderingPolicy::BASELINE,
+            policy: OrderingPolicy {
+                write_after_write,
+                ..OrderingPolicy::BASELINE
+            },
         })
     }
 
