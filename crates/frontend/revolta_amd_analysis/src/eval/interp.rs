@@ -38,7 +38,7 @@ use super::mfma::{
 use super::scalar::KernargBuffer;
 use super::wave::{
     LgkmInFlight, LoadCounter, Status, WaveId, WaveRegisters, WaveState, active_lanes,
-    concrete_word, lane_bit, same_value, same_word,
+    apply_modifiers, concrete_word, lane_bit, same_value, same_word,
 };
 use super::word::Word;
 use super::word_select::word_select;
@@ -1034,7 +1034,8 @@ impl<'a> Interpreter<'a> {
                 registers.write_vgpr_word(lane, *dst, Word::Bf16 { low, high })
             }
             LoweredInstr::CvtF32F16 { dst, src, half } => {
-                let value = half.select(registers.f16_pair(lane, *src)?);
+                let value = half.select(registers.f16_pair(lane, src.src)?);
+                let value = apply_modifiers(&mut self.arena, F16, value, src.abs, src.neg);
                 registers.write_vgpr(lane, *dst, value)
             }
             LoweredInstr::CvtF16F32 { dst, src, half } => {
