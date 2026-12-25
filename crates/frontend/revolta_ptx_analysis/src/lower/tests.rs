@@ -951,6 +951,12 @@ fn test_unmodeled_ld_st_orderings_stop_only_an_execution() {
 }
 
 #[test]
+fn test_packed_set_rejected() {
+    assert_lowers("set.gt.u32.f32 %r1, %f1, %f2;");
+    assert_rejected("set.gt.u32.bf16x2 %r1, %r2, %r3;", "packed SIMD");
+}
+
+#[test]
 fn test_cache_perf_hints_accepted_cache_hint_rejected() {
     // Eviction-priority and prefetch-size qualifiers are pure
     // performance hints with no extra operand; they are accepted and
