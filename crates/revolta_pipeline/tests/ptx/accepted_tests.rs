@@ -1248,6 +1248,11 @@ fn test_mma_accumulator_register_decodes_raw_bits() {
     analyze!("success/mma_accumulator_register_decodes_raw_bits", config);
 }
 
+#[test]
+fn test_mma_byte_fragments_and_accumulators_use_their_operand_types() {
+    analyze!("success/mma_byte_fragments", warp_out_config(4, 2));
+}
+
 // Full-warp wmma.load.a / wmma.store.d kernels with base `sdata + extra`
 // and a stride in f16 (load) or f32 (store) elements.
 

@@ -1,0 +1,27 @@
+.version 8.6
+.target sm_100a
+.address_size 64
+
+.visible .entry k(.param .u64 out) {
+    .reg .b32 %a, %b, %lane;
+    .reg .f32 %f<4>;
+    .reg .s32 %s<4>;
+    .reg .b64 %ptr;
+    .reg .pred %first;
+
+    mov.b32 %a, 0xB8000040;
+    mov.b32 %b, 0x38000040;
+
+    // E4M3 gives 8 * (2 * 2 - 1 * 1). S8 gives 8 * (64 * 64 - 72 * 56) + 1.
+    mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32
+        {%f0, %f1, %f2, %f3}, {%a, %a, %a, %a}, {%b, %b}, {0f00000000, 0f00000000, 0f00000000, 0f00000000};
+    mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32
+        {%s0, %s1, %s2, %s3}, {%a, %a, %a, %a}, {%b, %b}, {1, 0, 0, 0};
+
+    ld.param.u64 %ptr, [out];
+    mov.u32 %lane, %laneid;
+    setp.eq.u32 %first, %lane, 0;
+    @%first st.global.f32 [%ptr], %f0;
+    @%first st.global.s32 [%ptr+4], %s0;
+    ret;
+}

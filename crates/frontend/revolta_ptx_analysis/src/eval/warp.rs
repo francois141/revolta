@@ -886,7 +886,7 @@ impl Interpreter<'_> {
             if packed_accumulator {
                 self.gather_packed_accumulator(pc, m, src_c, &elems, &mut c)?;
             } else {
-                self.gather_f32_fragment(pc, m, src_c, &elems, &mut c)?;
+                self.gather_scalar_accumulator(pc, m, (src_c, *d_type), &elems, &mut c)?;
             }
         }
 
@@ -1160,8 +1160,6 @@ impl Interpreter<'_> {
             unreachable!()
         };
 
-        // `wmma.mma`'s C is always a register, but `gather_f32_fragment` takes
-        // operands (to serve `Mma`'s immediates too), so lift them.
         let src_c_ops: Vec<Operand> = src_c.iter().copied().map(Operand::Reg).collect();
 
         let mut a = Grid::new(16, 16);
@@ -1173,10 +1171,10 @@ impl Interpreter<'_> {
             self.gather_f16_fragment(pc, m, (src_a, ScalarType::F16), &elems, &mut a)?;
             let elems = m16n16k16_f16::matrix_b_row(lane);
             self.gather_f16_fragment(pc, m, (src_b, ScalarType::F16), &elems, &mut b)?;
-            self.gather_f32_fragment(
+            self.gather_scalar_accumulator(
                 pc,
                 m,
-                &src_c_ops,
+                (&src_c_ops, ScalarType::F32),
                 &m16n16k16_f16::matrix_cd_f32(lane),
                 &mut c,
             )?;
@@ -1599,14 +1597,12 @@ impl Interpreter<'_> {
         Ok(())
     }
 
-    /// Place one lane's f32 accumulator fragment into a grid. Takes operands,
-    /// not registers: an `mma.sync` accumulator may be an immediate (nvcc's
-    /// "first tile has no accumulator yet" idiom).
-    fn gather_f32_fragment(
+    /// An `mma.sync` accumulator may be an immediate for the first tile.
+    fn gather_scalar_accumulator(
         &mut self,
         pc: InstrId,
         m: ThreadId,
-        ops: &[Operand],
+        (ops, ty): (&[Operand], ScalarType),
         elems: &[FragmentElement],
         grid: &mut Grid,
     ) -> EvalResult<()> {
@@ -1619,15 +1615,14 @@ impl Interpreter<'_> {
                     what: "accumulator fragment register holds a packed pair",
                 });
             };
-            let e = float_bits::decode_float_bits(&mut self.arena, pc, ScalarType::F32, e)?;
+            let e = self.canon_operand(pc, ty, e)?;
             grid.set(elem.row, elem.col, e);
         }
         Ok(())
     }
 
-    /// Place one lane's `.f16` accumulator fragment into a grid: the elements
-    /// [`Self::gather_f32_fragment`] reads, two per register, via `pair_operand`
-    /// (which also decodes a first tile's zeroed `mov.b32` into two halves).
+    /// Each `.f16` accumulator register holds two elements, including a
+    /// first tile's zeroed `mov.b32` decoded by `pair_operand`.
     fn gather_packed_accumulator(
         &mut self,
         pc: InstrId,
