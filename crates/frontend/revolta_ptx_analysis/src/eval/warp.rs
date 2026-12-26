@@ -1547,23 +1547,29 @@ impl Interpreter<'_> {
         grid: &mut Grid,
     ) -> EvalResult<()> {
         for elem in elems {
-            let v = self.read_reg(m, regs[elem.reg_idx]);
-            let Value::Quad(b0, b1, b2, b3) = v else {
-                return Err(EvalError::ValueKindMismatch {
-                    thread: m,
-                    pc,
-                    what: "matrix fragment register does not hold packed byte lanes",
-                });
+            let value = self.read_reg(m, regs[elem.reg_idx]);
+            let lane = elem.quad_lane.expect("byte fragment has a lane") as usize;
+
+            let byte = match value {
+                Value::Quad(a, b, c, d) => [a, b, c, d][lane],
+                Value::Scalar(word) if let Some(bits) = self.arena.as_int_const(word) => {
+                    self.arena.int(i64::from((bits as u32).to_le_bytes()[lane]))
+                }
+                _ => {
+                    return Err(EvalError::ValueKindMismatch {
+                        thread: m,
+                        pc,
+                        what: "matrix fragment register does not hold packed byte lanes",
+                    });
+                }
             };
-            let e = match elem.quad_lane {
-                Some(0) => b0,
-                Some(1) => b1,
-                Some(2) => b2,
-                Some(3) => b3,
-                _ => unreachable!("byte-packed fragment elements always carry a quad_lane"),
+
+            let operand = if ty.is_integer() {
+                self.canon_operand(pc, ty, byte)?
+            } else {
+                float_bits::decode_float_bits(&mut self.arena, pc, ty, byte)?
             };
-            let e = float_bits::decode_float_bits(&mut self.arena, pc, ty, e)?;
-            grid.set(elem.row, elem.col, e);
+            grid.set(elem.row, elem.col, operand);
         }
         Ok(())
     }
