@@ -2424,7 +2424,17 @@ impl<'p> Interpreter<'p> {
         Value::Scalar(self.arena.int(bits))
     }
 
-    /// Resolve a packed-pair operand (`.f16x2`/`.bf16x2`). A concrete scalar is
+    fn is_bf16_input(&self, id: ExprId) -> bool {
+        let ExprNode::InputElement { array, .. } = self.arena.value_node(id) else {
+            return false;
+        };
+        self.config
+            .float_arrays
+            .iter()
+            .any(|(name, ty)| *ty == ScalarType::Bf16 && name == self.arena.string(*array))
+    }
+
+    /// Resolve a packed-pair operand. A concrete scalar is
     /// decoded bit-for-bit into its two lanes (e.g. `mov.b32 %r, 0`); a
     /// symbolic scalar or a NaN half is an error.
     pub(in crate::eval) fn pair_operand(
@@ -2443,6 +2453,16 @@ impl<'p> Interpreter<'p> {
                     what: "symbolic scalar used as a packed pair",
                 })? as u64;
                 float_bits::decode_pair_bits(&mut self.arena, pc, bits, lane_ty)
+            }
+            // A BF16 occupies the high half of its exact FP32 representation.
+            Value::Quad(lo, a, hi, b)
+                if lane_ty == ScalarType::F32
+                    && self.arena.as_int_const(lo) == Some(0)
+                    && self.arena.as_int_const(hi) == Some(0)
+                    && self.is_bf16_input(a)
+                    && self.is_bf16_input(b) =>
+            {
+                Ok((a, b))
             }
             Value::Quad(..) => Err(EvalError::ValueKindMismatch {
                 thread: t,
