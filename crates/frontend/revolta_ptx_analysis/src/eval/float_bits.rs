@@ -10,19 +10,19 @@ use crate::ir::types::ScalarTypeExt;
 use revolta_expr::arithmetic::encoding;
 use revolta_expr::symbolic_full::{ExprArena, ExprId};
 
-/// Read `e` at float/fp8 type `ty`: a concrete `IntConst` decodes at `ty`'s
-/// width (`0x3F800000` is 1.0). NaN is a loud error (not representable);
-/// symbolic values, float constants and pairs pass through.
-pub fn decode_float_bits(
+/// Only integer constants hold raw bits. Symbolic values and float constants
+/// already represent their arithmetic values.
+pub fn canon_float_operand(
     arena: &mut ExprArena,
     pc: InstrId,
     ty: ScalarType,
-    e: ExprId,
+    operand: ExprId,
 ) -> EvalResult<ExprId> {
     let Some(format) = ty.float_format() else {
-        return Ok(e);
+        return Ok(operand);
     };
-    encoding::read(arena, format, e).map_err(|nan| EvalError::Unsupported {
+
+    encoding::read(arena, format, operand).map_err(|nan| EvalError::Unsupported {
         pc,
         what: format!("{ty:?} operand {nan}"),
     })
@@ -68,7 +68,7 @@ mod tests {
     fn decode(ty: ScalarType, bits: i64) -> EvalResult<String> {
         let mut arena = ExprArena::new();
         let e = arena.int(bits);
-        let r = decode_float_bits(&mut arena, pc(), ty, e)?;
+        let r = canon_float_operand(&mut arena, pc(), ty, e)?;
         Ok(arena.display_expr(r))
     }
 
@@ -80,7 +80,7 @@ mod tests {
     }
 
     #[test]
-    fn test_decode_float_bits_reads_each_type_at_its_own_width() {
+    fn test_canon_float_operand_reads_each_type_at_its_own_width() {
         assert_eq!(decode(ScalarType::F32, 0x3F80_0000).unwrap(), "1");
         assert_eq!(decode(ScalarType::Tf32, 0x3F80_0000).unwrap(), "1");
         assert_eq!(decode(ScalarType::F64, 0x3FF0_0000_0000_0000).unwrap(), "1");
@@ -93,7 +93,7 @@ mod tests {
     }
 
     #[test]
-    fn test_decode_float_bits_rejects_nan_encodings() {
+    fn test_canon_float_operand_rejects_nan_encodings() {
         expect_nan_error(ScalarType::F32, 0x7FC0_0000);
         expect_nan_error(ScalarType::F64, 0x7FF8_0000_0000_0000);
         expect_nan_error(ScalarType::F16, 0x7E00);
@@ -106,18 +106,21 @@ mod tests {
     /// and packed-pair types, genuine float constants, and non-constant
     /// values come back as the same `ExprId`.
     #[test]
-    fn test_decode_float_bits_passes_everything_else_through() {
+    fn test_canon_float_operand_passes_everything_else_through() {
         let mut arena = ExprArena::new();
         let bits = arena.int(0x3F80_0000);
         for ty in [ScalarType::U32, ScalarType::B32, ScalarType::F16x2] {
-            assert_eq!(decode_float_bits(&mut arena, pc(), ty, bits).unwrap(), bits);
+            assert_eq!(
+                canon_float_operand(&mut arena, pc(), ty, bits).unwrap(),
+                bits
+            );
         }
         let real = arena.float_from_f64(1.5).unwrap();
         let symbol = arena.symbol();
         let undefined = arena.undefined();
         for e in [real, symbol, undefined] {
             assert_eq!(
-                decode_float_bits(&mut arena, pc(), ScalarType::F32, e).unwrap(),
+                canon_float_operand(&mut arena, pc(), ScalarType::F32, e).unwrap(),
                 e
             );
         }

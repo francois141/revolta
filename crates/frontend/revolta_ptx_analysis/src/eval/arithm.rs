@@ -6,7 +6,7 @@ use crate::frontend::ast::{ClampWrapMode, ScalarType, ShiftDir};
 
 use crate::eval::ThreadId;
 use crate::eval::error::{EvalError, EvalResult};
-use crate::eval::float_bits;
+use crate::eval::float_bits::canon_float_operand;
 use crate::eval::interp::{Interpreter, reg_bits};
 use crate::eval::value::Value;
 use crate::ir::symbols::RegId;
@@ -370,26 +370,35 @@ impl<'p> Interpreter<'p> {
         &mut self,
         pc: InstrId,
         ty: ScalarType,
-        e: ExprId,
+        operand: ExprId,
     ) -> EvalResult<ExprId> {
-        if ty.is_float() {
-            return float_bits::decode_float_bits(&mut self.arena, pc, ty, e);
+        if ty.is_packed_pair() {
+            return Ok(operand);
         }
-        Ok(self.canon_int_operand(ty, e))
+
+        if ty.float_format().is_some() {
+            return canon_float_operand(&mut self.arena, pc, ty, operand);
+        }
+
+        Ok(self.canon_int_operand(ty, operand))
     }
 
     /// [`Self::canon_operand`] for an integer, bits or predicate `ty`.
-    fn canon_int_operand(&mut self, ty: ScalarType, e: ExprId) -> ExprId {
+    fn canon_int_operand(&mut self, ty: ScalarType, operand: ExprId) -> ExprId {
         if ty.is_predicate() {
-            return e;
+            return operand;
         }
-        if let Some(c) = self.arena.as_int_const(e) {
-            let canon = canon_int(c, ty.bits().min(64), ty.is_signed_int());
-            if canon != c {
-                return self.arena.int(canon);
-            }
+
+        let Some(value) = self.arena.as_int_const(operand) else {
+            return operand;
+        };
+
+        let canonical = canon_int(value, ty.bits(), ty.is_signed_int());
+        if canonical == value {
+            return operand;
         }
-        e
+
+        self.arena.int(canonical)
     }
 
     /// Canonicalize a value crossing a store: concrete integers keep the store
@@ -531,23 +540,15 @@ impl<'p> Interpreter<'p> {
         let Value::Scalar(e) = v else {
             return Ok(v); // packed f16 pairs
         };
-        if let Some(c) = self.arena.as_int_const(e) {
-            let canon = canon_int(c, ty.bits().min(64), ty.is_signed_int());
-            return Ok(if canon == c {
-                v
-            } else {
-                Value::Scalar(self.arena.int(canon))
-            });
+        if self.arena.is_concrete(e) {
+            return Ok(Value::Scalar(self.canon_int_operand(ty, e)));
         }
+
         let dst_bits = reg_bits(dst);
         if let Some(pair) = self.zero_extend_to_pair(ty.bits(), ty.is_signed_int(), dst_bits, e) {
             return Ok(pair);
         }
-        if ty.bits() < dst_bits
-            && ty.is_signed_int()
-            && !self.arena.is_undefined(e)
-            && !self.arena.is_concrete(e)
-        {
+        if ty.bits() < dst_bits && ty.is_signed_int() && !self.arena.is_undefined(e) {
             return Err(EvalError::Unsupported {
                 pc,
                 what: format!(
@@ -743,7 +744,7 @@ impl<'p> Interpreter<'p> {
         // deliberately not modeled, per the paper), but the source is still read
         // at its own format: `cvt.f32.f16` of `mov.b16 %h, 0x3C00` is 1.0.
         if dst_ty.is_float() && src_ty.is_float() {
-            return float_bits::decode_float_bits(&mut self.arena, pc, src_ty, a);
+            return canon_float_operand(&mut self.arena, pc, src_ty, a);
         }
         if src_ty.is_float() {
             return Err(EvalError::Unsupported {
@@ -758,13 +759,7 @@ impl<'p> Interpreter<'p> {
         if dst_ty.is_float() {
             return Ok(self.arena.to_float(expr_type(dst_ty), a));
         }
-        // ... then the result is renormalized at the destination width.
-        if let Some(c) = self.arena.as_int_const(a) {
-            let bits = dst_ty.bits().min(64);
-            let r = canon_int(c, bits, dst_ty.is_signed_int());
-            return Ok(self.arena.int(r));
-        }
-        Ok(a)
+        Ok(self.canon_int_operand(dst_ty, a))
     }
 
     /// `cvt` with integer rounding, exact on a concrete value. A symbolic one is rounded
@@ -777,7 +772,7 @@ impl<'p> Interpreter<'p> {
         rounding: IntegerRounding,
         a: ExprId,
     ) -> EvalResult<ExprId> {
-        let value = float_bits::decode_float_bits(&mut self.arena, pc, src_ty, a)?;
+        let value = canon_float_operand(&mut self.arena, pc, src_ty, a)?;
         if let ExprNode::ToFloat(int) = *self.arena.value_node(value) {
             return Ok(if dst_ty.is_float() { value } else { int });
         }

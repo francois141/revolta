@@ -655,7 +655,7 @@ impl<'p> Interpreter<'p> {
                         let e = match float_type(&array.name) {
                             Some(ty) if self.arena.as_int_const(e).is_some() => {
                                 let pc = InstrId(0);
-                                float_bits::decode_float_bits(&mut self.arena, pc, ty, e)?
+                                float_bits::canon_float_operand(&mut self.arena, pc, ty, e)?
                             }
                             _ => e,
                         };
@@ -2297,7 +2297,7 @@ impl<'p> Interpreter<'p> {
     }
 
     /// [`Self::scalar_operand`] at float type `ty`: a concrete integer is
-    /// decoded as raw bits ([`float_bits::decode_float_bits`]). For inline
+    /// decoded as raw bits ([`float_bits::canon_float_operand`]). For inline
     /// float nodes (`copysign`, scalar `fma`).
     fn float_operand(
         &mut self,
@@ -2313,7 +2313,7 @@ impl<'p> Interpreter<'p> {
             "float_operand at non-scalar-float type {ty:?}"
         );
         let e = self.scalar_operand(t, pc, op)?;
-        float_bits::decode_float_bits(&mut self.arena, pc, ty, e)
+        float_bits::canon_float_operand(&mut self.arena, pc, ty, e)
     }
 
     /// `selp.b32`'s arms as halves when one is a packed pair (a never-written register on

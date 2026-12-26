@@ -6,7 +6,6 @@
 use crate::eval::ThreadId;
 use crate::eval::async_op::AsyncOpKind;
 use crate::eval::error::{EvalError, EvalResult};
-use crate::eval::float_bits::{self};
 use crate::eval::interp::Interpreter;
 use crate::eval::record::{AccessOrigin, IssuedOp, OperandRole, Proxy};
 use crate::eval::tcgen05_block_scale::{
@@ -305,9 +304,7 @@ impl<'p> Interpreter<'p> {
                 let mut acc = if enable_input_d {
                     match self.tmem_read(t, pc, lane, col)? {
                         // A `tcgen05.st` of a `.b32` register leaves raw bits.
-                        Some(Value::Scalar(e)) => {
-                            float_bits::decode_float_bits(&mut self.arena, pc, ScalarType::F32, e)?
-                        }
+                        Some(Value::Scalar(e)) => self.canon_operand(pc, ScalarType::F32, e)?,
                         Some(_) => {
                             return Err(EvalError::ValueKindMismatch {
                                 thread: t,
@@ -412,6 +409,14 @@ impl<'p> Interpreter<'p> {
             proxy: Proxy::Async,
             role,
         };
+        let ty = match format {
+            OperandFormat::F16 => ScalarType::F16,
+            OperandFormat::Bf16 => ScalarType::Bf16,
+            OperandFormat::Tf32 => ScalarType::F32,
+            OperandFormat::E4m3 => ScalarType::E4m3,
+            OperandFormat::E5m2 => ScalarType::E5m2,
+        };
+
         let elem_bytes = format.bytes();
         let mut elems = Vec::with_capacity(rows as usize * k_dim);
         for row in 0..rows as u64 {
@@ -431,15 +436,7 @@ impl<'p> Interpreter<'p> {
                         what: "tcgen05.mma operand element is not a scalar",
                     });
                 };
-                let ty = match format {
-                    OperandFormat::F16 => ScalarType::F16,
-                    OperandFormat::Bf16 => ScalarType::Bf16,
-                    OperandFormat::Tf32 => ScalarType::F32,
-                    OperandFormat::E4m3 => ScalarType::E4m3,
-                    OperandFormat::E5m2 => ScalarType::E5m2,
-                };
-                let e = float_bits::decode_float_bits(&mut self.arena, pc, ty, e)?;
-                elems.push(e);
+                elems.push(self.canon_operand(pc, ty, e)?);
             }
         }
         Ok(elems)

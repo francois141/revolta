@@ -11,7 +11,6 @@ use crate::eval::arithm::expr_type;
 use crate::eval::async_op::AsyncOpKind;
 use crate::eval::error::{EvalError, EvalResult};
 use crate::eval::fence::FenceKind;
-use crate::eval::float_bits;
 use crate::eval::fragments::{
     FragmentElement, m16n8k4_tf32, m16n8k8_tf32, m16n8k16_f16, m16n8k32_byte, m16n16k16_f16,
 };
@@ -795,9 +794,7 @@ impl Interpreter<'_> {
         Ok(())
     }
 
-    /// `mma.sync.aligned` m16n8k16 f16, m16n8k8/k4 tf32 (one real per register,
-    /// gathered like f32 accumulators), and m16n8k32 e4m3 (`Value::Quad` byte
-    /// lanes); shape, layout, and full-warp liveness are already checked.
+    /// Shape, layout and full-warp liveness are already checked.
     fn exec_mma(
         &mut self,
         pc: InstrId,
@@ -1527,15 +1524,12 @@ impl Interpreter<'_> {
                 }
             };
             let half = if elem.high_half == Some(true) { hi } else { lo };
-            let e = float_bits::decode_float_bits(&mut self.arena, pc, lane_ty, half)?;
+            let e = self.canon_operand(pc, lane_ty, half)?;
             grid.set(elem.row, elem.col, e);
         }
         Ok(())
     }
 
-    /// Place one lane's byte-packed (fp8 or 8-bit integer, `m16n8k32` layout)
-    /// fragment registers into a grid: symbolic `Value::Quad` lanes are already
-    /// element values, while a concrete `e4m3` lane is a raw byte, decoded here.
     fn gather_byte_fragment(
         &mut self,
         pc: InstrId,
@@ -1562,11 +1556,7 @@ impl Interpreter<'_> {
                 }
             };
 
-            let operand = if ty.is_integer() {
-                self.canon_operand(pc, ty, byte)?
-            } else {
-                float_bits::decode_float_bits(&mut self.arena, pc, ty, byte)?
-            };
+            let operand = self.canon_operand(pc, ty, byte)?;
             grid.set(elem.row, elem.col, operand);
         }
         Ok(())
@@ -1591,7 +1581,7 @@ impl Interpreter<'_> {
                     what: "tf32 fragment register holds a packed pair",
                 });
             };
-            let e = float_bits::decode_float_bits(&mut self.arena, pc, ScalarType::Tf32, e)?;
+            let e = self.canon_operand(pc, ScalarType::Tf32, e)?;
             grid.set(elem.row, elem.col, e);
         }
         Ok(())
