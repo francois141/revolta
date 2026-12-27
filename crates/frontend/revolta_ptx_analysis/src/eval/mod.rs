@@ -32,6 +32,7 @@ mod tensormap_replace;
 mod value;
 mod warp;
 mod wgmma;
+mod wgmma_tile;
 
 use id_collections::id_type;
 

@@ -839,7 +839,6 @@ pub enum LoweredInstr {
     WgmmaWaitGroup { pending: u32 },
 
     /// Dense 64-by-N MMA. FP16 takes K = 16 and E4M3 takes K = 32.
-    #[expect(dead_code, reason = "tile evaluation rejects matrix operands")]
     WgmmaMmaAsync {
         n: u32,
         ty: ScalarType,

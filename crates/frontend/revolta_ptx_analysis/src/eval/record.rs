@@ -40,7 +40,7 @@ pub const CLUSTER_BARRIER: SyncObjectKind = SyncObjectKind::PhasedBarrier {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct IssuedOp {
     pub(super) id: AsyncOpId,
-    kind: AsyncOpKind,
+    pub(super) kind: AsyncOpKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -332,7 +332,12 @@ impl Interpreter<'_> {
                 (event, Proxy::Generic, OperandRole::Plain, false)
             }
             AccessOrigin::Async { op, proxy, role } => {
-                let event = self.graph.ordinary_async_effect(op.id, tix(t), access);
+                let event = if op.kind == AsyncOpKind::Wgmma {
+                    self.graph.ordinary_collective_effect(op.id, access)
+                } else {
+                    self.graph.ordinary_async_effect(op.id, tix(t), access)
+                };
+
                 let fenced = implies_proxy_fence(op.kind);
                 (event, proxy, role, fenced)
             }
@@ -974,6 +979,20 @@ impl Interpreter<'_> {
         let id = self
             .graph
             .async_issue(tix(t), point(pc), kind.name(), kind.dump_name());
+        IssuedOp { id, kind }
+    }
+
+    pub(super) fn record_collective_async_issue(
+        &mut self,
+        members: &[ThreadId],
+        pc: InstrId,
+        kind: AsyncOpKind,
+    ) -> IssuedOp {
+        let issuers = members.iter().copied().map(tix);
+        let id =
+            self.graph
+                .collective_async_issue(issuers, point(pc), kind.name(), kind.dump_name());
+
         IssuedOp { id, kind }
     }
 

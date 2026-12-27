@@ -85,6 +85,10 @@ impl RegFile {
         self.accessed[reg.index.0 as usize].get()
     }
 
+    pub(super) fn wgmma_access(&self, reg: RegId) {
+        self.accessed[reg.index.0 as usize].set(false);
+    }
+
     /// `a` where it agrees with `b`, and `merge(class, a, b)` at each register where they differ;
     /// `None` when `merge` gives up on one.
     pub fn merged(

@@ -923,16 +923,19 @@ fn wgmma_requires_four_complete_warps_and_an_initial_fence() {
 }
 
 #[test]
-fn test_wgmma_tile_evaluation_is_unsupported() {
+fn test_shf_cannot_overwrite_a_pending_wgmma_accumulator() {
     let module = parse(&ptx!("execution_error/wgmma_is_not_supported"));
     let mut config = PtxAnalysisConfig::new((128, 1, 1));
     config.params.push(ParamValue::Int(0));
-
-    assert!(matches!(
-        run_kernel(&module, None, config),
-        Err(AnalysisError::Eval(EvalError::Unsupported { what, .. }))
-            if what == "WGMMA tile evaluation is not modeled"
-    ));
+    match run_kernel(&module, None, config) {
+        Err(AnalysisError::Eval(EvalError::WarpMismatch { reason, .. })) => {
+            assert!(
+                reason.contains("accessed before wgmma.wait_group"),
+                "{reason}"
+            );
+        }
+        other => panic!("expected a WGMMA register hazard, got {other:?}"),
+    }
 }
 
 /// `mbarrier.init`/`inval`/`test_wait`/`try_wait` take only `.shared{::cta}`

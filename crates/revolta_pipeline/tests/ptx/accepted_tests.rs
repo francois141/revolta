@@ -3048,3 +3048,13 @@ fn wgmma_can_commit_and_wait_for_an_empty_group() {
 
     run_kernel(&module, None, PtxAnalysisConfig::new((128, 1, 1))).unwrap();
 }
+
+#[test]
+fn wgmma_multiplies_two_shared_f16_tiles() {
+    let mut config = out_only_config(4, 1);
+    config.block_dim = (128, 1, 1);
+
+    let module = ptx!(parse "success/wgmma_shared_f16");
+    let result = run_kernel(&module, None, config).unwrap();
+    assert_eq!(display_output(&result, "out", 0), "16");
+}

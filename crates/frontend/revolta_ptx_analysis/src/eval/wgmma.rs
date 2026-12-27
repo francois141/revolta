@@ -2,6 +2,7 @@ use std::collections::{HashMap, VecDeque};
 
 use revolta_graph::AsyncOpId;
 
+use super::async_op::AsyncOpKind;
 use super::error::{EvalError, EvalResult};
 use super::interp::Interpreter;
 use super::{ThreadId, WARP_SIZE};
@@ -140,10 +141,17 @@ impl Interpreter<'_> {
                     }
                 }
 
-                return Err(EvalError::Unsupported {
-                    pc,
-                    what: "WGMMA tile evaluation is not modeled".into(),
-                });
+                let op = self.record_collective_async_issue(members, pc, AsyncOpKind::Wgmma);
+                self.warpgroups[index].open.push(op.id);
+                self.exec_wgmma_tile(members, pc, op, instr)?;
+
+                // The tile itself only accessed these registers as WGMMA operands.
+                for &t in members {
+                    let regs = &self.threads[t].regs;
+                    for &reg in dst.iter().chain(inputs) {
+                        regs.wgmma_access(reg);
+                    }
+                }
             }
             _ => unreachable!("only WGMMA instructions rendezvous across four warps"),
         }
