@@ -19,7 +19,8 @@
 //! ```
 //!
 //! `trace` runs `file` under CPython (`frontend::trace`) instead of parsing the source, so
-//! give it only trusted code. `write_after_write` is `OrderingPolicy`'s choice, `unordered`
+//! give it only trusted code. Relative paths in `trace` are written against the kernel file's
+//! directory, and without `file` the kernel file itself is traced. `write_after_write` is `OrderingPolicy`'s choice, `unordered`
 //! by default. `cores` launches a traced kernel on that many cores, 1 by default.
 //!
 //! Every key is optional: without `shapes`, the kernel's own `assert param.shape == (...)`
@@ -28,7 +29,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -62,14 +63,41 @@ pub struct TrainiumAnalysisConfig {
 
 /// The file `Tracer::trace` runs, with the roots its imports resolve under and the host-only
 /// modules it replaces by stubs.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceSource {
     pub file: PathBuf,
-    #[serde(default)]
     pub search_path: Vec<PathBuf>,
-    #[serde(default)]
     pub host_stubs: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTraceSource {
+    file: Option<PathBuf>,
+    #[serde(default)]
+    search_path: Vec<PathBuf>,
+    #[serde(default)]
+    host_stubs: Vec<String>,
+}
+
+impl RawTraceSource {
+    fn resolve(self, kernel_file: &Path) -> TraceSource {
+        let directory = kernel_file.parent().unwrap_or(Path::new(""));
+        let file = match self.file {
+            Some(file) => directory.join(file),
+            None => kernel_file.to_path_buf(),
+        };
+
+        TraceSource {
+            file,
+            search_path: self
+                .search_path
+                .iter()
+                .map(|path| directory.join(path))
+                .collect(),
+            host_stubs: self.host_stubs,
+        }
+    }
 }
 
 /// Why a config's kernel could not be read.
@@ -148,13 +176,13 @@ struct RawLaunch {
     nc_version: Option<u32>,
     write_after_write: Option<RawWriteAfterWrite>,
     cores: Option<NonZeroU32>,
-    trace: Option<TraceSource>,
+    trace: Option<RawTraceSource>,
 }
 
 impl TrainiumAnalysisConfig {
     /// The config of a launch file's NKI keys (see the module docs for the format), its graph
     /// recorded under `OrderingPolicy::BASELINE` but for the choice the file makes.
-    pub fn from_launch(launch: &Map<String, Value>) -> Result<Self, String> {
+    pub fn from_launch(launch: &Map<String, Value>, kernel_file: &Path) -> Result<Self, String> {
         let raw: RawLaunch =
             serde_json::from_value(Value::Object(launch.clone())).map_err(|e| e.to_string())?;
 
@@ -201,7 +229,7 @@ impl TrainiumAnalysisConfig {
                 ..OrderingPolicy::BASELINE
             },
             cores,
-            trace: raw.trace,
+            trace: raw.trace.map(|trace| trace.resolve(kernel_file)),
         })
     }
 
@@ -288,7 +316,7 @@ mod tests {
             unreachable!()
         };
 
-        let config = TrainiumAnalysisConfig::from_launch(&launch).unwrap();
+        let config = TrainiumAnalysisConfig::from_launch(&launch, Path::new("kernel.py")).unwrap();
 
         assert_eq!(config.shapes, [("q".to_string(), vec![128, 128])]);
         assert_eq!(
@@ -306,11 +334,30 @@ mod tests {
             let Value::Object(launch) = serde_json::from_str(text).unwrap() else {
                 unreachable!()
             };
-            TrainiumAnalysisConfig::from_launch(&launch).unwrap_err()
+            TrainiumAnalysisConfig::from_launch(&launch, Path::new("kernel.py")).unwrap_err()
         };
 
         assert!(error(r#"{"block": 1}"#).contains("unknown field `block`"));
         assert!(error(r#"{"tile_sizes": {"fmax": 1}}"#).contains("unknown tile size `fmax`"));
         assert!(error(r#"{"nc_version": 5}"#).contains("`nc_version` is 2, 3 or 4, not 5"));
+    }
+
+    #[test]
+    fn resolves_trace_paths_against_the_kernel_file() {
+        let launch = |text: &str| {
+            let Value::Object(launch) = serde_json::from_str(text).unwrap() else {
+                unreachable!()
+            };
+            let config = TrainiumAnalysisConfig::from_launch(&launch, Path::new("cases/k.py"));
+            config.unwrap().trace.unwrap()
+        };
+
+        assert_eq!(launch(r#"{"trace": {}}"#).file, Path::new("cases/k.py"));
+        let trace = launch(r#"{"trace": {"file": "w.py", "search_path": ["src", "/abs"]}}"#);
+        assert_eq!(trace.file, Path::new("cases/w.py"));
+        assert_eq!(
+            trace.search_path,
+            [Path::new("cases/src"), Path::new("/abs")]
+        );
     }
 }

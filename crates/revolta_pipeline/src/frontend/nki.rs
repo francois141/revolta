@@ -6,6 +6,8 @@ use revolta_trainium_analysis::frontend::parse::jit_functions;
 use revolta_trainium_analysis::{
     Execution, TrainiumAnalysisConfig, evaluate, lower_kernel, record_graph,
 };
+use std::path::Path;
+
 use serde_json::{Map, Value};
 
 use super::{FrontendError, FrontendFailure, KernelExecution, select_kernel_name};
@@ -13,10 +15,12 @@ use super::{FrontendError, FrontendFailure, KernelExecution, select_kernel_name}
 /// The default kernel is the source's only `@nki.jit` function.
 pub(super) fn execute(
     source: &str,
+    kernel_file: &Path,
     kernel: Option<&str>,
     launch: &Map<String, Value>,
 ) -> Result<KernelExecution, FrontendFailure> {
-    let config = TrainiumAnalysisConfig::from_launch(launch).map_err(FrontendError::Launch)?;
+    let config =
+        TrainiumAnalysisConfig::from_launch(launch, kernel_file).map_err(FrontendError::Launch)?;
     let selected_kernel = select_kernel_name(kernel, || jit_functions(source))?;
 
     let (parsed_kernel, parse) = timed(|| config.load(source, &selected_kernel));

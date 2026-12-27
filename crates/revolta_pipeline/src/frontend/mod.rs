@@ -59,13 +59,14 @@ impl Isa {
     pub(crate) fn execute(
         self,
         source: &str,
+        kernel_file: &Path,
         kernel: Option<&str>,
         launch: &Map<String, Value>,
     ) -> Result<KernelExecution, FrontendFailure> {
         match self {
             Isa::Ptx => ptx::execute(source, kernel, launch),
             Isa::Amd => amd::execute(source, kernel, launch),
-            Isa::Trainium => nki::execute(source, kernel, launch),
+            Isa::Trainium => nki::execute(source, kernel_file, kernel, launch),
         }
     }
 }

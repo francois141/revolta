@@ -76,6 +76,7 @@ fn execute_and_check_graph(
         .isa
         .execute(
             &loaded.source,
+            &kernel_input.kernel_path,
             loaded.kernel_name.as_deref(),
             &launch.config,
         )
