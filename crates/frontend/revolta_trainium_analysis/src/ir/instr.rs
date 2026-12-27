@@ -37,6 +37,9 @@ pub enum LoweredInstr {
     },
     /// Every element of `dst` set to `value`.
     Memset { dst: TensorRegion, value: Scalar },
+    /// `register_load` or `scalar_load` of `src`'s one element into a register, which the
+    /// trace took to hold `value`: it unrolled the loops and placed the accesses it bounds.
+    RegisterLoad { src: TensorRegion, value: i64 },
     /// `iota`: `dst[p, f] = offset + p * channel_multiplier + sum(step * i)`, the `i` the
     /// free index `f` taken row-major over `pattern`'s `(step, count)` pairs.
     Iota {
@@ -218,6 +221,7 @@ impl LoweredInstr {
                 ..
             } => "tensor_copy",
             LoweredInstr::Memset { .. } => "memset",
+            LoweredInstr::RegisterLoad { .. } => "register_load",
             LoweredInstr::Identity { .. } => "shared_identity_matrix",
             LoweredInstr::Gather { .. } => "tensor_copy (indirect)",
             LoweredInstr::DmaGather { .. } | LoweredInstr::DmaScatter { .. } => {

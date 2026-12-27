@@ -267,6 +267,7 @@ class _Opcode(Member):
             return self._emit("memset", {"dst": cleared, "value": 0.0})
         for given in _matmul(**operands) if opcode == "nc_matmul" else [operands]:
             self._emit(opcode, given)
+        _trace.observe(opcode, operands)
 
     def _emit(self, opcode, given):
         """Records `opcode` with each operand in its wire form."""
@@ -274,6 +275,20 @@ class _Opcode(Member):
             keyword: operand(keyword, value) for keyword, value in given.items()
         }
         _trace.TRACE.instruction(opcode, operands)
+
+
+def register_alloc(x=0):
+    return _trace.Register(x)
+
+
+def register_load(dst, src):
+    if not isinstance(dst, _trace.Register):
+        raise KernelError("`nisa.register_load` loads into a register")
+    dst.value = _trace.load_register(src)
+
+
+def scalar_load(src):
+    return _trace.Register(_trace.load_register(src))
 
 
 def __getattr__(name):

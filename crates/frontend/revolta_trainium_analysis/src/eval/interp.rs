@@ -6,12 +6,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use id_collections::IdVec;
 use revolta_expr::FullOutputs;
-use revolta_expr::symbolic_full::{ExprArena, ExprId, ExprNode, Real, Type};
+use revolta_expr::symbolic_full::{ExprArena, ExprId, ExprNode, Real, Signedness, Type, Width};
 
 use crate::ir::{
     Accumulation, ActivationFunc, ArithOp, Comparison, Copied, DynamicRows, ElementOp, Index,
-    InstrId, LoweredInstr, LoweredKernel, MatmulPass, Order, OutOfBounds, Reduction, RowBase,
-    ScalarOperand, Shape, Sign, TensorId, TensorRegion,
+    InstrId, IntegerOp, LoweredInstr, LoweredKernel, MatmulPass, Order, OutOfBounds, Reduction,
+    RowBase, ScalarOperand, Shape, Sign, TensorId, TensorRegion,
 };
 
 use super::EvalError;
@@ -171,6 +171,17 @@ impl<'a> Interpreter<'a> {
                 }
             }
             LoweredInstr::CoreBarrier { .. } => {}
+            LoweredInstr::RegisterLoad { src, value } => {
+                let held = self.concrete_integer(instr, src, [0, 0])?;
+                if held != Some(*value) {
+                    return Err(EvalError::RegisterValue {
+                        instr,
+                        tensor: self.tensors[src.tensor].tensor().name.clone(),
+                        traced: *value,
+                        held,
+                    });
+                }
+            }
             LoweredInstr::DmaSum { dst, srcs } => {
                 let sources = srcs[0].shape.indices().zip(srcs[1].shape.indices());
                 let pairs = indices(instr, dst, &self.tensors)?.zip(sources);
@@ -705,6 +716,23 @@ impl<'a> Interpreter<'a> {
                 let holds = self.compare(comparison, a, b);
                 self.arena.select(Type::Real, holds, one, zero)
             }
+            ElementOp::Integer(op) => self.integer(op, a, b),
+        }
+    }
+
+    fn integer(&mut self, op: IntegerOp, a: ExprId, b: ExprId) -> ExprId {
+        let concrete = |value: Option<f64>| value.filter(|value| value.fract() == 0.0);
+        let [x, y] = [a, b].map(|value| concrete(self.arena.as_f64(value)));
+        if let Some(value) = x.zip(y).and_then(|(x, y)| op.apply(x as i64, y as i64)) {
+            return self.arena.int(value);
+        }
+
+        let ty = Type::Int(Signedness::Signed, Width(32));
+        match op {
+            IntegerOp::BitwiseAnd => self.arena.bit_and(ty, a, b),
+            IntegerOp::BitwiseOr => self.arena.bit_or(ty, a, b),
+            IntegerOp::LeftShift => self.arena.shl(ty, a, b),
+            IntegerOp::RightShift => self.arena.shr(ty, a, b),
         }
     }
 

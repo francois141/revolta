@@ -7,7 +7,7 @@ use std::fmt::Write;
 use crate::common;
 
 use revolta_trainium_analysis::frontend::parse::KernelCall;
-use revolta_trainium_analysis::{EvalError, evaluate, evaluate_sharing_aliases};
+use revolta_trainium_analysis::{EvalError, LoweredInstr, evaluate, evaluate_sharing_aliases};
 
 // Test comparisons as elementwise ops, symbolic and concrete, whose results nki 0.8.1's
 // `nki.simulate` gives as 1 and 0, and DMAs between regions of different shapes.
@@ -97,6 +97,55 @@ fn dynamic_dmas_move_the_rows_their_indices_name() {
             ),
         ]
     );
+}
+
+// Test registers loaded from tiles the kernel computes, as a DMA's row count and start row,
+// and that lowering checks each register holds the integer the trace took.
+#[test]
+fn registers_bound_the_rows_a_dma_moves() {
+    let path = common::trainium::fixtures_dir().join("success/register_rows.py");
+    let call = KernelCall {
+        contents: &[("count", &[3])],
+        ..KernelCall::new(&[("x", &[6, 2]), ("count", &[1, 1])])
+    };
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let outputs = evaluate(&lowered)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+
+    let actual: Vec<_> = outputs
+        .outputs
+        .iter()
+        .flat_map(|(_, elements)| elements)
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    assert_eq!(
+        actual,
+        ["x[2]", "x[3]", "x[4]", "x[5]", "x[6]", "x[7]", "0", "0"]
+    );
+
+    let mut diverged = lowered.clone();
+    let register = diverged
+        .instructions
+        .values_mut()
+        .find_map(|instruction| match instruction {
+            LoweredInstr::RegisterLoad { value, .. } => Some(value),
+            _ => None,
+        })
+        .unwrap();
+    *register = 4;
+    assert!(matches!(
+        evaluate(&diverged),
+        Err(EvalError::RegisterValue {
+            traced: 4,
+            held: Some(3),
+            ..
+        })
+    ));
 }
 
 // Test that a `double_row` matmul adds the products of its partitions and of both its rows, and

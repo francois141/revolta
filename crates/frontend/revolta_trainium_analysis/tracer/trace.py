@@ -207,6 +207,7 @@ def bind(function, request, _trace):
             shape = _trace.extents(request["shapes"][name], f"parameter `{name}`")
             dtype = request["dtypes"].get(name)
             arguments[name] = _trace.Tensor(name, shape, "hbm", None, dtype)
+            _trace.set_contents(arguments[name], request["contents"].get(name))
             _trace.TRACE.names.add(name)
             params.append(
                 {

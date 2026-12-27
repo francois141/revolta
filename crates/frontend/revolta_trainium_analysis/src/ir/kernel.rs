@@ -209,6 +209,9 @@ impl fmt::Display for LoweredKernel {
                     write!(f, "  {} = memset({value})", region(dst))?
                 }
                 LoweredInstr::Identity { dst } => write!(f, "  {} = identity", region(dst))?,
+                LoweredInstr::RegisterLoad { src, value } => {
+                    write!(f, "  register = {} (traced as {value})", region(src))?
+                }
                 LoweredInstr::Reduce {
                     op,
                     dst,

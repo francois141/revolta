@@ -70,6 +70,7 @@ class Trace:
     helper_calls: dict = field(default_factory=dict)
     helper_counts: dict = field(default_factory=dict)
     kernel_code: object = None
+    integers: dict = field(default_factory=dict)
 
     def origin(self):
         return {
@@ -729,6 +730,10 @@ def _dynamic(view, pattern, offset, indices):
     ]
     if more:
         raise Unsupported(f"`ap` with both `{name}` and `{more[0][0]}`")
+    if isinstance(index, Register) and name == "scalar_offset":
+        stride, _ = view.pattern_view().pattern[dim]
+        start = non_negative(offset + index.value * stride, "a register's offset")
+        return view.pattern_view().tensor.ap(pattern, start)
     if not isinstance(index, Views):
         raise Unsupported(f"`ap`'s `{name}` must be a tile, not `{index!r}`")
     if name == "vector_offset" and dim != 0:
@@ -821,6 +826,8 @@ def is_int(value):
 
 
 def non_negative(value, what):
+    if isinstance(value, Register):
+        value = value.value
     if not is_int(value):
         raise KernelError(f"{what} must be an integer, not `{value!r}`")
     value = int(value)
@@ -876,6 +883,202 @@ def operand(keyword, value):
     raise Unsupported(
         f"operand `{keyword}` of type `{type(value).__name__}` is not supported"
     )
+
+
+# =============================================================================
+# Registers and the integers tiles hold
+# =============================================================================
+
+INTEGER_DTYPES = {"int32", "uint32", "int16", "uint16", "int8", "uint8"}
+
+
+class Register:
+    """A scalar register: the integer the trace takes it to hold, which every
+    `register_load` it comes from records for lowering to check against the run."""
+
+    def __init__(self, value=0):
+        self.value = concrete(value)
+
+    def _binary(self, other, op):
+        if not (is_int(other) or isinstance(other, Register)):
+            return NotImplemented
+        return Register(op(self.value, concrete(other)))
+
+    def __add__(self, other):
+        return self._binary(other, lambda a, b: a + b)
+
+    def __radd__(self, other):
+        return self._binary(other, lambda a, b: b + a)
+
+    def __sub__(self, other):
+        return self._binary(other, lambda a, b: a - b)
+
+    def __rsub__(self, other):
+        return self._binary(other, lambda a, b: b - a)
+
+    def __mul__(self, other):
+        return self._binary(other, lambda a, b: a * b)
+
+    def __rmul__(self, other):
+        return self._binary(other, lambda a, b: b * a)
+
+    def __floordiv__(self, other):
+        return self._binary(other, lambda a, b: a // b)
+
+    def __mod__(self, other):
+        return self._binary(other, lambda a, b: a % b)
+
+    def __lshift__(self, other):
+        return self._binary(other, lambda a, b: a << b)
+
+    def __rshift__(self, other):
+        return self._binary(other, lambda a, b: a >> b)
+
+    def __and__(self, other):
+        return self._binary(other, lambda a, b: a & b)
+
+    def __or__(self, other):
+        return self._binary(other, lambda a, b: a | b)
+
+    def __bool__(self):
+        raise Unsupported("branching on a register's run-time value is not supported")
+
+    def __repr__(self):
+        return f"register({self.value})"
+
+
+def concrete(value):
+    """The integer `value` is, a register standing for the one it holds."""
+    if isinstance(value, Register):
+        return value.value
+    if not is_int(value):
+        raise KernelError(f"a register holds an integer, not `{value!r}`")
+    return int(value)
+
+
+def _flat_elements(view):
+    """`view`'s tensor and the row-major element offsets the view covers, in its order."""
+    view = view.pattern_view()
+    offsets = [view.offset]
+    for step, count in view.pattern:
+        offsets = [base + step * i for base in offsets for i in range(count)]
+    return view.tensor, offsets
+
+
+def _tracked(tensor):
+    return tensor.dtype_name in INTEGER_DTYPES
+
+
+def set_contents(tensor, contents):
+    if contents is not None:
+        TRACE.integers[tensor.name] = dict(enumerate(contents))
+
+
+def integers(view):
+    """The integers `view` holds, if the trace knows every one."""
+    if not isinstance(view, (Tensor, Region, Pattern)):
+        return None
+    tensor, offsets = _flat_elements(view)
+    known = TRACE.integers.get(tensor.name, {})
+    if not all(offset in known for offset in offsets):
+        return None
+    return [known[offset] for offset in offsets]
+
+
+def _assign(view, values):
+    tensor, offsets = _flat_elements(view)
+    known = TRACE.integers.setdefault(tensor.name, {})
+    for at, offset in enumerate(offsets):
+        known.pop(offset, None)
+        if values is not None and _tracked(tensor):
+            known[offset] = values[at % len(values)]
+
+
+INTEGER_OPS = {
+    "add": lambda a, b: a + b,
+    "subtract": lambda a, b: a - b,
+    "multiply": lambda a, b: a * b,
+    "maximum": max,
+    "minimum": min,
+    "right_shift": lambda a, b: a >> b,
+    "left_shift": lambda a, b: a << b,
+    "bitwise_and": lambda a, b: a & b,
+    "bitwise_or": lambda a, b: a | b,
+}
+
+
+def _integer(value):
+    if is_int(value):
+        return int(value)
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
+
+
+def _apply(op, lhs, rhs, reverse=False):
+    name = op.member_of(NKI_LANGUAGE) if isinstance(op, Member) else None
+    function = INTEGER_OPS.get(name)
+    if function is None or lhs is None or rhs is None:
+        return None
+    if reverse:
+        lhs, rhs = rhs, lhs
+    if name.endswith("shift") and any(b < 0 for b in rhs):
+        return None
+    return [function(a, b) for a, b in zip(lhs, rhs)]
+
+
+def _scalar_step(values, op, operand, reverse):
+    scalar = _integer(operand)
+    if values is None or scalar is None:
+        return None
+    return _apply(op, values, [scalar] * len(values), reverse is True)
+
+
+def _results(opcode, operands):
+    if opcode in ("dma_copy", "tensor_copy"):
+        return integers(operands.get("src"))
+    if opcode == "memset":
+        value = _integer(operands.get("value"))
+        return None if value is None else [value]
+    if opcode == "tensor_tensor":
+        lhs, rhs = integers(operands.get("data1")), integers(operands.get("data2"))
+        return _apply(operands.get("op"), lhs, rhs)
+    if opcode == "tensor_scalar":
+        values = integers(operands.get("data"))
+        values = _scalar_step(
+            values, operands.get("op0"), operands.get("operand0"), operands.get("reverse0")
+        )
+        if operands.get("op1") is not None:
+            values = _scalar_step(
+                values,
+                operands.get("op1"),
+                operands.get("operand1"),
+                operands.get("reverse1"),
+            )
+        return values
+    return None
+
+
+def observe(opcode, operands):
+    """Update the integers the trace knows tiles to hold after `opcode` writes `dst`."""
+    dst = operands.get("dst")
+    if not isinstance(dst, (Tensor, Region, Pattern)):
+        return
+    values = _results(opcode, operands)
+    if values is not None and len(values) not in (1, len(_flat_elements(dst)[1])):
+        values = None
+    _assign(dst, values)
+
+
+def load_register(src):
+    """The integer a `register_load` of `src` reads, recorded for lowering to check."""
+    values = integers(src)
+    if values is None or len(values) != 1:
+        raise Unsupported(
+            "a register loaded from an element whose integer the trace does not know"
+        )
+    TRACE.instruction("register_load", {"src": src.wire(), "value": operand("value", values[0])})
+    return values[0]
 
 
 # =============================================================================

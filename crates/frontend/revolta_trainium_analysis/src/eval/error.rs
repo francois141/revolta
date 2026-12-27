@@ -53,6 +53,15 @@ pub enum EvalError {
         offsets: [u64; 2],
     },
 
+    /// A register loaded from an element that does not hold the concrete integer the
+    /// trace took it to hold, so the trace's loops and accesses are not this run's.
+    RegisterValue {
+        instr: InstrId,
+        tensor: String,
+        traced: i64,
+        held: Option<i64>,
+    },
+
     /// A Tensor Engine transpose (`is_transpose=True`) whose moving operand is not the
     /// identity, which the mode requires.
     NotIdentity {
@@ -87,6 +96,7 @@ impl EvalError {
             | Self::ScatteredTwice { instr, .. }
             | Self::IndirectReadings { instr, .. }
             | Self::NotIdentity { instr, .. }
+            | Self::RegisterValue { instr, .. }
             | Self::ElementCountOverflow { instr, .. } => Some(*instr),
             Self::UnwrittenOutput { .. } => None,
         }
@@ -157,6 +167,25 @@ impl fmt::Display for EvalError {
                  {index}",
                 instr.0
             ),
+            Self::RegisterValue {
+                instr,
+                tensor,
+                traced,
+                held,
+            } => match held {
+                Some(held) => write!(
+                    f,
+                    "instruction {}: a register loaded from `{tensor}` holds {held}, not the \
+                     {traced} the trace took",
+                    instr.0
+                ),
+                None => write!(
+                    f,
+                    "instruction {}: a register loaded from `{tensor}` holds no concrete \
+                     integer, so the trace's {traced} is unchecked",
+                    instr.0
+                ),
+            },
             Self::UnwrittenOutput {
                 tensor,
                 first,

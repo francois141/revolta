@@ -15,9 +15,9 @@ use crate::frontend::ast::{
 };
 use crate::ir::{
     Accumulation, ActivationFunc, ArithOp, Comparison, Copied, Descriptors, DynamicRows, ElementOp,
-    Index, Initial, Layout, LoweredInstr, LoweredKernel, MatmulPass, Memory, Mover, Order,
-    OutOfBounds, Reduction, RowBase, ScalarOperand, ScalarStep, Selection, Shape, Sign, Tensor,
-    TensorId, TensorRegion,
+    Index, Initial, IntegerOp, Layout, LoweredInstr, LoweredKernel, MatmulPass, Memory, Mover,
+    Order, OutOfBounds, Reduction, RowBase, ScalarOperand, ScalarStep, Selection, Shape, Sign,
+    Tensor, TensorId, TensorRegion,
 };
 
 pub use error::{LowerError, PatternProblem, StatementError};
@@ -365,6 +365,32 @@ fn lower_instruction(
             };
             Ok(LoweredInstr::Memset {
                 dst: dst.region,
+                value,
+            })
+        }
+
+        "register_load" => {
+            let [src, value] = operands(instruction, &["src", "value"])?;
+            let src = scope.region(src, "src")?;
+            if src.region.shape.element_count() != Some(1) {
+                let (tensor, shape) = src.described();
+                return Err(StatementError::NotBroadcastable {
+                    tensor,
+                    shape,
+                    expected: Shape(vec![1]),
+                });
+            }
+            let value = match value {
+                Operand::Int(value) => i64::try_from(*value).ok(),
+                Operand::Scalar(value) => {
+                    let value = value.get();
+                    (value.fract() == 0.0).then_some(value as i64)
+                }
+                _ => None,
+            };
+            let value = value.ok_or(StatementError::NotAScalar { keyword: "value" })?;
+            Ok(LoweredInstr::RegisterLoad {
+                src: src.region,
                 value,
             })
         }
@@ -1039,8 +1065,14 @@ fn arith_op(operand: &Operand) -> Result<ArithOp, StatementError> {
         .ok_or_else(|| StatementError::UnsupportedArithOp(operand.clone()))
 }
 
-/// An elementwise op: an `arith_op`, or a comparison.
+/// An elementwise op: an `arith_op`, a comparison, or a bitwise integer op.
 fn element_op(operand: &Operand) -> Result<ElementOp, StatementError> {
+    let integer = IntegerOp::ALL
+        .into_iter()
+        .find(|op| Some(op.name()) == language_member(operand));
+    if let Some(op) = integer {
+        return Ok(ElementOp::Integer(op));
+    }
     comparison(operand)
         .map(ElementOp::Compare)
         .or_else(|_| arith_op(operand).map(ElementOp::Arith))

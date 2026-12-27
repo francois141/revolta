@@ -259,6 +259,7 @@ fn accesses(kernel: &LoweredKernel, instruction: &LoweredInstr) -> Vec<Access> {
             access(Mode::Write, dst),
         ],
         LoweredInstr::CoreBarrier { data } => vec![access(Mode::Synchronize, data)],
+        LoweredInstr::RegisterLoad { src, .. } => vec![access(Mode::Read, src)],
     }
 }
 
