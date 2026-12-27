@@ -122,6 +122,33 @@ fn instructions_returned_by_nisa_take_dependencies() {
     );
 }
 
+// Test that a DMA at a run-time row under oob_mode.skip skips the elements past the tensor's
+// end, though its index is in bounds.
+#[test]
+fn a_skipping_dma_drops_the_rows_past_the_end() {
+    let path = common::trainium::fixtures_dir().join("success/dynamic_dma_tail.py");
+    let call = KernelCall {
+        contents: &[("start", &[3])],
+        ..KernelCall::new(&[("x", &[4, 2]), ("start", &[1, 1])])
+    };
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let outputs = evaluate(&lowered)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+
+    let actual: Vec<_> = outputs
+        .outputs
+        .iter()
+        .flat_map(|(_, elements)| elements)
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    assert_eq!(actual, ["x[6]", "x[7]", "0", "0"]);
+}
+
 // Test registers loaded from tiles the kernel computes, as a DMA's row count and start row,
 // and that lowering checks each register holds the integer the trace took.
 #[test]

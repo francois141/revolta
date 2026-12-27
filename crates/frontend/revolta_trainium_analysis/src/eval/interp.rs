@@ -671,7 +671,7 @@ impl<'a> Interpreter<'a> {
     }
 
     /// The tensor index of each element of `rows` in the pattern's row-major order, `None`
-    /// where `oob_mode.skip` drops the element's row.
+    /// where `oob_mode.skip` drops the element's row, or the element past the tensor's end.
     fn dynamic_positions(
         &mut self,
         instr: InstrId,
@@ -702,10 +702,15 @@ impl<'a> Interpreter<'a> {
             };
             let steps = rows.pattern.iter().zip(&local.0).skip(fixed);
             let within: u64 = steps.map(|(&[step, _], i)| step * i).sum();
-            let position = starts[row as usize].map(|start| start + within);
-            if position.is_some_and(|position| position >= size) {
-                return Err(self.index_out_of_bounds(instr, rows, row));
-            }
+            let position = match starts[row as usize].map(|start| start + within) {
+                Some(position) if position >= size => match rows.out_of_bounds {
+                    OutOfBounds::Skip => None,
+                    OutOfBounds::Error => {
+                        return Err(self.index_out_of_bounds(instr, rows, row));
+                    }
+                },
+                position => position,
+            };
             positions.push(position.map(|position| storage.index_at(position)));
         }
         Ok(positions)
