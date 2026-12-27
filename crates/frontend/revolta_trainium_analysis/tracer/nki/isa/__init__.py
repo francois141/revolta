@@ -242,6 +242,15 @@ def _two_sources(dst, srcs, reduce_op, scales=None, **unsupported):
     return {"dst": dst, "src0": srcs[0], "src1": srcs[1], "reduce_op": reduce_op}
 
 
+class Handle:
+    """The instruction a `nisa` call returns. Its `depends_on` orders nothing: an analysis
+    without the dependency sees fewer orderings than the hardware, never more."""
+
+    def depends_on(self, *instructions, kind=None):
+        if not all(isinstance(instruction, Handle) for instruction in instructions):
+            raise KernelError("`depends_on` takes the instructions `nisa` calls return")
+
+
 class _Opcode(Member):
     def __call__(self, *args, **kwargs):
         opcode = self.member_of(NKI_ISA)
@@ -265,10 +274,12 @@ class _Opcode(Member):
             operands[keyword] = value
         cleared = _cleared(operands) if opcode == "tensor_scalar" else None
         if cleared is not None:
-            return self._emit("memset", {"dst": cleared, "value": 0.0})
+            self._emit("memset", {"dst": cleared, "value": 0.0})
+            return Handle()
         for given in _matmul(**operands) if opcode == "nc_matmul" else [operands]:
             self._emit(opcode, given)
         _trace.observe(opcode, operands)
+        return Handle()
 
     def _emit(self, opcode, given):
         """Records `opcode` with each operand in its wire form."""

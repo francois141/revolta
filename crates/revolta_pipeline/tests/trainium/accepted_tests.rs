@@ -99,6 +99,29 @@ fn dynamic_dmas_move_the_rows_their_indices_name() {
     );
 }
 
+// An instruction `nisa` returns takes `depends_on`, which orders nothing more.
+#[test]
+fn instructions_returned_by_nisa_take_dependencies() {
+    let path = common::trainium::fixtures_dir().join("success/instruction_dependencies.py");
+    let call = KernelCall::new(&[("x", &[2, 2])]);
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let outputs = evaluate(&revolta_trainium_analysis::lower_kernel(&kernel).unwrap())
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+    let actual: Vec<_> = outputs.outputs[0]
+        .1
+        .iter()
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    assert_eq!(
+        actual,
+        ["(x[0] * 2)", "(x[1] * 2)", "(x[2] * 2)", "(x[3] * 2)"]
+    );
+}
+
 // Test registers loaded from tiles the kernel computes, as a DMA's row count and start row,
 // and that lowering checks each register holds the integer the trace took.
 #[test]
