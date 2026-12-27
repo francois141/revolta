@@ -331,6 +331,10 @@ impl Parser {
                 let (var, [start, end], body) = self.parse_reduction()?;
                 Ok(SpecExpr::reduce(ReduceOp::Sum, var, start, end, body))
             }
+            "prod" => {
+                let (var, [start, end], body) = self.parse_reduction()?;
+                Ok(SpecExpr::reduce(ReduceOp::Prod, var, start, end, body))
+            }
             "exp" => Ok(self.parse_unary_call()?.exp()),
             "log" => Ok(self.parse_unary_call()?.log()),
             "sqrt" => Ok(self.parse_unary_call()?.sqrt()),

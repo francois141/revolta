@@ -62,10 +62,12 @@ impl Shape {
 }
 
 /// The operator combining a reduction's terms; an enum (not a bool) so the empty-range
-/// identity (`sum` = 0, `max` = -infinity) and future additions stay exhaustively matched.
+/// identity (`sum` = 0, `prod` = 1, `max` = -infinity) and future additions stay exhaustively
+/// matched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReduceOp {
     Sum,
+    Prod,
     Max,
 }
 
@@ -179,8 +181,8 @@ pub enum SpecExpr {
     /// The number of set bits of a 32-bit word, opaque.
     Popc(Box<SpecExpr>),
     /// `op_{var=start}^{end-1} body`, unrolled into `end - start` terms combined by `op`
-    /// (empty-range identity: `0` for `Sum`, `-infinity` for `Max`, as in `ExprArena::max`
-    /// chains). The ends are index expressions over dims and enclosing variables.
+    /// (empty-range identity: `0` for `Sum`, `1` for `Prod`, `-infinity` for `Max`, as in
+    /// `ExprArena::max` chains). The ends are index expressions over dims and enclosing variables.
     Reduce {
         op: ReduceOp,
         var: String,
@@ -916,6 +918,15 @@ fn eval_reduce(
             }
             acc
         }
+        ReduceOp::Prod => {
+            let mut acc = arena.int(1);
+            for i in range {
+                inner.insert(var.to_string(), Bound::Index(i));
+                let term = eval(body, env, &inner, arena, array_ids, memo)?;
+                acc = arena.mul(Type::Real, acc, term);
+            }
+            acc
+        }
         ReduceOp::Max => {
             // Empty range -> -infinity, the same running-max identity
             // `ExprArena::max` already uses for its chains.
@@ -1328,6 +1339,22 @@ mod tests {
     }
 
     #[test]
+    fn a_product_unfolds_each_prefix() {
+        let parsed =
+            crate::parse_spec("dim N; array A[N]; array out[N]; out[i] = prod(k in 0..i, A[k]);")
+                .unwrap();
+        let dims = HashMap::from([("N".to_string(), 3)]);
+        let (env, specs) = crate::instantiate(&parsed, &dims).unwrap();
+        let output = unfold(&specs, &env, 0).unwrap();
+        let (_, elems) = &output.outputs[0];
+        let reads: Vec<usize> = elems
+            .iter()
+            .map(|&(_, id)| input_reads(&output.arena, id))
+            .collect();
+        assert_eq!(reads, [0, 1, 2]);
+    }
+
+    #[test]
     fn a_non_empty_range_below_zero_is_an_error() {
         let body = SpecExpr::reduce(
             ReduceOp::Sum,
@@ -1399,7 +1426,9 @@ mod tests {
         use revolta_expr::symbolic_full::ExprNode;
         match arena.node(id) {
             ExprNode::InputElement { .. } => 1,
-            ExprNode::Add(a, b) => input_reads(arena, *a) + input_reads(arena, *b),
+            ExprNode::Add(a, b) | ExprNode::Mul(a, b) => {
+                input_reads(arena, *a) + input_reads(arena, *b)
+            }
             _ => 0,
         }
     }
