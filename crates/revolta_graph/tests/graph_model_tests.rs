@@ -4,11 +4,11 @@ mod validate;
 use revolta_expr::symbolic_full::{ExprArena, ExprId};
 use revolta_graph::{
     AbortCause, AccessMode, ArrivalOrdering, Attribution, BarrierArrivals, BarrierWait, Column,
-    ContributionKind, EventId, EventKind, ExecContext, Footprint, GenerationCounter,
-    GenerationEvidence, GenerationKind, GraphBuilder, GraphConclusion, Grid, GroupWait,
-    InstructionInfo, Key, MemAccess, OrderingKind, ProgramPoint, Property, PropertyResult,
-    Provenance, Rectangle, Row, Space, StoredValue, SyncObjectKind, Terminal, ThreadIdx,
-    Unresolved, Value, ValueId, Verdict, Witness, check_graph,
+    ConflictKind, ContributionKind, Effect, EventId, EventKind, ExecContext, Footprint,
+    GenerationCounter, GenerationEvidence, GenerationKind, GraphBuilder, GraphConclusion, Grid,
+    GroupWait, InstructionInfo, Key, MemAccess, OrderingKind, OrdinaryAccess, ProgramPoint,
+    Property, PropertyResult, Provenance, Rectangle, Row, Space, StoredValue, SyncObjectKind,
+    Terminal, ThreadIdx, Unresolved, Value, ValueId, Verdict, Witness, check_graph,
 };
 use validate::{GraphDefect, validate_graph};
 
@@ -367,6 +367,80 @@ fn async_effects_stay_out_of_program_order() {
 
     assert_eq!(graph.property(resume, &Key::ASYNC), None);
     assert!(graph.dump().contains("op a0 dma-copy issuer=t0"));
+}
+
+const WAIT: GroupWait = GroupWait {
+    family: "dma",
+    counter: GenerationCounter::None,
+    keep_pending: 0,
+};
+
+fn word(addr: u64, effect: Effect) -> OrdinaryAccess {
+    OrdinaryAccess {
+        space: Space::Shared,
+        footprint: Footprint::Bytes { addr, width: 4 },
+        effect,
+    }
+}
+
+#[test]
+fn collective_issuers_can_observe_the_same_completion_at_different_waits() {
+    let mut b = builder(2);
+    let members = [ThreadIdx(0), ThreadIdx(1)];
+    let copy = b.async_issue(members[0], PC, "copy", "copy");
+    let write = word(0, Effect::Write(StoredValue::Opaque));
+    b.ordinary_async_effect(copy, members[0], write);
+
+    for t in members {
+        b.group_wait(t, PC, WAIT, &[copy]);
+    }
+
+    let op = b.collective_async_issue(members, PC, "tile", "tile");
+    b.ordinary_collective_effect(op, word(0, Effect::Read));
+
+    for t in members {
+        b.group_wait(t, PC, WAIT, &[op]);
+        b.exit(t, PC);
+    }
+
+    let graph = b.finish(Terminal::Completed);
+    assert_eq!(validate_graph(&graph), Ok(()));
+    assert_eq!(check_graph(&graph).conclusion(), GraphConclusion::Verified);
+}
+
+#[test]
+fn collective_completion_does_not_publish_one_issuers_private_history() {
+    let mut b = builder(2);
+    let producer = ThreadIdx(0);
+    let consumer = ThreadIdx(1);
+    let write = Effect::Write(StoredValue::Opaque);
+    let plain = b.ordinary_thread_access(producer, PC, word(0, write));
+
+    let copy = b.async_issue(producer, PC, "copy", "copy");
+    let copied = b.ordinary_async_effect(copy, producer, word(4, write));
+    b.group_wait(producer, PC, WAIT, &[copy]);
+
+    let op = b.collective_async_issue([producer, consumer], PC, "tile", "tile");
+    let effect = b.ordinary_collective_effect(op, word(8, write));
+    b.group_wait(consumer, PC, WAIT, &[op]);
+
+    for addr in [0, 4, 8] {
+        b.ordinary_thread_access(consumer, PC, word(addr, Effect::Read));
+    }
+
+    b.exit(producer, PC);
+    b.exit(consumer, PC);
+    let graph = b.finish(Terminal::Completed);
+    assert_eq!(validate_graph(&graph), Ok(()));
+    assert_eq!(graph.acting_thread(effect), None);
+    assert_eq!(graph.property(effect, &Key::ISSUER), None);
+
+    let report = check_graph(&graph);
+    let races = report.conflicts.violations();
+    assert!(races.iter().all(|r| r.kind == ConflictKind::WriteRead));
+    assert!(races.iter().any(|r| r.earlier == plain));
+    assert!(races.iter().any(|r| r.earlier == copied));
+    assert!(!races.iter().any(|r| r.earlier == effect));
 }
 
 fn defects(graph: &revolta_graph::EventGraph) -> Vec<String> {

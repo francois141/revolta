@@ -291,7 +291,7 @@ impl GraphBuilder {
         self.collective_async_issue([issuer], pc, kind, dump_name)
     }
 
-    pub(crate) fn collective_async_issue(
+    pub fn collective_async_issue(
         &mut self,
         issuers: impl IntoIterator<Item = ThreadIdx>,
         pc: ProgramPoint,

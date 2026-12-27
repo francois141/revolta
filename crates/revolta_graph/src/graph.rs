@@ -124,12 +124,11 @@ impl EventGraph {
         }
     }
 
-    pub(crate) fn single_issue(&self, op: AsyncOpId) -> EventId {
-        let [issue] = &*self.async_ops[op].issues else {
-            unreachable!("expected a single issuer");
-        };
-
-        *issue
+    pub(crate) fn path_targets<'a>(&'a self, event: &'a EventId) -> &'a [EventId] {
+        match self.issue_points(event) {
+            [_] => std::slice::from_ref(event),
+            issues => issues,
+        }
     }
 
     /// Async effects act for their attributed lane, which may differ from the issuer.

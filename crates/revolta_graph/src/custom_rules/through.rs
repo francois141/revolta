@@ -140,7 +140,13 @@ pub(super) fn check(
                 continue;
             };
 
-            outcome.record(runs(order, check, &steps, a, b), a, Some(b));
+            let footprint = graph.footprint(b);
+            let covered = graph
+                .path_targets(&b)
+                .iter()
+                .all(|&target| runs(order, check, &steps, a, target, footprint));
+
+            outcome.record(covered, a, Some(b));
         }
     }
 
@@ -153,9 +159,9 @@ fn runs(
     steps: &[Step],
     source: EventId,
     target: EventId,
+    target_footprint: Option<(Space, Footprint)>,
 ) -> bool {
     let graph = order.graph();
-    let target_footprint = graph.footprint(target);
 
     let source_thread = graph.acting_thread(source);
     let target_thread = graph

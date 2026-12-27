@@ -405,6 +405,55 @@ fn write_then_async_read(fences: impl IntoIterator<Item = Fence>) -> (EventGraph
 }
 
 #[test]
+fn each_collective_issuer_can_have_its_own_fence_path() {
+    for fenced in 1..=2 {
+        let mut b = two_threads();
+        let members = [ThreadIdx(0), ThreadIdx(1)];
+        let rule = Through {
+            via: vec![Placement::OnSecond],
+        };
+        let keys = b.add_check("proxy fence", rule, Scope::Address);
+
+        let write = word(Effect::Write(StoredValue::Opaque));
+        let first = b.ordinary_thread_access(members[0], PC, write);
+        b.label(first, keys.first);
+
+        let published = b.signal(members[0], PC);
+        b.resume(members[1], PC, published);
+
+        for &t in &members[..fenced] {
+            let marker = b.custom_event(t, PC, "fence", "fence");
+            b.label_region(marker, keys.via[0], Region::bytes(Space::Shared, 0, 4));
+        }
+
+        let op = b.collective_async_issue(members, PC, "tile", "tile");
+        let read = b.ordinary_collective_effect(op, word(Effect::Read));
+        b.label(read, keys.second);
+        b.async_complete(op);
+
+        for t in members {
+            b.exit(t, PC);
+        }
+
+        let report = check_graph(&b.finish(Terminal::Completed));
+        assert!(report.conflicts.violations().is_empty());
+
+        if fenced == members.len() {
+            assert_eq!(report.conclusion(), GraphConclusion::Verified);
+        } else {
+            let expected = RuleViolation {
+                check: keys.first.check(),
+                name: "proxy fence".into(),
+                first,
+                second: Some(read),
+            };
+
+            assert_eq!(report.rules.violations(), [expected]);
+        }
+    }
+}
+
+#[test]
 fn a_through_check_needs_a_labeled_fence_covering_the_read() {
     let at = |space, addr| Fence::Limited(Region::bytes(space, addr, 4));
 

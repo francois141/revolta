@@ -2,8 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::happens_before::HappensBefore;
 use crate::{
-    Agreement, EventGraph, EventId, ExecContext, Pairing, Path, Pattern, Placement, Step,
-    ThreadIdx, Value,
+    Agreement, EventGraph, EventId, Pairing, Path, Pattern, Placement, Step, ThreadIdx, Value,
 };
 
 struct Declared<'g> {
@@ -54,10 +53,6 @@ impl<'g> InOrderPairs<'g> {
 
     pub fn ordered(&self, order: &HappensBefore<'_>, x: EventId, b: EventId) -> bool {
         let graph = self.graph;
-        let issue = match graph.event(x).ctx {
-            ExecContext::Async(op) => graph.single_issue(op),
-            ExecContext::Thread(_) | ExecContext::Generation(_) => x,
-        };
 
         self.declarations.iter().any(|d| {
             let (Some(vx), Some(vb)) = (d.firsts.get(&x), d.seconds.get(&b)) else {
@@ -70,7 +65,15 @@ impl<'g> InOrderPairs<'g> {
             };
 
             let through = d.through.as_ref();
-            in_scope && through.is_none_or(|path| path.runs(order, graph, issue, b))
+            in_scope
+                && through.is_none_or(|path| {
+                    graph.issue_points(&x).iter().all(|&issue| {
+                        graph
+                            .path_targets(&b)
+                            .iter()
+                            .all(|&target| path.runs(order, graph, issue, target, b))
+                    })
+                })
         })
     }
 }
@@ -102,7 +105,14 @@ impl<'p> Candidates<'p> {
         Candidates { steps }
     }
 
-    fn runs(&self, order: &HappensBefore<'_>, graph: &EventGraph, a: EventId, b: EventId) -> bool {
+    fn runs(
+        &self,
+        order: &HappensBefore<'_>,
+        graph: &EventGraph,
+        a: EventId,
+        b: EventId,
+        effect: EventId,
+    ) -> bool {
         let mut frontier = vec![a];
 
         for (step, by_thread) in &self.steps {
@@ -122,7 +132,7 @@ impl<'p> Candidates<'p> {
                 }
                 Agreement::WithSecond(key) => {
                     graph.property(e, key).is_some()
-                        && graph.property(e, key) == graph.property(b, key)
+                        && graph.property(e, key) == graph.property(effect, key)
                 }
             };
 
