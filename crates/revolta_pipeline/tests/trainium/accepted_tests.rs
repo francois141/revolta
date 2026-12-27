@@ -207,6 +207,36 @@ fn fori_loop_runs_to_a_register_count_at_rows_of_its_iteration_value() {
     assert_eq!(actual, ["x[2]", "x[3]", "x[6]", "x[7]", "x[8]", "x[9]"]);
 }
 
+// Test the `log`, `sign` and `silu_dx` activations, `silu_dx` the derivative of `silu`.
+#[test]
+fn log_sign_and_silu_dx_activations_apply_their_functions() {
+    let path = common::trainium::fixtures_dir().join("success/log_sign_silu_dx.py");
+    let call = KernelCall::new(&[("x", &[1, 1])]);
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let outputs = evaluate(&lowered)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+
+    let actual: Vec<_> = outputs
+        .outputs
+        .iter()
+        .flat_map(|(_, elements)| elements)
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            "log(x[0])",
+            "sign(x[0])",
+            "((1 / (1 + exp((-x[0])))) * (1 + (x[0] * (1 - (1 / (1 + exp((-x[0]))))))))",
+        ]
+    );
+}
+
 // Test that a `double_row` matmul adds the products of its partitions and of both its rows, and
 // that `dma_compute` adds its two sources.
 #[test]

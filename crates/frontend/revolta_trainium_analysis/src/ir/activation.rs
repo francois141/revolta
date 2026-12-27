@@ -23,11 +23,15 @@ pub enum ActivationFunc {
     Reciprocal,
     /// `x * sigmoid(x)`: SiLU, nkilib's mlp gate.
     Silu,
+    /// The derivative of `silu`: `sigmoid(x) * (1 + x * (1 - sigmoid(x)))`.
+    SiluDx,
+    Log,
+    Sign,
 }
 
 impl ActivationFunc {
     /// The functions `activation`'s `op` can name.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::Sigmoid,
         Self::Relu,
         Self::Square,
@@ -38,6 +42,9 @@ impl ActivationFunc {
         Self::Abs,
         Self::Reciprocal,
         Self::Silu,
+        Self::SiluDx,
+        Self::Log,
+        Self::Sign,
     ];
 
     /// Its `nki.language` member: `nl.sigmoid` is `sigmoid`.
@@ -53,6 +60,9 @@ impl ActivationFunc {
             Self::Abs => "abs",
             Self::Reciprocal => "reciprocal",
             Self::Silu => "silu",
+            Self::SiluDx => "silu_dx",
+            Self::Log => "log",
+            Self::Sign => "sign",
         }
     }
 }

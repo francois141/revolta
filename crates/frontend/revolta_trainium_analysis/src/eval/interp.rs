@@ -722,6 +722,16 @@ impl<'a> Interpreter<'a> {
             ActivationFunc::Sqrt => self.arena.sqrt(Type::Real, x),
             ActivationFunc::Abs => self.arena.abs(Type::Real, x),
             ActivationFunc::Reciprocal => self.arena.rcp(Type::Real, x),
+            ActivationFunc::SiluDx => {
+                let sigmoid = self.arena.sigmoid(Type::Real, x);
+                let one = self.arena.int(1);
+                let complement = self.arena.sub(Type::Real, one, sigmoid);
+                let scaled = self.arena.mul(Type::Real, x, complement);
+                let factor = self.arena.add(Type::Real, one, scaled);
+                self.arena.mul(Type::Real, sigmoid, factor)
+            }
+            ActivationFunc::Log => self.arena.log(Type::Real, x),
+            ActivationFunc::Sign => self.arena.sign(Type::Real, x),
         }
     }
 
