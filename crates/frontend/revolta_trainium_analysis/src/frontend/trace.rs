@@ -131,6 +131,7 @@ impl Tracer {
 fn request(file: &Path, search_path: &[PathBuf], kernel: &str, call: &KernelCall) -> Json {
     let constant = |constant: &Constant| match *constant {
         Constant::Int(value) => json!(value),
+        Constant::Float(value) => json!(value.get()),
         Constant::Ints(values) => json!(values),
         Constant::Bool(value) => json!(value),
     };

@@ -141,6 +141,7 @@ impl NcVersion {
 #[derive(Debug, Clone, Copy)]
 pub enum Constant<'a> {
     Int(i64),
+    Float(Scalar),
     /// A tuple of integers, e.g. `(3, 4)`.
     Ints(&'a [i64]),
     Bool(bool),
@@ -150,6 +151,7 @@ impl Constant<'_> {
     fn value(self) -> Value {
         match self {
             Self::Int(value) => Value::Int(value),
+            Self::Float(value) => Value::Float(value),
             Self::Ints(values) => Value::Tuple(values.iter().copied().map(Value::Int).collect()),
             Self::Bool(value) => Value::Bool(value),
         }

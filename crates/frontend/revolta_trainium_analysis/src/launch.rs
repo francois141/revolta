@@ -7,7 +7,7 @@
 //!   "kernel": "attn_fwd",
 //!   "shapes": {"q": [128, 128], "k": [128, 128], "v": [128, 128]},
 //!   "dtypes": {"q": "bfloat16"},
-//!   "constants": {"pool_size": 2, "shape2D": [3, 4], "causal": true},
+//!   "constants": {"pool_size": 2, "shape2D": [3, 4], "causal": true, "scale": 0.125},
 //!   "contents": {"idx": [0, 2, 1]},
 //!   "tile_sizes": {"pmax": 64},
 //!   "nc_version": 3,
@@ -35,7 +35,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::eval::{OrderingPolicy, WriteAfterWrite};
-use crate::frontend::ast::Kernel;
+use crate::frontend::ast::{Kernel, Scalar};
 use crate::frontend::error::ParseError;
 use crate::frontend::parse::{
     Constant, KernelCall, NcVersion, TileSizes, asserted_shapes, parse_kernel_for_call,
@@ -124,7 +124,14 @@ impl std::error::Error for LoadError {}
 pub enum Argument {
     Bool(bool),
     Int(i64),
+    #[serde(deserialize_with = "number")]
+    Float(Scalar),
     Ints(Vec<i64>),
+}
+
+fn number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Scalar, D::Error> {
+    let value = f64::deserialize(deserializer)?;
+    Scalar::new(value).ok_or_else(|| serde::de::Error::custom("a float argument must be a number"))
 }
 
 impl Argument {
@@ -132,6 +139,7 @@ impl Argument {
         match self {
             Argument::Bool(value) => Constant::Bool(*value),
             Argument::Int(value) => Constant::Int(*value),
+            Argument::Float(value) => Constant::Float(*value),
             Argument::Ints(values) => Constant::Ints(values),
         }
     }
@@ -308,7 +316,7 @@ mod tests {
     fn reads_the_documented_example() {
         let launch: Value = serde_json::from_str(
             r#"{"shapes": {"q": [128, 128]}, "dtypes": {"q": "bfloat16"},
-                "constants": {"pool_size": 2, "shape2D": [3, 4], "causal": true},
+                "constants": {"pool_size": 2, "shape2D": [3, 4], "causal": true, "scale": 0.125},
                 "contents": {"idx": [0, 2, 1]}, "tile_sizes": {"pmax": 64}, "nc_version": 4}"#,
         )
         .unwrap();
@@ -324,6 +332,10 @@ mod tests {
             [
                 ("causal".to_string(), Argument::Bool(true)),
                 ("pool_size".to_string(), Argument::Int(2)),
+                (
+                    "scale".to_string(),
+                    Argument::Float(Scalar::new(0.125).unwrap())
+                ),
                 ("shape2D".to_string(), Argument::Ints(vec![3, 4])),
             ]
         );
