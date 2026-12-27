@@ -27,13 +27,13 @@ use crate::ir::{BinOp, InstrId, LoweredInstr, MemSpace, Operand, ShflMode, Unary
 use revolta_expr::symbolic_full::{ExprId, Type, Width};
 
 /// A dense matrix of expressions being assembled from lane fragments.
-struct Grid {
+pub(super) struct Grid {
     cols: usize,
     cells: Vec<Option<ExprId>>,
 }
 
 impl Grid {
-    fn new(rows: usize, cols: usize) -> Self {
+    pub(super) fn new(rows: usize, cols: usize) -> Self {
         Self {
             cols,
             cells: vec![None; rows * cols],
@@ -44,7 +44,7 @@ impl Grid {
         self.cells[row as usize * self.cols + col as usize] = Some(e);
     }
 
-    fn get(&self, row: u32, col: u32, pc: InstrId) -> EvalResult<ExprId> {
+    pub(super) fn get(&self, row: u32, col: u32, pc: InstrId) -> EvalResult<ExprId> {
         self.cells[row as usize * self.cols + col as usize].ok_or_else(|| EvalError::Unsupported {
             pc,
             what: format!("incomplete fragment mapping at ({}, {})", row, col),
@@ -1493,7 +1493,7 @@ impl Interpreter<'_> {
     }
 
     /// Place one lane's packed-f16 fragment registers into a matrix grid.
-    fn gather_f16_fragment(
+    pub(super) fn gather_f16_fragment(
         &mut self,
         pc: InstrId,
         m: ThreadId,
@@ -1530,7 +1530,7 @@ impl Interpreter<'_> {
         Ok(())
     }
 
-    fn gather_byte_fragment(
+    pub(super) fn gather_byte_fragment(
         &mut self,
         pc: InstrId,
         m: ThreadId,

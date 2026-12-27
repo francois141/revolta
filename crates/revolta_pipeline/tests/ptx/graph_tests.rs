@@ -11,10 +11,10 @@ use crate::common;
 
 use revolta_equivalence::{EquivCheckOptions, EquivOutcome, check_output_equivalence};
 use revolta_graph::{
-    AccessMode, ArrivalOrdering, AsyncOpId, BlockedOn, CollectiveSide, Column, ContributionKind,
-    Delta, EventGraph, EventId, EventKind, ExecContext, Footprint, GenerationCounter,
-    GenerationKind, Key, Rectangle, Region, Row, Scope, Space, SyncObjectKind, Terminal, ThreadIdx,
-    Value,
+    AccessMode, ArrivalOrdering, AsyncOpId, Attribution, BlockedOn, CollectiveSide, Column,
+    ContributionKind, Delta, EventGraph, EventId, EventKind, ExecContext, Footprint,
+    GenerationCounter, GenerationKind, Key, Rectangle, Region, Row, Scope, Space, SyncObjectKind,
+    Terminal, ThreadIdx, Value,
 };
 use revolta_ptx_analysis::annotations::{
     ARRIVED, BULK_WAIT_SCOPE, COMPLETED_PHASES, EXPECTED_ARRIVALS, FENCE, FENCE_SPACE,
@@ -852,4 +852,33 @@ fn racy_accesses_are_recorded_without_a_verdict() {
     assert_eq!(writers.len(), 2);
     assert_ne!(writers[0].0, writers[1].0);
     assert!(writers[0].1.overlaps(&writers[1].1));
+}
+
+#[test]
+fn wgmma_records_one_shared_tile_for_all_128_issuers() {
+    let result = run(
+        &ptx!(parse "success/wgmma_mbarrier"),
+        PtxAnalysisConfig::new((128, 1, 1)),
+    );
+    let graph = &result.graph;
+    assert_eq!(graph.async_ops().len(), 1);
+    let (id, op) = graph.async_ops().iter().next().unwrap();
+
+    assert_eq!(op.kind, "wgmma.mma_async");
+    assert_eq!(graph.issuer(id), None);
+    assert_effect_proxy(graph, id, "async");
+    let issuers: HashSet<_> = op
+        .issues
+        .iter()
+        .map(|&e| graph.thread_of(e).unwrap())
+        .collect();
+    assert_eq!(issuers, (0..128).map(ThreadIdx).collect());
+
+    assert_eq!(op.effects.len(), 16);
+    for &effect in &op.effects {
+        assert_eq!(graph.access(effect).attributed, Attribution::AllIssuers);
+    }
+
+    assert!(op.completion.is_some());
+    assert_eq!(op.tracking.len(), 4);
 }

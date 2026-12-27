@@ -1,0 +1,41 @@
+.version 8.0
+.target sm_90a
+.address_size 64
+
+.visible .entry k(.param .u64 out)
+{
+    .reg .b32 %tid, %addr, %a<4>;
+    .reg .b16 %one;
+    .reg .b64 %b, %out;
+    .reg .pred %first, %accumulate;
+    .reg .f32 %d<4>;
+    .shared .align 16 .b8 tile[256];
+
+    mov.u32 %tid, %tid.x;
+    mov.u32 %addr, tile;
+    add.u32 %addr, %addr, %tid;
+    mov.b16 %one, 0x38;
+    st.shared.b8 [%addr], %one;
+    st.shared.b8 [%addr+128], %one;
+    fence.proxy.async.shared::cta;
+    bar.sync 0;
+
+    mov.b32 %a0, 0x38383838;
+    mov.b32 %a1, 0x38383838;
+    mov.b32 %a2, 0x38383838;
+    mov.b32 %a3, 0x38383838;
+    mov.u64 %b, tile;
+    shr.u64 %b, %b, 4;
+    or.b64 %b, %b, 0x80000;
+    setp.ne.u32 %accumulate, %tid, %tid;
+
+    wgmma.fence.sync.aligned;
+    wgmma.mma_async.sync.aligned.m64n8k32.f32.e4m3.e4m3 {%d0, %d1, %d2, %d3}, {%a0, %a1, %a2, %a3}, %b, %accumulate, 1, 1;
+    wgmma.commit_group.sync.aligned;
+    wgmma.wait_group.sync.aligned 0;
+
+    setp.eq.u32 %first, %tid, 0;
+    ld.param.u64 %out, [out];
+    @%first st.global.f32 [%out], %d0;
+    ret;
+}

@@ -3058,3 +3058,47 @@ fn wgmma_multiplies_two_shared_f16_tiles() {
     let result = run_kernel(&module, None, config).unwrap();
     assert_eq!(display_output(&result, "out", 0), "16");
 }
+
+#[test]
+fn wgmma_multiplies_register_and_shared_e4m3_tiles() {
+    let mut config = out_only_config(4, 1);
+    config.block_dim = (128, 1, 1);
+
+    let module = ptx!(parse "success/wgmma_register_e4m3");
+    let result = run_kernel(&module, None, config).unwrap();
+    assert_eq!(display_output(&result, "out", 0), "32");
+}
+
+#[test]
+fn wgmma_accepts_a_producer_fence_or_each_consumers_own_fence() {
+    let source = ptx!("success/wgmma_mbarrier");
+    let fence = "fence.proxy.async.shared::cta;";
+    let consumers = source
+        .replace(fence, "")
+        .replace("MULTIPLY:", &format!("MULTIPLY:\n    {fence}"));
+
+    for kernel in [source, consumers] {
+        run_kernel(&parse(&kernel), None, PtxAnalysisConfig::new((128, 1, 1))).unwrap();
+    }
+}
+
+#[test]
+fn wgmma_accepts_a_counted_barrier_for_its_warpgroup() {
+    let source = ptx!("success/wgmma_mbarrier");
+    let (setup, body) = source.split_once("mov.u32 %bar, mbar;").unwrap();
+    let (_, fill) = body.split_once("bar.sync 0;").unwrap();
+    let (fill, _) = fill.split_once("mbarrier.arrive").unwrap();
+    let (_, multiply) = body.split_once("MULTIPLY:").unwrap();
+
+    let kernel = format!(
+        "{setup}
+         setp.ge.u32 %ready, %tid, 128;
+         @%ready ret;
+         {fill}
+         WAIT:
+         bar.sync 1, 128;
+         {multiply}"
+    );
+
+    run_kernel(&parse(&kernel), None, PtxAnalysisConfig::new((256, 1, 1))).unwrap();
+}

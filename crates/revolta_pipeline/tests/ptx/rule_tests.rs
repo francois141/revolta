@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use revolta_graph::{AccessMode, EventId, EventKind, RuleViolation, Scope, Space, Value};
+use revolta_graph::{AccessMode, EventId, EventKind, Key, RuleViolation, Scope, Space, Value};
 use revolta_ptx_analysis::PtxAnalysisConfig;
 use revolta_ptx_analysis::annotations::TMEM_COLS;
 
@@ -197,4 +197,29 @@ fn test_tcgen05_allocation_never_freed_is_rejected() {
         assert_eq!(graph.check(v.check).scope, Scope::Resource(v.first));
         assert_eq!(graph.property(v.first, &TMEM_COLS), Some(Value::Int(32)));
     }
+}
+
+#[test]
+fn wgmma_requires_a_proxy_fence_path_to_every_consumer() {
+    let fence = "fence.proxy.async.shared::cta;";
+    let skip_last = format!(
+        "MULTIPLY:
+         setp.ne.u32 %ready, %tid, 127;
+         @%ready {fence}"
+    );
+    let source = ptx!("success/wgmma_mbarrier")
+        .replace(fence, "")
+        .replace("MULTIPLY:", &skip_last);
+
+    let config = PtxAnalysisConfig::new((128, 1, 1));
+    let (checked, vs) = violations(&parse(&source), config, "proxy fence");
+
+    assert!(checked.report.conflicts.violations().is_empty());
+    let graph = &checked.analysis.graph;
+    let read = vs[0].second.expect("WGMMA shared read");
+    assert_eq!(side(graph, vs[0].first), Side::plain(0, AccessMode::Write));
+    assert_eq!(
+        graph.property(read, &Key::ASYNC),
+        Some(Value::text("wgmma.mma_async"))
+    );
 }

@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use revolta_graph::{AccessMode, Space};
+use revolta_graph::{AccessMode, Key, Space, Value};
 use revolta_graph::{ByteLocation, ConflictKind, Location};
 use revolta_ptx_analysis::{
     ArrayDef, ArrayKind, FieldValue, ParamValue, PtxAnalysisConfig, StructField, TensorElemType,
@@ -785,4 +785,45 @@ fn reductions_with_different_operations_or_signedness_do_not_commute() {
                 && w.later == Side::plain(1, Write)
         });
     }
+}
+
+#[test]
+fn wgmma_races_if_only_the_first_thread_observes_the_write() {
+    let source =
+        ptx!("success/wgmma_mbarrier").replace("@!%writer bra WAIT;", "@!%writer bra MULTIPLY;");
+    let checked = check(&parse(&source), None, PtxAnalysisConfig::new((128, 1, 1)));
+    let graph = &checked.analysis.graph;
+
+    let races = checked.report.conflicts.violations();
+    assert!(
+        races.iter().any(|race| {
+            race.kind == ConflictKind::WriteRead
+                && race.location.space() == Space::Shared
+                && side(graph, race.earlier) == Side::plain(0, Write)
+                && graph.property(race.later, &Key::ASYNC) == Some(Value::text("wgmma.mma_async"))
+        }),
+        "{races:?}"
+    );
+}
+
+#[test]
+fn wgmma_races_with_tile_reuse_before_wait_group() {
+    let wait = "wgmma.wait_group.sync.aligned 0;";
+    let source = ptx!("success/wgmma_mbarrier")
+        .replace(wait, "")
+        .replace("ret;", &format!("{wait}\n    ret;"));
+
+    let checked = check(&parse(&source), None, PtxAnalysisConfig::new((128, 1, 1)));
+    let graph = &checked.analysis.graph;
+    let races = checked.report.conflicts.violations();
+
+    assert!(
+        races.iter().any(|race| {
+            race.kind == ConflictKind::ReadWrite
+                && race.location.space() == Space::Shared
+                && graph.property(race.earlier, &Key::ASYNC) == Some(Value::text("wgmma.mma_async"))
+                && side(graph, race.later) == Side::plain(127, Write)
+        }),
+        "{races:?}"
+    );
 }
