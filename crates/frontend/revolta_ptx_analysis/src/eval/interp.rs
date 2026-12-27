@@ -1777,6 +1777,16 @@ impl<'p> Interpreter<'p> {
                 return Ok(());
             }
 
+            LoweredInstr::WgmmaFence
+            | LoweredInstr::WgmmaMmaAsync { .. }
+            | LoweredInstr::WgmmaCommitGroup
+            | LoweredInstr::WgmmaWaitGroup { .. } => {
+                return Err(EvalError::Unsupported {
+                    pc,
+                    what: "WGMMA execution is not modeled".into(),
+                });
+            }
+
             // Tensor-core operations synchronize the full warp.
             LoweredInstr::Ldmatrix { .. }
             | LoweredInstr::Movmatrix { .. }

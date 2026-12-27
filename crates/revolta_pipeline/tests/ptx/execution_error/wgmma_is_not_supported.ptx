@@ -3,8 +3,7 @@
 .address_size 64
 
 // `shf` writes accumulator %d0 of a pending wgmma.mma_async before the
-// wgmma.wait_group that releases it, undefined behavior that Revolta used to
-// verify. Revolta does not support wgmma at the moment, so it rejects the kernel.
+// wgmma.wait_group that releases it. This is undefined behavior.
 .visible .entry k(
     .param .u64 k_param_0
 )

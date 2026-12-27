@@ -899,24 +899,17 @@ fn test_activemask_is_not_implemented() {
     }
 }
 
-/// Revolta does not support wgmma at the moment: this kernel, whose `shf` overwrites a pending
-/// accumulator, is rejected at its first wgmma instruction.
 #[test]
-fn test_wgmma_is_not_supported() {
+fn test_wgmma_execution_is_unsupported() {
     let module = parse(&ptx!("execution_error/wgmma_is_not_supported"));
-    match run_kernel(&module, None, PtxAnalysisConfig::new((128, 1, 1))) {
-        Err(AnalysisError::Lower(LowerError::UnsupportedInstruction {
-            instruction,
-            reason,
-        })) => {
-            assert_eq!(instruction, "wgmma.fence");
-            assert_eq!(
-                reason.as_deref(),
-                Some("wgmma is not supported by Revolta at the moment")
-            );
-        }
-        other => panic!("expected unsupported, got {other:?}"),
-    }
+    let mut config = PtxAnalysisConfig::new((128, 1, 1));
+    config.params.push(ParamValue::Int(0));
+
+    assert!(matches!(
+        run_kernel(&module, None, config),
+        Err(AnalysisError::Eval(EvalError::Unsupported { what, .. }))
+            if what == "WGMMA execution is not modeled"
+    ));
 }
 
 /// `mbarrier.init`/`inval`/`test_wait`/`try_wait` take only `.shared{::cta}`

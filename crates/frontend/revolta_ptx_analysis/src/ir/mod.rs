@@ -69,6 +69,12 @@ impl Operand {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WgmmaA {
+    Desc(Operand),
+    Regs([RegId; 4]),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BulkWaitScope {
     SourceReads,
@@ -823,6 +829,35 @@ pub enum LoweredInstr {
         src_c: Vec<RegId>,
     },
 
+    /// Orders prior register accesses before WGMMA, without fencing shared memory.
+    WgmmaFence,
+
+    /// Seals this warpgroup's uncommitted operations, including an empty group.
+    WgmmaCommitGroup,
+
+    /// Waits for all but the newest `pending` committed groups.
+    #[expect(
+        dead_code,
+        reason = "execution rejects WGMMA before reading its operands"
+    )]
+    WgmmaWaitGroup { pending: u32 },
+
+    /// Dense 64-by-N MMA. FP16 takes K = 16 and E4M3 takes K = 32.
+    #[expect(
+        dead_code,
+        reason = "execution rejects WGMMA before reading its operands"
+    )]
+    WgmmaMmaAsync {
+        n: u32,
+        ty: ScalarType,
+        dst: Vec<RegId>,
+        a: WgmmaA,
+        b_desc: Operand,
+        enable_input_d: Operand,
+        trans_a: bool,
+        trans_b: bool,
+    },
+
     // =========================================================================
     // TensorCore 5th Generation - Tensor Memory Allocation (PTX ISA 9.7.17.7)
     // =========================================================================
@@ -1224,6 +1259,10 @@ define_instr_kinds!(
     WmmaLoad,
     WmmaStore,
     WmmaMma,
+    WgmmaFence,
+    WgmmaCommitGroup,
+    WgmmaWaitGroup,
+    WgmmaMmaAsync,
     Tcgen05Alloc,
     Tcgen05Dealloc,
     Tcgen05RelinquishAllocPermit,
