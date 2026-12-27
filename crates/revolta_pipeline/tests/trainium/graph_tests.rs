@@ -21,7 +21,8 @@ use revolta_graph::{GraphConclusion, GraphReport, check_graph};
 use revolta_trainium_analysis::frontend::parse::{Constant, KernelCall, TileSizes};
 use revolta_trainium_analysis::{
     Execution, InstrId, LoweredKernel, NoReorder, OrderingPolicy, OutOfBandDmas, PlacedTiles,
-    Reductions, Reordering, WriteAfterWrite, evaluate, footprints, lower_kernel, record_graph,
+    Reductions, Reordering, WriteAfterWrite, evaluate, evaluate_resolving, footprints,
+    lower_kernel, record_graph,
 };
 
 /// Each parameter's name and shape.
@@ -177,6 +178,33 @@ fn nki_cores_sharing_a_tensor_race_without_a_core_barrier() {
         conflicts(&graph, &report),
         BTreeSet::from([(1, 4, WriteRead)])
     );
+}
+
+// Test that two cores' DMAs at a run-time row touch only the elements the run moved: each
+// core's column of the shared output, which no other core writes.
+#[test]
+fn nki_dynamic_dmas_of_two_cores_touch_only_the_elements_they_move() {
+    let path = fixtures_dir().join("success/dynamic_columns.py");
+    let call = KernelCall {
+        contents: &[("start", &[1])],
+        ..KernelCall::new(&[("x", &[4, 2]), ("start", &[1, 1])])
+    };
+    let two = std::num::NonZeroU32::new(2).unwrap();
+    let kernel = tracer()
+        .trace_cores(&path, &[], "kernel", &call, two)
+        .unwrap();
+    let lowered = lower_kernel(&kernel).unwrap();
+
+    let static_graph = record(&lowered, OrderingPolicy::BASELINE);
+    assert_eq!(
+        check_graph(&static_graph).conclusion(),
+        GraphConclusion::Rejected
+    );
+
+    let (outputs, resolved) = evaluate_resolving(&lowered);
+    let execution = Execution::resolving(&outputs, resolved);
+    let graph = record_graph(&lowered, OrderingPolicy::BASELINE, &execution);
+    assert_eq!(check_graph(&graph).conclusion(), GraphConclusion::Verified);
 }
 
 // Test that kernels whose every reuse of a location is read or rewritten in order verify:

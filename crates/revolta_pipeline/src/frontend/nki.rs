@@ -4,7 +4,7 @@ use revolta_common::logging::info;
 use revolta_common::timing::timed;
 use revolta_trainium_analysis::frontend::parse::jit_functions;
 use revolta_trainium_analysis::{
-    Execution, TrainiumAnalysisConfig, evaluate, lower_kernel, record_graph,
+    Execution, TrainiumAnalysisConfig, evaluate_resolving, lower_kernel, record_graph,
 };
 use std::path::Path;
 
@@ -39,8 +39,9 @@ pub(super) fn execute(
         let lowered_kernel = lower_kernel(&parsed_kernel)
             .map_err(|e| FrontendError::Analysis(format!("lowering failed: {e}")))?;
 
-        let outputs = evaluate(&lowered_kernel);
-        let graph = record_graph(&lowered_kernel, config.policy, &Execution::of(&outputs));
+        let (outputs, resolved) = evaluate_resolving(&lowered_kernel);
+        let execution = Execution::resolving(&outputs, resolved);
+        let graph = record_graph(&lowered_kernel, config.policy, &execution);
 
         Ok((outputs, graph))
     });

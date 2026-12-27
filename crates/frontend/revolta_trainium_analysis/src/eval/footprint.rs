@@ -12,6 +12,7 @@ use crate::ir::{
 };
 
 use super::alias;
+use super::interp::DynamicAccesses;
 
 /// The bytes between consecutive partitions of a placed tile's location: more than any
 /// partition holds, so `partition * PARTITION_STRIDE + byte` never wraps into the next.
@@ -61,9 +62,28 @@ pub struct Access {
 
 /// Each instruction's accesses: its reads in operand order, then its writes.
 pub fn footprints(kernel: &LoweredKernel) -> IdVec<InstrId, Vec<Access>> {
-    kernel
-        .instructions
-        .map_refs(|_, instruction| accesses(kernel, instruction))
+    footprints_resolving(kernel, &DynamicAccesses::default())
+}
+
+/// `footprints`, a dynamic DMA `resolved` holds touching only the HBM elements it moved.
+pub fn footprints_resolving(
+    kernel: &LoweredKernel,
+    resolved: &DynamicAccesses,
+) -> IdVec<InstrId, Vec<Access>> {
+    kernel.instructions.map_refs(|instr, instruction| {
+        let mut accesses = accesses(kernel, instruction);
+        let rows = match instruction {
+            LoweredInstr::DmaGather { rows, .. } | LoweredInstr::DmaScatter { rows, .. } => rows,
+            _ => return accesses,
+        };
+        if let Some(moved) = resolved.0.get(&instr) {
+            let hbm = rows.tensor.tensor;
+            for access in accesses.iter_mut().filter(|access| access.tensor == hbm) {
+                *access = element_runs(kernel, access.mode, hbm, moved);
+            }
+        }
+        accesses
+    })
 }
 
 fn accesses(kernel: &LoweredKernel, instruction: &LoweredInstr) -> Vec<Access> {
@@ -275,9 +295,38 @@ fn accumulator(op: ElementOp) -> Option<ArithOp> {
     }
 }
 
+fn element_runs(kernel: &LoweredKernel, mode: Mode, tensor: TensorId, moved: &[Index]) -> Access {
+    let shape = &kernel.tensors[tensor].shape;
+    let starts = moved
+        .iter()
+        .map(|index| {
+            let offset = shape.offset(index);
+            offset..offset + 1
+        })
+        .collect();
+    Access {
+        mode,
+        tensor,
+        location: Location::Elements(tensor),
+        runs: merged(starts),
+    }
+}
+
+fn merged(mut starts: Vec<Range<u64>>) -> Vec<Range<u64>> {
+    starts.sort_by_key(|run| run.start);
+    let mut runs: Vec<Range<u64>> = Vec::new();
+    for run in starts {
+        match runs.last_mut() {
+            Some(last) if run.start <= last.end => last.end = last.end.max(run.end),
+            _ => runs.push(run),
+        }
+    }
+    runs
+}
+
 fn footprint(kernel: &LoweredKernel, mode: Mode, region: &TensorRegion) -> Access {
     let tensor = &kernel.tensors[region.tensor];
-    let (location, mut starts): (Location, Vec<Range<u64>>) = match tensor.address {
+    let (location, starts): (Location, Vec<Range<u64>>) = match tensor.address {
         Some(address) => (
             Location::Placed(tensor.memory),
             elements(region)
@@ -299,19 +348,11 @@ fn footprint(kernel: &LoweredKernel, mode: Mode, region: &TensorRegion) -> Acces
                 .collect(),
         ),
     };
-    starts.sort_by_key(|run| run.start);
-    let mut runs: Vec<Range<u64>> = Vec::new();
-    for run in starts {
-        match runs.last_mut() {
-            Some(last) if run.start <= last.end => last.end = last.end.max(run.end),
-            _ => runs.push(run),
-        }
-    }
     Access {
         mode,
         tensor: region.tensor,
         location,
-        runs,
+        runs: merged(starts),
     }
 }
 

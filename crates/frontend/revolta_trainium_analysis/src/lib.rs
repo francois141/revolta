@@ -9,9 +9,9 @@ mod launch;
 mod lower;
 
 pub use eval::{
-    Access, EvalError, Execution, Location, Mode, NoReorder, OrderingPolicy, OutOfBandDmas,
-    PARTITION_STRIDE, PlacedTiles, Reducer, Reductions, WriteAfterWrite, evaluate,
-    evaluate_sharing_aliases, footprints, record_graph,
+    Access, DynamicAccesses, EvalError, Execution, Location, Mode, NoReorder, OrderingPolicy,
+    OutOfBandDmas, PARTITION_STRIDE, PlacedTiles, Reducer, Reductions, WriteAfterWrite, evaluate,
+    evaluate_resolving, evaluate_sharing_aliases, footprints, footprints_resolving, record_graph,
 };
 pub use ir::{
     ActivationFunc, ArithOp, CoreId, Descriptors, ElementOp, Index, Initial, InstrId, IntegerOp,

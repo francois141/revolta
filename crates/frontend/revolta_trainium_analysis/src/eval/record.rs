@@ -18,7 +18,8 @@ use crate::ir::{
 };
 
 use super::EvalError;
-use super::footprint::{Access, Location, Mode, Reducer, footprints};
+use super::footprint::{Access, Location, Mode, Reducer, footprints_resolving};
+use super::interp::DynamicAccesses;
 
 /// Which pairs of instructions the Neuron compiler is taken to order. The docs say only that
 /// it synchronizes "based on data dependencies", so a policy is a choice among readings.
@@ -155,18 +156,30 @@ impl OrderingPolicy {
 
 /// How the kernel's program-order run (`evaluate`) ended. The graph's trace ends the same
 /// way: an aborted run's stops at the instruction that failed, as PTX's and AMD's do.
+/// The elements a dynamic DMA moved narrow its footprint when the run resolved them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Execution {
+pub struct Execution {
+    end: End,
+    resolved: DynamicAccesses,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum End {
     Completed,
     Aborted(EvalError),
 }
 
 impl Execution {
     pub fn of<T>(run: &Result<T, EvalError>) -> Execution {
-        match run {
-            Ok(_) => Execution::Completed,
-            Err(error) => Execution::Aborted(error.clone()),
-        }
+        Self::resolving(run, DynamicAccesses::default())
+    }
+
+    pub fn resolving<T>(run: &Result<T, EvalError>, resolved: DynamicAccesses) -> Execution {
+        let end = match run {
+            Ok(_) => End::Completed,
+            Err(error) => End::Aborted(error.clone()),
+        };
+        Execution { end, resolved }
     }
 }
 
@@ -180,7 +193,7 @@ pub fn record_graph(
     policy: OrderingPolicy,
     execution: &Execution,
 ) -> EventGraph {
-    let accesses = footprints(kernel);
+    let accesses = footprints_resolving(kernel, &execution.resolved);
     let instructions = kernel.instructions.len() as u32;
     let provenance = Provenance {
         kernel: kernel.name.clone(),
@@ -269,7 +282,7 @@ pub fn record_graph(
                 }
             }
         }
-        if let Execution::Aborted(error) = execution
+        if let End::Aborted(error) = &execution.end
             && error.instr() == Some(instr)
         {
             return graph.finish(Terminal::Aborted {
@@ -317,9 +330,9 @@ pub fn record_graph(
         debug_assert_eq!(signal, instr);
         graph.exit(thread, pc);
     }
-    let terminal = match execution {
-        Execution::Completed => Terminal::Completed,
-        Execution::Aborted(error) => Terminal::Aborted {
+    let terminal = match &execution.end {
+        End::Completed => Terminal::Completed,
+        End::Aborted(error) => Terminal::Aborted {
             thread: None,
             pc: None,
             cause: AbortCause::Error,

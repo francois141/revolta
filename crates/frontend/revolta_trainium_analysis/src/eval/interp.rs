@@ -24,14 +24,26 @@ use super::tensor::TensorState;
 /// output reaches it (as PTX's), since a kernel may evict a whole tile and refill its gaps;
 /// so is an element of a returned tensor that nothing wrote.
 pub fn evaluate(kernel: &LoweredKernel) -> Result<FullOutputs, EvalError> {
+    run(kernel, AliasReads::Reject).0
+}
+
+/// `evaluate`, and the elements each dynamic DMA it ran moved to or from HBM.
+pub fn evaluate_resolving(
+    kernel: &LoweredKernel,
+) -> (Result<FullOutputs, EvalError>, DynamicAccesses) {
     run(kernel, AliasReads::Reject)
 }
+
+/// The HBM elements each dynamic DMA of a run moved, by instruction: its rows as the run's
+/// indices placed them, a subset of the whole tensor its static footprint covers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DynamicAccesses(pub(super) HashMap<InstrId, Vec<Index>>);
 
 /// `evaluate`, but a read through a placed tile of bytes another tile wrote, element for
 /// element, sees that value, as the shared memory does: a kernel whose allocator overlaps
 /// two live tiles runs to the outputs the hardware would give, for a spec to refute.
 pub fn evaluate_sharing_aliases(kernel: &LoweredKernel) -> Result<FullOutputs, EvalError> {
-    run(kernel, AliasReads::Shared)
+    run(kernel, AliasReads::Shared).0
 }
 
 /// What a read through a placed tile sees of bytes a write through another tile covered.
@@ -44,23 +56,37 @@ enum AliasReads {
     Shared,
 }
 
-fn run(kernel: &LoweredKernel, alias_reads: AliasReads) -> Result<FullOutputs, EvalError> {
+fn run(
+    kernel: &LoweredKernel,
+    alias_reads: AliasReads,
+) -> (Result<FullOutputs, EvalError>, DynamicAccesses) {
     let mut interp = Interpreter::new(kernel, alias_reads);
-    for (instr, instruction) in kernel.instructions.iter() {
-        interp.step(instr, instruction)?;
-    }
-    let outputs: Vec<TensorId> = kernel
-        .params
+    let ran = kernel
+        .instructions
         .iter()
-        .chain(&kernel.returned)
-        .copied()
-        .collect();
-    let undefined_reads = std::mem::take(&mut interp.undefined_reads);
-    let unwritten = interp.unwritten_output(&kernel.returned);
-    let outputs = interp.into_outputs(&outputs);
-    match first_undefined_reached(&outputs, &undefined_reads) {
-        Some(read) => Err(read.clone()),
-        None => unwritten.map_or(Ok(outputs), Err),
+        .try_for_each(|(instr, instruction)| interp.step(instr, instruction));
+    let resolved = DynamicAccesses(std::mem::take(&mut interp.dynamic));
+    match ran {
+        Ok(()) => (interp.finish(kernel), resolved),
+        Err(error) => (Err(error), resolved),
+    }
+}
+
+impl Interpreter<'_> {
+    fn finish(mut self, kernel: &LoweredKernel) -> Result<FullOutputs, EvalError> {
+        let outputs: Vec<TensorId> = kernel
+            .params
+            .iter()
+            .chain(&kernel.returned)
+            .copied()
+            .collect();
+        let undefined_reads = std::mem::take(&mut self.undefined_reads);
+        let unwritten = self.unwritten_output(&kernel.returned);
+        let outputs = self.into_outputs(&outputs);
+        match first_undefined_reached(&outputs, &undefined_reads) {
+            Some(read) => Err(read.clone()),
+            None => unwritten.map_or(Ok(outputs), Err),
+        }
     }
 }
 
@@ -99,6 +125,7 @@ struct Interpreter<'a> {
     alias_reads: AliasReads,
     /// Each `Undefined` an uninitialized read gave, and that read.
     undefined_reads: HashMap<ExprId, EvalError>,
+    dynamic: HashMap<InstrId, Vec<Index>>,
 }
 
 impl<'a> Interpreter<'a> {
@@ -115,6 +142,7 @@ impl<'a> Interpreter<'a> {
             aliases: alias::aliases(&kernel.tensors),
             alias_reads,
             undefined_reads: HashMap::new(),
+            dynamic: HashMap::new(),
         }
     }
 
@@ -407,6 +435,8 @@ impl<'a> Interpreter<'a> {
             }
             LoweredInstr::DmaGather { dst, rows } => {
                 let positions = self.dynamic_positions(instr, rows)?;
+                let moved = positions.iter().flatten().cloned().collect();
+                self.dynamic.insert(instr, moved);
                 let destinations: Vec<Index> = indices(instr, dst, &self.tensors)?.collect();
                 for (index, position) in destinations.into_iter().zip(positions) {
                     let Some(position) = position else { continue };
@@ -420,6 +450,8 @@ impl<'a> Interpreter<'a> {
             }
             LoweredInstr::DmaScatter { rows, src } => {
                 let positions = self.dynamic_positions(instr, rows)?;
+                let moved = positions.iter().flatten().cloned().collect();
+                self.dynamic.insert(instr, moved);
                 let sources: Vec<Index> = indices(instr, src, &self.tensors)?.collect();
                 let mut written = BTreeSet::new();
                 for (source, position) in sources.into_iter().zip(positions) {
