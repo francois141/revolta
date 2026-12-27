@@ -148,6 +148,39 @@ fn registers_bound_the_rows_a_dma_moves() {
     ));
 }
 
+// Test that `nl.fori_loop` traces its body once, as NKI does, and runs it at each iteration
+// value, which moves a `scalar_offset`.
+#[test]
+fn fori_loop_runs_its_body_at_each_iteration_value() {
+    let path = common::trainium::fixtures_dir().join("success/fori_loop.py");
+    let call = KernelCall::new(&[("x", &[8, 2])]);
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let outputs = evaluate(&lowered)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+
+    let tiles = lowered
+        .tensors
+        .iter()
+        .filter(|(_, tensor)| tensor.name.contains("tile"));
+    assert_eq!(tiles.count(), 1);
+    let (_, elements) = &outputs.outputs[0];
+    let actual: Vec<_> = elements
+        .iter()
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            "x[2]", "x[3]", "x[6]", "x[7]", "x[10]", "x[11]", "x[14]", "x[15]"
+        ]
+    );
+}
+
 // Test that a `double_row` matmul adds the products of its partitions and of both its rows, and
 // that `dma_compute` adds its two sources.
 #[test]

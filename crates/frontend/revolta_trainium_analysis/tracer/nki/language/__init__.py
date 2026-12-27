@@ -195,6 +195,31 @@ def static_range(*args):
     return _loop("static", args)
 
 
+def fori_loop(lower, upper, body_fun, step=1, unroll=None):
+    """Traces `body_fun` once, as NKI does, and runs what it emitted at each iteration value."""
+    if not is_int(lower) or not is_int(upper):
+        raise Unsupported("`nl.fori_loop` with run-time bounds is not supported")
+    if not is_int(step) or step <= 0:
+        raise KernelError(
+            f"`nl.fori_loop`'s step must be a positive integer, not {step!r}"
+        )
+    if unroll is not None and not isinstance(unroll, bool):
+        raise KernelError(
+            f"`nl.fori_loop`'s unroll must be a bool or None, not {unroll!r}"
+        )
+    trace = _trace.TRACE
+    loop = {"loop_id": trace.next_loop, "kind": "sequential", "index": 0}
+    trace.next_loop += 1
+    start = len(trace.body)
+    trace.loops.append(loop)
+    try:
+        body_fun(_trace.LoopValue(loop["loop_id"]))
+    finally:
+        trace.loops.remove(loop)
+    values = range(int(lower), int(upper), int(step))
+    trace.body[start:] = _trace.replay_loop(trace.body[start:], loop["loop_id"], values)
+
+
 class no_reorder:
     """Forbids the scheduler to reorder the instructions its block emits; only the
     outermost block numbers a scheduling block."""

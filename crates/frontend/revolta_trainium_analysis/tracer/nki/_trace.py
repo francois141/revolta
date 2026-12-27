@@ -734,6 +734,8 @@ def _dynamic(view, pattern, offset, indices):
         stride, _ = view.pattern_view().pattern[dim]
         start = non_negative(offset + index.value * stride, "a register's offset")
         return view.pattern_view().tensor.ap(pattern, start)
+    if name == "scalar_offset" and (is_int(index) or isinstance(index, LoopValue)):
+        return _scalar_offset(view, pattern, offset, dim, index)
     if not isinstance(index, Views):
         raise Unsupported(f"`ap`'s `{name}` must be a tile, not `{index!r}`")
     if name == "vector_offset" and dim != 0:
@@ -752,6 +754,131 @@ def _dynamic(view, pattern, offset, indices):
         stride,
         extent,
     )
+
+
+class LoopValue:
+    """`scale * i + shift` of the iteration value `i` of `nl.fori_loop` loop `loop_id`."""
+
+    def __init__(self, loop_id, scale=1, shift=0):
+        self.loop_id = loop_id
+        self.scale = scale
+        self.shift = shift
+
+    def _affine(self, scale, shift):
+        return LoopValue(self.loop_id, scale, shift)
+
+    def __add__(self, other):
+        if not is_int(other):
+            return NotImplemented
+        return self._affine(self.scale, self.shift + int(other))
+
+    __radd__ = __add__
+
+    def __sub__(self, other):
+        if not is_int(other):
+            return NotImplemented
+        return self._affine(self.scale, self.shift - int(other))
+
+    def __mul__(self, other):
+        if not is_int(other):
+            return NotImplemented
+        return self._affine(self.scale * int(other), self.shift * int(other))
+
+    __rmul__ = __mul__
+
+    def at(self, values):
+        return self.scale * values[self.loop_id] + self.shift
+
+    def __index__(self):
+        raise Unsupported("a `nl.fori_loop` iteration value used as a Python integer")
+
+    def __bool__(self):
+        raise Unsupported("a `nl.fori_loop` iteration value used as a Python condition")
+
+    def _compared(self, other):
+        raise Unsupported("a `nl.fori_loop` iteration value compared in Python")
+
+    __eq__ = __ne__ = __lt__ = __le__ = __gt__ = __ge__ = _compared
+    __hash__ = None
+
+    def __repr__(self):
+        return f"fori_loop#{self.loop_id}"
+
+
+def _scalar_offset(view, pattern, offset, dim, index):
+    """`view.ap` moved by `index`, a compile-time or loop iteration value, along `dim`."""
+    pairs = [
+        [non_negative(step, "a step"), non_negative(count, "a count")]
+        for step, count in pattern
+    ]
+    base = view.pattern_view()
+    stride, extent = base.pattern[dim]
+    moved = LoopPattern(base.tensor, pairs, offset, stride, extent, index)
+    return moved if isinstance(index, LoopValue) else moved.resolved({})
+
+
+class LoopPattern:
+    """A view whose start moves with `nl.fori_loop` iteration values: its wire form is
+    replaced by each iteration's static pattern when the loop replays its body."""
+
+    def __init__(self, tensor, pattern, offset, stride, extent, index):
+        self.tensor = tensor
+        self.pattern = pattern
+        self.offset = offset
+        self.stride = stride
+        self.extent = extent
+        self.index = index
+
+    @property
+    def shape(self):
+        return tuple(count for _, count in self.pattern)
+
+    @property
+    def dtype(self):
+        return self.tensor.dtype
+
+    def resolved(self, values):
+        row = (
+            self.index.at(values)
+            if isinstance(self.index, LoopValue)
+            else int(self.index)
+        )
+        if not 0 <= row < self.extent:
+            raise KernelError(
+                f"`scalar_offset` {row} of `{self.tensor.name}` is outside its extent {self.extent}"
+            )
+        return Pattern(self.tensor, self.pattern, self.offset + row * self.stride)
+
+    def wire(self):
+        return {"loop_pattern": self}
+
+
+def replay_loop(statements, loop_id, values):
+    """`statements`, the body of a `nl.fori_loop` traced once, as run at each iteration
+    value of `values`: its declarations once, first, and its instructions per iteration."""
+    declarations = [s for s in statements if "instruction" not in s]
+    instructions = [s for s in statements if "instruction" in s]
+    return declarations + [
+        _at_iteration(statement, loop_id, index, value)
+        for index, value in enumerate(values)
+        for statement in instructions
+    ]
+
+
+def _at_iteration(wire, loop_id, index, value):
+    if isinstance(wire, dict):
+        moved = wire.get("loop_pattern")
+        if isinstance(moved, LoopPattern) and moved.index.loop_id == loop_id:
+            return moved.resolved({loop_id: value}).wire()
+        if wire.get("loop_id") == loop_id and "kind" in wire:
+            return dict(wire, index=index)
+        return {
+            key: _at_iteration(item, loop_id, index, value)
+            for key, item in wire.items()
+        }
+    if isinstance(wire, list):
+        return [_at_iteration(item, loop_id, index, value) for item in wire]
+    return wire
 
 
 class Dynamic:
@@ -838,7 +965,9 @@ def non_negative(value, what):
 
 def operand(keyword, value):
     """The wire form of instruction operand `keyword`."""
-    if isinstance(value, (Tensor, Region, Pattern, Dynamic, Indirect, Broadcast)):
+    if isinstance(
+        value, (Tensor, Region, Pattern, Dynamic, LoopPattern, Indirect, Broadcast)
+    ):
         return value.wire()
     if isinstance(value, Member):
         return {"member": value._path}
