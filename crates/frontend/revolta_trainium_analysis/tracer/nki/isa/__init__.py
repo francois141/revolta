@@ -6,6 +6,7 @@ import functools
 
 from .. import _trace
 from .._trace import NKI_ISA, NKI_LANGUAGE, KernelError, Member, Unsupported, operand
+from . import constants  # noqa: F401  (the module `__getattr__` would shadow it)
 
 # Each instruction's parameters in the order AWS's `nki.isa` reference declares them, so a
 # positional operand gets its documented keyword; an instruction not listed takes keywords only.

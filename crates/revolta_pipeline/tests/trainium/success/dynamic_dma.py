@@ -1,6 +1,7 @@
 import nki
 import nki.isa as nisa
 import nki.language as nl
+from nki.isa import constants
 
 
 # DMAs at run-time rows, returned together: `gathered` reads rows 5 and 2 of `x` (row 7 is
@@ -14,7 +15,7 @@ def kernel(x, rows, start, places, dtype: nl.DType | None = None):
     nisa.dma_copy(
         dst=tile,
         src=x.ap([[2, 3], [1, 2]], vector_offset=row, indirect_dim=0),
-        oob_mode=nisa.oob_mode.skip,
+        oob_mode=constants.oob_mode.skip,
     )
     gathered = nl.ndarray((2, 2), dtype=x.dtype, buffer=nl.shared_hbm)
     nisa.dma_copy(dst=gathered[0:1, :], src=tile[0:1, :])
