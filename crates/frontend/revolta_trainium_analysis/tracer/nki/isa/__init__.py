@@ -299,6 +299,19 @@ def register_load(dst, src):
     dst.value = _trace.load_register(src)
 
 
+def register_store(dst, src):
+    if not isinstance(src, (_trace.Register, _trace.LoopValue)):
+        raise KernelError("`nisa.register_store` stores a register")
+    value = src.value if isinstance(src, _trace.Register) else src
+    _Opcode(f"{NKI_ISA}.memset")(dst=dst, value=value)
+
+
+def register_move(dst, src):
+    if not isinstance(dst, _trace.Register):
+        raise KernelError("`nisa.register_move` moves into a register")
+    dst.value = _trace.concrete(src)
+
+
 def scalar_load(src):
     return _trace.Register(_trace.load_register(src))
 

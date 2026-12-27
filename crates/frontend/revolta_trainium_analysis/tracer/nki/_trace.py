@@ -898,6 +898,9 @@ def _at_iteration(wire, loop_id, index, value):
         moved = wire.get("loop_pattern")
         if isinstance(moved, LoopPattern) and moved.index.loop_id == loop_id:
             return moved.resolved({loop_id: value}).wire()
+        held = wire.get("loop_value")
+        if isinstance(held, LoopValue) and held.loop_id == loop_id:
+            return operand("value", held.at({loop_id: value}))
         if wire.get("loop_id") == loop_id and "kind" in wire:
             return dict(wire, index=index)
         return {
@@ -1003,6 +1006,8 @@ def operand(keyword, value):
         return value.wire()
     if isinstance(value, Member):
         return {"member": value._path}
+    if isinstance(value, LoopValue):
+        return {"loop_value": value}
     if isinstance(value, DtypeOf):
         name = value.name()
         if name is None:

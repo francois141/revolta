@@ -420,6 +420,34 @@ fn select_reduce_keeps_predicated_elements_and_their_row_maximum() {
     );
 }
 
+// Test register_store of a loop's iteration value: each iteration stores its own value.
+#[test]
+fn a_register_store_of_a_loop_value_stores_each_iteration_value() {
+    let path = common::trainium::fixtures_dir().join("success/register_store.py");
+    let call = KernelCall {
+        contents: &[("count", &[5])],
+        ..KernelCall::new(&[("x", &[5, 2]), ("count", &[1, 1])])
+    };
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let outputs = evaluate(&lowered)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+
+    let actual: Vec<_> = outputs
+        .outputs
+        .iter()
+        .flat_map(|(_, elements)| elements)
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    let rows = (0..10).map(|i| format!("x[{i}]"));
+    let expected: Vec<String> = rows.chain(["1".into(), "3".into()]).collect();
+    assert_eq!(actual, expected);
+}
+
 // Test that a `double_row` matmul adds the products of its partitions and of both its rows, and
 // that `dma_compute` adds its two sources.
 #[test]
