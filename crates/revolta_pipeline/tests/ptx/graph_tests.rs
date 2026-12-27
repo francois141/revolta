@@ -232,7 +232,9 @@ fn an_aborted_execution_keeps_its_partial_graph() {
 
 fn assert_effect_proxy(graph: &EventGraph, op: AsyncOpId, expected: &'static str) {
     assert!(!PROXY.is_intrinsic());
-    assert_eq!(graph.property(graph.async_op(op).issue, &PROXY), None);
+    for &issue in &graph.async_op(op).issues {
+        assert_eq!(graph.property(issue, &PROXY), None);
+    }
 
     let effects: Vec<_> = graph
         .events()
@@ -261,11 +263,11 @@ fn a_bulk_copy_is_an_async_op_tracked_by_its_mbarrier_phase() {
         .expect("one bulk copy");
     assert_effect_proxy(g, op_id, "async");
     assert_eq!(
-        g.property(op.issue, &Key::ASYNC),
+        g.property(op.issues[0], &Key::ASYNC),
         Some(Value::text("cp.async.bulk"))
     );
     assert!(g.dump().contains(" bulk-copy issuer=t0 "));
-    assert_eq!(op.issuer, ThreadIdx(0));
+    assert_eq!(g.issuer(op_id), Some(ThreadIdx(0)));
     assert_eq!(op.effects.len(), 8);
     let writes: Vec<_> = op
         .effects
@@ -435,12 +437,12 @@ fn a_tma_store_read_wait_leaves_its_global_writes_pending() {
 
     assert_group_commit(
         graph,
-        reads.issuer,
+        graph.thread_of(reads.issues[0]).unwrap(),
         "CpAsyncBulkCommitGroup",
         "commit-group bulk",
     );
     assert_eq!(reads.pc, writes.pc);
-    assert_ne!(reads.issue, writes.issue);
+    assert_ne!(reads.issues, writes.issues);
     assert!(reads.completion.is_some());
     assert_eq!(writes.completion, None);
     let wait = graph.generation(reads.tracking[0]);
@@ -569,7 +571,8 @@ fn cp_async_completes_into_its_issuers_wait_group() {
     let (op_id, op) = g.async_ops().iter().next().expect("one cp.async");
     assert_eq!(op.kind, "cp.async");
     assert_effect_proxy(g, op_id, "generic");
-    assert_group_commit(g, op.issuer, "CpAsyncCommitGroup", "commit-group cp.async");
+    let issuer = g.issuer(op_id).unwrap();
+    assert_group_commit(g, issuer, "CpAsyncCommitGroup", "commit-group cp.async");
     let [wait] = op.tracking.as_slice() else {
         panic!("tracked by one wait: {:?}", op.tracking);
     };
@@ -587,7 +590,7 @@ fn cp_async_completes_into_its_issuers_wait_group() {
         GenerationKind::AsyncGroupWait { keep_pending: 0 }
     ));
     let releases: Vec<_> = wait.releases.iter().map(|&e| g.thread_of(e)).collect();
-    assert_eq!(releases, vec![Some(op.issuer)]);
+    assert_eq!(releases, vec![Some(issuer)]);
 }
 
 #[test]

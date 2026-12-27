@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use id_collections::IdVec;
 
@@ -220,7 +220,7 @@ impl GraphBuilder {
         self.graph.accesses.push(access)
     }
 
-    /// The caller must set `access.attributed` to `thread`.
+    /// The caller must attribute the access to `thread`.
     pub fn thread_access(
         &mut self,
         thread: ThreadIdx,
@@ -237,7 +237,7 @@ impl GraphBuilder {
         pc: ProgramPoint,
         access: OrdinaryAccess,
     ) -> EventId {
-        let access = self.mem_access(thread, access);
+        let access = self.mem_access(Attribution::Thread(thread), access);
         self.thread_access(thread, pc, access)
     }
 
@@ -247,11 +247,16 @@ impl GraphBuilder {
         attributed: ThreadIdx,
         access: OrdinaryAccess,
     ) -> EventId {
-        let access = self.mem_access(attributed, access);
+        let access = self.mem_access(Attribution::Thread(attributed), access);
         self.async_effect(op, access)
     }
 
-    fn mem_access(&mut self, attributed: ThreadIdx, access: OrdinaryAccess) -> MemAccess {
+    pub fn ordinary_collective_effect(&mut self, op: AsyncOpId, access: OrdinaryAccess) -> EventId {
+        let access = self.mem_access(Attribution::AllIssuers, access);
+        self.async_effect(op, access)
+    }
+
+    fn mem_access(&mut self, attributed: Attribution, access: OrdinaryAccess) -> MemAccess {
         let (mode, ordering, value) = match access.effect {
             Effect::Read => (AccessMode::Read, OrderingKind::Ordinary, None),
             Effect::Write(stored) => (
@@ -283,21 +288,36 @@ impl GraphBuilder {
         kind: &'static str,
         dump_name: &'static str,
     ) -> AsyncOpId {
+        self.collective_async_issue([issuer], pc, kind, dump_name)
+    }
+
+    pub(crate) fn collective_async_issue(
+        &mut self,
+        issuers: impl IntoIterator<Item = ThreadIdx>,
+        pc: ProgramPoint,
+        kind: &'static str,
+        dump_name: &'static str,
+    ) -> AsyncOpId {
         assert!(!kind.is_empty(), "empty async operation kind");
 
         let op = AsyncOpId(self.graph.async_ops.len() as u32);
-        let issue = self.push(
-            ExecContext::Thread(issuer),
-            EventKind::AsyncIssue(op),
-            Some(pc),
-        );
+        let issuers = issuers.into_iter();
+        let single = issuers.size_hint().1 == Some(1);
+        let mut seen = HashSet::new();
+        let issues: Box<[_]> = issuers
+            .map(|t| {
+                assert!(single || seen.insert(t), "duplicate async issuer");
+                self.push(ExecContext::Thread(t), EventKind::AsyncIssue(op), Some(pc))
+            })
+            .collect();
+
+        assert!(!issues.is_empty(), "async operation needs an issuer");
 
         self.graph.async_ops.push(AsyncOp {
             kind,
             dump_name,
-            issuer,
             pc,
-            issue,
+            issues,
             effects: Vec::new(),
             completion: None,
             tracking: Vec::new(),

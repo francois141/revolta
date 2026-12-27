@@ -133,17 +133,20 @@ impl EventGraph {
         }
 
         for (op, a) in self.async_ops.iter() {
-            write!(
-                out,
-                "op a{} {} issuer=t{} pc{} issue=e{} complete={} tracking=",
-                op.0,
-                a.dump_name,
-                a.issuer.0,
-                a.pc.0,
-                a.issue.0,
-                opt_event(a.completion)
-            )?;
+            write!(out, "op a{} {} ", op.0, a.dump_name)?;
+            if let Some(t) = self.issuer(op) {
+                write!(out, "issuer=t{} pc{} issue=e{}", t.0, a.pc.0, a.issues[0].0)?;
+            } else {
+                write!(out, "pc{} issues=[", a.pc.0)?;
+                for (i, &issue) in a.issues.iter().enumerate() {
+                    let t = self.thread_of(issue).expect("an issue belongs to a thread");
+                    let separator = if i == 0 { "" } else { "," };
+                    write!(out, "{separator}t{}:e{}", t.0, issue.0)?;
+                }
+                write!(out, "]")?;
+            }
 
+            write!(out, " complete={} tracking=", opt_event(a.completion))?;
             let tracking: Vec<String> = a.tracking.iter().map(|g| format!("g{}", g.0)).collect();
             writeln!(out, "[{}] effects={}", tracking.join(","), a.effects.len())?;
         }
@@ -176,7 +179,12 @@ impl EventGraph {
                         }
                     }
 
-                    write!(out, " {} by t{} ", a.space.name(), a.attributed.0)?;
+                    write!(out, " {} by ", a.space.name())?;
+                    match a.attributed {
+                        Attribution::Thread(t) => write!(out, "t{} ", t.0)?,
+                        Attribution::AllIssuers => write!(out, "all issuers ")?,
+                    }
+
                     match a.footprint {
                         Footprint::Bytes { addr, width } => {
                             write!(out, "[{:#x},+{})", addr, width)?

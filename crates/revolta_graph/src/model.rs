@@ -113,12 +113,18 @@ pub enum StoredValue {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attribution {
+    Thread(ThreadIdx),
+    AllIssuers,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemAccess {
     pub space: Space,
     pub mode: AccessMode,
     pub ordering: OrderingKind,
     pub footprint: Footprint,
-    pub attributed: ThreadIdx,
+    pub attributed: Attribution,
     pub value: Option<ValueId>,
 }
 
@@ -239,9 +245,8 @@ pub struct Generation {
 pub struct AsyncOp {
     pub kind: &'static str,
     pub(crate) dump_name: &'static str,
-    pub issuer: ThreadIdx,
     pub pc: ProgramPoint,
-    pub issue: EventId,
+    pub issues: Box<[EventId]>,
     pub effects: Vec<AccessId>,
     pub completion: Option<EventId>,
     pub tracking: Vec<GenerationId>,

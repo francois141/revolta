@@ -55,7 +55,7 @@ impl<'g> InOrderPairs<'g> {
     pub fn ordered(&self, order: &HappensBefore<'_>, x: EventId, b: EventId) -> bool {
         let graph = self.graph;
         let issue = match graph.event(x).ctx {
-            ExecContext::Async(op) => graph.async_op(op).issue,
+            ExecContext::Async(op) => graph.single_issue(op),
             ExecContext::Thread(_) | ExecContext::Generation(_) => x,
         };
 

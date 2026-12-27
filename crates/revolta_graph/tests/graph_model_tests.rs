@@ -3,7 +3,7 @@ mod validate;
 
 use revolta_expr::symbolic_full::{ExprArena, ExprId};
 use revolta_graph::{
-    AbortCause, AccessMode, ArrivalOrdering, BarrierArrivals, BarrierWait, Column,
+    AbortCause, AccessMode, ArrivalOrdering, Attribution, BarrierArrivals, BarrierWait, Column,
     ContributionKind, EventId, EventKind, ExecContext, Footprint, GenerationCounter,
     GenerationEvidence, GenerationKind, GraphBuilder, GraphConclusion, Grid, GroupWait,
     InstructionInfo, Key, MemAccess, OrderingKind, ProgramPoint, Property, PropertyResult,
@@ -40,7 +40,7 @@ fn shared(thread: u32, mode: AccessMode, addr: u64, b: &mut GraphBuilder) -> Mem
         mode,
         ordering: OrderingKind::Ordinary,
         footprint: Footprint::Bytes { addr, width: 4 },
-        attributed: ThreadIdx(thread),
+        attributed: Attribution::Thread(ThreadIdx(thread)),
         value,
     }
 }
@@ -344,6 +344,8 @@ fn async_effects_stay_out_of_program_order() {
     let graph = b.finish(Terminal::Completed);
     assert_eq!(validate_graph(&graph), Ok(()));
     let a = graph.async_op(op);
+    assert_eq!(a.issues.len(), 1);
+    assert_eq!(graph.issuer(op), Some(ThreadIdx(0)));
     assert_eq!(a.tracking, vec![g]);
 
     assert!(graph.program_order(ThreadIdx(0)).iter().all(|&e| {
@@ -356,7 +358,7 @@ fn async_effects_stay_out_of_program_order() {
     assert_eq!(graph.event(effect).ctx, ExecContext::Async(op));
     assert_eq!(graph.acting_thread(effect), Some(ThreadIdx(0)));
 
-    for event in [a.issue, effect, a.completion.unwrap()] {
+    for event in [a.issues[0], effect, a.completion.unwrap()] {
         assert_eq!(
             graph.property(event, &Key::ASYNC),
             Some(Value::text("dma.copy"))
@@ -566,7 +568,7 @@ fn malformed_effects_are_defects() {
     b.thread_access(ThreadIdx(0), PC, r);
 
     let mut other = shared(0, AccessMode::Read, 0, &mut b);
-    other.attributed = ThreadIdx(1);
+    other.attributed = Attribution::Thread(ThreadIdx(1));
     b.thread_access(ThreadIdx(0), PC, other);
     b.exit(ThreadIdx(0), PC);
 

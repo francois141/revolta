@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use revolta_graph::{
-    AccessId, AccessMode, CollectiveSide, ContributionKind, EventGraph, EventId, EventKind,
-    ExecContext, Footprint, GenerationId, GenerationKind, Space, SyncObjectId, SyncObjectKind,
-    Terminal, ThreadIdx,
+    AccessId, AccessMode, Attribution, CollectiveSide, ContributionKind, EventGraph, EventId,
+    EventKind, ExecContext, Footprint, GenerationId, GenerationKind, Space, SyncObjectId,
+    SyncObjectKind, Terminal, ThreadIdx,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -114,7 +114,7 @@ fn validate_accesses(graph: &EventGraph, d: &mut Defects) -> HashMap<AccessId, E
 
         let acc = graph.access(a);
         if let ExecContext::Thread(t) = ev.ctx
-            && acc.attributed != t
+            && acc.attributed != Attribution::Thread(t)
         {
             d.at(
                 id,
@@ -122,7 +122,9 @@ fn validate_accesses(graph: &EventGraph, d: &mut Defects) -> HashMap<AccessId, E
             );
         }
 
-        if acc.attributed.0 >= graph.threads() {
+        if let Attribution::Thread(t) = acc.attributed
+            && t.0 >= graph.threads()
+        {
             d.at(
                 id,
                 "access attributed to a thread outside the graph".to_string(),
@@ -203,20 +205,26 @@ fn validate_async_ops(
     d: &mut Defects,
 ) {
     for (op, a) in graph.async_ops().iter() {
-        let issue = graph.event(a.issue);
-        if issue.ctx != ExecContext::Thread(a.issuer) || issue.kind != EventKind::AsyncIssue(op) {
-            d.at(
-                a.issue,
-                format!(
-                    "async op {} issue event is not its issuer's AsyncIssue",
-                    op.0
-                ),
-            );
+        let mut issuers = HashSet::new();
+        for &issue in &a.issues {
+            let Some(thread) = graph.thread_of(issue) else {
+                d.at(issue, format!("async op {} has a non-thread issue", op.0));
+                continue;
+            };
+
+            if graph.event(issue).kind != EventKind::AsyncIssue(op) || !issuers.insert(thread) {
+                d.at(issue, format!("invalid issue of async op {}", op.0));
+            }
         }
+
+        let Some(&last_issue) = a.issues.iter().max() else {
+            d.global(format!("async op {} has no issuer", op.0));
+            continue;
+        };
 
         for &effect in &a.effects {
             match access_events.get(&effect) {
-                Some(&ev) if graph.event(ev).ctx == ExecContext::Async(op) && ev > a.issue => {}
+                Some(&ev) if graph.event(ev).ctx == ExecContext::Async(op) && ev > last_issue => {}
                 Some(&ev) => d.at(
                     ev,
                     format!(
@@ -237,7 +245,7 @@ fn validate_async_ops(
                 );
             }
 
-            if done <= a.issue {
+            if done <= last_issue {
                 d.at(done, format!("op {} completes before it is issued", op.0));
             }
         }

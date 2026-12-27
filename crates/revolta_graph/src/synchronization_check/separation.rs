@@ -152,19 +152,21 @@ fn entries(graph: &EventGraph, g: GenerationId) -> Vec<EventId> {
 
 fn operations(graph: &EventGraph, g: GenerationId, counters: &CounterUpdates) -> Vec<EventId> {
     let generation = graph.generation(g);
-    let mut ops: Vec<EventId> = generation
-        .contributions
-        .iter()
-        .filter_map(|c| match c.kind {
+    let mut ops = Vec::new();
+
+    for c in &generation.contributions {
+        match c.kind {
             ContributionKind::AsyncCompletion { op } => {
-                counters.moves(g, c).then(|| graph.async_op(op).issue)
+                if counters.moves(g, c) {
+                    ops.extend_from_slice(&graph.async_op(op).issues);
+                }
             }
-            ContributionKind::Exited | ContributionKind::FenceRelease => None,
+            ContributionKind::Exited | ContributionKind::FenceRelease => {}
             ContributionKind::Blocking
             | ContributionKind::Arrival { .. }
-            | ContributionKind::CounterUpdate => Some(c.event),
-        })
-        .collect();
+            | ContributionKind::CounterUpdate => ops.push(c.event),
+        }
+    }
 
     ops.extend(waits(graph, g));
     ops.sort_unstable();

@@ -243,7 +243,7 @@ impl EventGraph {
             "issuer" => {
                 let thread = match ev.ctx {
                     ExecContext::Thread(t) => t,
-                    ExecContext::Async(op) => self.async_ops[op].issuer,
+                    ExecContext::Async(op) => self.issuer(op)?,
                     ExecContext::Generation(_) => return None,
                 };
                 Some(Value::Int(i64::from(thread.0)))

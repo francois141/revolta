@@ -109,15 +109,33 @@ impl EventGraph {
         }
     }
 
+    pub fn issuer(&self, op: AsyncOpId) -> Option<ThreadIdx> {
+        let [issue] = &*self.async_ops[op].issues else {
+            return None;
+        };
+
+        self.thread_of(*issue)
+    }
+
+    pub(crate) fn single_issue(&self, op: AsyncOpId) -> EventId {
+        let [issue] = &*self.async_ops[op].issues else {
+            unreachable!("expected a single issuer");
+        };
+
+        *issue
+    }
+
     /// Async effects act for their attributed lane, which may differ from the issuer.
-    /// Async completions act for the issuer.
     pub fn acting_thread(&self, event: EventId) -> Option<ThreadIdx> {
         let ev = &self.events[event];
         match ev.ctx {
             ExecContext::Thread(t) => Some(t),
             ExecContext::Async(op) => match ev.kind {
-                EventKind::Access(a) => Some(self.accesses[a].attributed),
-                _ => Some(self.async_ops[op].issuer),
+                EventKind::Access(a) => match self.accesses[a].attributed {
+                    Attribution::Thread(thread) => Some(thread),
+                    Attribution::AllIssuers => None,
+                },
+                _ => self.issuer(op),
             },
             ExecContext::Generation(_) => None,
         }

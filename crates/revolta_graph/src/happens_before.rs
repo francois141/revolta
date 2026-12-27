@@ -187,7 +187,7 @@ impl<'g> HappensBefore<'g> {
 
     fn anchor(&self, event: EventId) -> EventId {
         match self.graph.event(event).ctx {
-            ExecContext::Async(op) => self.graph.async_op(op).issue,
+            ExecContext::Async(op) => self.graph.single_issue(op),
             ExecContext::Thread(_) | ExecContext::Generation(_) => event,
         }
     }
