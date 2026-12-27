@@ -26,6 +26,8 @@ sbuf = Member(f"{NKI_LANGUAGE}.sbuf")
 psum = Member(f"{NKI_LANGUAGE}.psum")
 shared_hbm = Member(f"{NKI_LANGUAGE}.shared_hbm")
 private_hbm = Member(f"{NKI_LANGUAGE}.private_hbm")
+# nki 0.8.1 defines `nl.hbm` as `nl.private_hbm`.
+hbm = private_hbm
 HBM = (shared_hbm, private_hbm)
 ON_CHIP = {sbuf: "sbuf", psum: "psum"}
 NkiTensor = _trace.Views
