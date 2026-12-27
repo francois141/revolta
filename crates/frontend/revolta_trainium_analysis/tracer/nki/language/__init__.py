@@ -197,8 +197,8 @@ def static_range(*args):
 
 def fori_loop(lower, upper, body_fun, step=1, unroll=None):
     """Traces `body_fun` once, as NKI does, and runs what it emitted at each iteration value."""
-    if not is_int(lower) or not is_int(upper):
-        raise Unsupported("`nl.fori_loop` with run-time bounds is not supported")
+    if not all(is_int(bound) or isinstance(bound, _trace.Register) for bound in (lower, upper)):
+        raise Unsupported(f"`nl.fori_loop` from {lower!r} to {upper!r} is not supported")
     if not is_int(step) or step <= 0:
         raise KernelError(
             f"`nl.fori_loop`'s step must be a positive integer, not {step!r}"
@@ -216,7 +216,7 @@ def fori_loop(lower, upper, body_fun, step=1, unroll=None):
         body_fun(_trace.LoopValue(loop["loop_id"]))
     finally:
         trace.loops.remove(loop)
-    values = range(int(lower), int(upper), int(step))
+    values = range(_trace.concrete(lower), _trace.concrete(upper), int(step))
     trace.body[start:] = _trace.replay_loop(trace.body[start:], loop["loop_id"], values)
 
 

@@ -6,6 +6,7 @@ process traces exactly one call, so the trace is this module's state."""
 
 import ast
 import math
+import operator
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -757,37 +758,56 @@ def _dynamic(view, pattern, offset, indices):
 
 
 class LoopValue:
-    """`scale * i + shift` of the iteration value `i` of `nl.fori_loop` loop `loop_id`."""
+    """An integer function of the iteration value `i` of `nl.fori_loop` loop `loop_id`: `i`
+    combined with integers and registers by + - * // %, as the scalar engine computes it."""
 
-    def __init__(self, loop_id, scale=1, shift=0):
+    def __init__(self, loop_id, of=lambda i: i):
         self.loop_id = loop_id
-        self.scale = scale
-        self.shift = shift
+        self.of = of
 
-    def _affine(self, scale, shift):
-        return LoopValue(self.loop_id, scale, shift)
+    def _binary(self, other, op):
+        if isinstance(other, LoopValue) and other.loop_id == self.loop_id:
+            return LoopValue(self.loop_id, lambda i: op(self.of(i), other.of(i)))
+        if not (is_int(other) or isinstance(other, Register)):
+            return NotImplemented
+        value = concrete(other)
+        return LoopValue(self.loop_id, lambda i: op(self.of(i), value))
+
+    def _reflected(self, other, op):
+        return self._binary(other, lambda a, b: op(b, a))
 
     def __add__(self, other):
-        if not is_int(other):
-            return NotImplemented
-        return self._affine(self.scale, self.shift + int(other))
+        return self._binary(other, operator.add)
 
-    __radd__ = __add__
+    def __radd__(self, other):
+        return self._reflected(other, operator.add)
 
     def __sub__(self, other):
-        if not is_int(other):
-            return NotImplemented
-        return self._affine(self.scale, self.shift - int(other))
+        return self._binary(other, operator.sub)
+
+    def __rsub__(self, other):
+        return self._reflected(other, operator.sub)
 
     def __mul__(self, other):
-        if not is_int(other):
-            return NotImplemented
-        return self._affine(self.scale * int(other), self.shift * int(other))
+        return self._binary(other, operator.mul)
 
-    __rmul__ = __mul__
+    def __rmul__(self, other):
+        return self._reflected(other, operator.mul)
+
+    def __floordiv__(self, other):
+        return self._binary(other, operator.floordiv)
+
+    def __rfloordiv__(self, other):
+        return self._reflected(other, operator.floordiv)
+
+    def __mod__(self, other):
+        return self._binary(other, operator.mod)
+
+    def __rmod__(self, other):
+        return self._reflected(other, operator.mod)
 
     def at(self, values):
-        return self.scale * values[self.loop_id] + self.shift
+        return self.of(values[self.loop_id])
 
     def __index__(self):
         raise Unsupported("a `nl.fori_loop` iteration value used as a Python integer")
