@@ -3031,3 +3031,20 @@ fn packed_reductions_accumulate_each_half_independently() {
         assert_eq!(display_output(&output, "out", 1), "6");
     }
 }
+
+#[test]
+fn wgmma_can_commit_and_wait_for_an_empty_group() {
+    let module = parse(
+        ".version 8.0
+         .target sm_90a
+         .address_size 64
+         .visible .entry k() {
+             wgmma.fence.sync.aligned;
+             wgmma.commit_group.sync.aligned;
+             wgmma.wait_group.sync.aligned 0;
+             ret;
+         }",
+    );
+
+    run_kernel(&module, None, PtxAnalysisConfig::new((128, 1, 1))).unwrap();
+}

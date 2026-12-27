@@ -900,7 +900,30 @@ fn test_activemask_is_not_implemented() {
 }
 
 #[test]
-fn test_wgmma_execution_is_unsupported() {
+fn wgmma_requires_four_complete_warps_and_an_initial_fence() {
+    let source = ptx!("execution_error/wgmma_is_not_supported");
+    let unfenced = source.replace("wgmma.fence.sync.aligned;", "");
+
+    for (kernel, threads, expected) in [
+        (source, 96, "WGMMA requires four complete warps"),
+        (
+            unfenced,
+            128,
+            "missing wgmma.fence before first wgmma.mma_async",
+        ),
+    ] {
+        let mut config = PtxAnalysisConfig::new((threads, 1, 1));
+        config.params.push(ParamValue::Int(0));
+
+        assert!(matches!(
+            run_kernel(&parse(&kernel), None, config),
+            Err(AnalysisError::Eval(EvalError::WarpMismatch { reason, .. })) if reason == expected
+        ));
+    }
+}
+
+#[test]
+fn test_wgmma_tile_evaluation_is_unsupported() {
     let module = parse(&ptx!("execution_error/wgmma_is_not_supported"));
     let mut config = PtxAnalysisConfig::new((128, 1, 1));
     config.params.push(ParamValue::Int(0));
@@ -908,7 +931,7 @@ fn test_wgmma_execution_is_unsupported() {
     assert!(matches!(
         run_kernel(&module, None, config),
         Err(AnalysisError::Eval(EvalError::Unsupported { what, .. }))
-            if what == "WGMMA execution is not modeled"
+            if what == "WGMMA tile evaluation is not modeled"
     ));
 }
 

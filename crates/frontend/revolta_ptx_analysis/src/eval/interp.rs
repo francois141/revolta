@@ -30,6 +30,7 @@ use crate::eval::rules::Rules;
 use crate::eval::tensor_map_table::TensorMapTable;
 use crate::eval::tensor_memory::TensorMemory;
 use crate::eval::value::{MbarrierId, RegFile, Value};
+use crate::eval::wgmma::{WARPGROUP_SIZE, Warpgroup};
 use crate::eval::{ThreadId, WARP_SIZE};
 use crate::ir::symbols::{
     MODULE_GLOBAL_BASE, ParamId, ParamLayout, RegId, SpecialRegKind, resolve_generic,
@@ -247,6 +248,7 @@ pub struct Interpreter<'p> {
     pub(in crate::eval) undefined: ExprId,
     pub(in crate::eval) params: IdVec<ParamId, ParamBinding>,
     pub(in crate::eval) threads: IdVec<ThreadId, ThreadState>,
+    pub(super) warpgroups: Vec<Warpgroup>,
     pub(in crate::eval) global: Memory,
     pub(in crate::eval) shared: Memory,
     locals: IdVec<ThreadId, Memory>,
@@ -482,6 +484,9 @@ impl<'p> Interpreter<'p> {
             undefined,
             params,
             threads,
+            warpgroups: (0..n_threads.div_ceil(WARPGROUP_SIZE))
+                .map(|_| Warpgroup::default())
+                .collect(),
             global,
             shared: Memory::new(),
             locals,
@@ -1654,6 +1659,13 @@ impl<'p> Interpreter<'p> {
             }
 
             LoweredInstr::Ret | LoweredInstr::Exit => {
+                if self.warpgroups[(t.0 / WARPGROUP_SIZE) as usize].has_pending_ops() {
+                    return Err(EvalError::WarpMismatch {
+                        pc,
+                        reason: "thread exited before wgmma.wait_group completed all operations"
+                            .into(),
+                    });
+                }
                 // A well-formed kernel always waits on its own async copies
                 // before exiting.
                 let pending = self.threads[t].uncommitted.len()
@@ -1781,10 +1793,8 @@ impl<'p> Interpreter<'p> {
             | LoweredInstr::WgmmaMmaAsync { .. }
             | LoweredInstr::WgmmaCommitGroup
             | LoweredInstr::WgmmaWaitGroup { .. } => {
-                return Err(EvalError::Unsupported {
-                    pc,
-                    what: "WGMMA execution is not modeled".into(),
-                });
+                self.block_at_warp_op(t, pc, u32::MAX)?;
+                return Ok(());
             }
 
             // Tensor-core operations synchronize the full warp.

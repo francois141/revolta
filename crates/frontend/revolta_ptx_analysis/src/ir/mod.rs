@@ -836,17 +836,10 @@ pub enum LoweredInstr {
     WgmmaCommitGroup,
 
     /// Waits for all but the newest `pending` committed groups.
-    #[expect(
-        dead_code,
-        reason = "execution rejects WGMMA before reading its operands"
-    )]
     WgmmaWaitGroup { pending: u32 },
 
     /// Dense 64-by-N MMA. FP16 takes K = 16 and E4M3 takes K = 32.
-    #[expect(
-        dead_code,
-        reason = "execution rejects WGMMA before reading its operands"
-    )]
+    #[expect(dead_code, reason = "tile evaluation rejects matrix operands")]
     WgmmaMmaAsync {
         n: u32,
         ty: ScalarType,

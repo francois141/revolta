@@ -31,6 +31,7 @@ mod tensor_memory;
 mod tensormap_replace;
 mod value;
 mod warp;
+mod wgmma;
 
 use id_collections::id_type;
 
