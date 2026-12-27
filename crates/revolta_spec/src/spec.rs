@@ -622,8 +622,8 @@ fn eval_footprint(
             then,
             otherwise,
         } => match (
-            eval_footprint(&condition.lhs, env, bindings),
-            eval_footprint(&condition.rhs, env, bindings),
+            footprint_side(&condition.lhs, env, bindings),
+            footprint_side(&condition.rhs, env, bindings),
         ) {
             (FootprintValue::Index(a), FootprintValue::Index(b)) => {
                 let holds = match condition.op {
@@ -645,6 +645,38 @@ fn eval_footprint(
             eval_footprint(body, env, &inner)
         }
         _ => FootprintValue::Written,
+    }
+}
+
+/// A condition's side as `eval_footprint` sees it, an index array's element its integer.
+fn footprint_side(
+    expr: &SpecExpr,
+    env: &SpecEnv,
+    bindings: &HashMap<String, FootprintValue>,
+) -> FootprintValue {
+    let Some(read) = index_array_read(expr, env) else {
+        return eval_footprint(expr, env, bindings);
+    };
+    let indices: Bindings = bindings
+        .iter()
+        .filter_map(|(name, value)| match *value {
+            FootprintValue::Index(i) => Some((name.clone(), Bound::Index(u64::try_from(i).ok()?))),
+            _ => None,
+        })
+        .collect();
+    eval_index(&read, env, &indices).map_or(FootprintValue::Written, FootprintValue::Index)
+}
+
+/// `expr` as a read of an index array's element, which a condition compares as an integer.
+fn index_array_read(expr: &SpecExpr, env: &SpecEnv) -> Option<IndexExpr> {
+    match expr {
+        SpecExpr::Index { array, indices } if env.indices.contains_key(array) => {
+            Some(IndexExpr::Read {
+                array: array.clone(),
+                indices: indices.clone(),
+            })
+        }
+        _ => None,
     }
 }
 
@@ -1029,10 +1061,11 @@ fn eval(
             then,
             otherwise,
         } => {
-            let (lhs, rhs) = (
-                eval(&condition.lhs, env, bindings, arena, array_ids, memo)?,
-                eval(&condition.rhs, env, bindings, arena, array_ids, memo)?,
-            );
+            let mut side = |expr: &SpecExpr| match index_array_read(expr, env) {
+                Some(read) => Ok(arena.int(eval_index(&read, env, bindings)?)),
+                None => eval(expr, env, bindings, arena, array_ids, memo),
+            };
+            let (lhs, rhs) = (side(&condition.lhs)?, side(&condition.rhs)?);
             let holds = match condition.op {
                 Comparison::Greater => arena.gt(Type::Real, lhs, rhs),
                 Comparison::GreaterEq => arena.ge(Type::Real, lhs, rhs),

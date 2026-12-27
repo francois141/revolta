@@ -1,4 +1,4 @@
-//! Index arrays: integers the caller gives, read inside subscripts (a gather's offsets).
+//! Index arrays: integers the caller gives, read in subscripts and conditions.
 
 use std::collections::HashMap;
 
@@ -130,4 +130,20 @@ fn an_index_arrays_integers_must_be_given_one_per_element() {
         instantiate_error(&[("index", &[0, 1]), ("data", &[0, 0, 0])]),
         InstantiateErrorKind::NotAnIndexArray(array) if array == "data"
     ));
+}
+
+/// A condition compares an index array's integers, deciding both the value and the footprint.
+#[test]
+fn a_condition_may_compare_an_index_arrays_integer() {
+    let source = "dim N; dim K; array A[K]; array to[K] index; array hit[N] index; array out[N];
+                  out[n] = where(hit[n] == 1, sum(k in 0..K, where(to[k] == n, A[k], 0)), unwritten);";
+    let indices: [(&str, &[i64]); 2] = [("to", &[2, 0, 2]), ("hit", &[1, 0, 1])];
+    let outputs = extract(source, &[("N", 3), ("K", 3)], &indices).unwrap();
+    assert_eq!(reads(&outputs), [vec![1], vec![0, 2]]);
+    let parsed = revolta_spec::parse_spec(source).unwrap();
+    let dims = HashMap::from([("N".to_string(), 3), ("K".to_string(), 3)]);
+    let indices = indices.map(|(a, v)| (a.to_string(), v.to_vec())).into();
+    let (env, outputs) = revolta_spec::instantiate_with_indices(&parsed, &dims, &indices).unwrap();
+    let footprint = revolta_spec::footprint(&outputs, &env).unwrap();
+    assert_eq!(footprint, vec![("out".to_string(), vec![0, 2])]);
 }
