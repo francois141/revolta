@@ -756,7 +756,7 @@ impl<'a> Interpreter<'a> {
         let concrete = |value: Option<f64>| value.filter(|value| value.fract() == 0.0);
         let [x, y] = [a, b].map(|value| concrete(self.arena.as_f64(value)));
         if let Some(value) = x.zip(y).and_then(|(x, y)| op.apply(x as i64, y as i64)) {
-            return self.arena.int(value);
+            return self.arena.real(Real::from_i64(value));
         }
 
         let ty = Type::Int(Signedness::Signed, Width(32));
