@@ -638,39 +638,41 @@ impl<'a> Interpreter<'a> {
         let counts = Shape(rows.pattern.iter().map(|&[_, count]| count).collect());
         let mut starts = Vec::new();
 
-        for partition in 0..rows.index.tile_extents()[0] {
-            let at = [partition, 0];
-            let row = self.concrete_integer(instr, &rows.index, at)?;
-            let start = match row.map(u64::try_from) {
-                Some(Ok(row)) if row < rows.extent => Some(rows.offset + row * rows.stride),
+        let [partitions, columns] = rows.index.tile_extents();
+        for row in 0..partitions * columns {
+            let at = rows.index_at(row);
+            let value = self.concrete_integer(instr, &rows.index, at)?;
+            let start = match value.map(u64::try_from) {
+                Some(Ok(value)) if value < rows.extent => Some(rows.offset + value * rows.stride),
                 Some(_) if rows.out_of_bounds == OutOfBounds::Skip => None,
-                _ => return Err(self.index_out_of_bounds(instr, rows, partition)),
+                _ => return Err(self.index_out_of_bounds(instr, rows, row)),
             };
             starts.push(start);
         }
 
         let mut positions = Vec::new();
         for local in counts.indices() {
-            let (partition, fixed) = match rows.base {
+            let (row, fixed) = match rows.base {
                 RowBase::PerPartition => (local.0[0], 1),
                 RowBase::Shared => (0, 0),
             };
             let steps = rows.pattern.iter().zip(&local.0).skip(fixed);
             let within: u64 = steps.map(|(&[step, _], i)| step * i).sum();
-            let position = starts[partition as usize].map(|start| start + within);
+            let position = starts[row as usize].map(|start| start + within);
             if position.is_some_and(|position| position >= size) {
-                return Err(self.index_out_of_bounds(instr, rows, partition));
+                return Err(self.index_out_of_bounds(instr, rows, row));
             }
             positions.push(position.map(|position| storage.index_at(position)));
         }
         Ok(positions)
     }
 
-    fn index_out_of_bounds(&self, instr: InstrId, rows: &DynamicRows, partition: u64) -> EvalError {
+    fn index_out_of_bounds(&self, instr: InstrId, rows: &DynamicRows, row: u64) -> EvalError {
+        let [partition, column] = rows.index_at(row);
         EvalError::IndirectOffset {
             instr,
             tensor: self.tensors[rows.index.tensor].name().to_string(),
-            index: rows.index.tile_index(partition, 0),
+            index: rows.index.tile_index(partition, column),
             extent: rows.extent,
         }
     }

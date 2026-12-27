@@ -287,8 +287,9 @@ impl LoweredInstr {
 
 /// The elements of an HBM tensor a DMA addresses with run-time indices: element `[p, i, ...]`
 /// of `pattern`, `[step, count]` pairs, at row-major position `offset + stride * index + p *
-/// step + i * step + ...`. The index is `index[p, 0]` without the `p * step` term for
-/// `RowBase::PerPartition`, and `index[0, 0]` for `RowBase::Shared`.
+/// step + i * step + ...`. The index is `index[p % P, p / P]` of the `[P, C]` index tile
+/// without the `p * step` term for `RowBase::PerPartition`, and `index[0, 0]` for
+/// `RowBase::Shared`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DynamicRows {
     /// The whole tensor: any element may be accessed, whatever the index holds.
@@ -301,6 +302,15 @@ pub struct DynamicRows {
     pub extent: u64,
     pub pattern: Vec<[u64; 2]>,
     pub out_of_bounds: OutOfBounds,
+}
+
+impl DynamicRows {
+    /// The element of the index tile that holds pattern row `row`'s index: the tile's
+    /// columns one after another, as nki 0.8.1's `nki.simulate` reads a `[128, m]` tile.
+    pub fn index_at(&self, row: u64) -> [u64; 2] {
+        let [partitions, _] = self.index.tile_extents();
+        [row % partitions, row / partitions]
+    }
 }
 
 /// What a DMA does with an out-of-bounds index, from its `oob_mode=`.

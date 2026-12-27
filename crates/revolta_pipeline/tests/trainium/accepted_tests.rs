@@ -237,6 +237,36 @@ fn log_sign_and_silu_dx_activations_apply_their_functions() {
     );
 }
 
+// Test a DMA gather whose index tile has several columns: its pattern rows take the
+// tile's columns one after another, as nki 0.8.1's `nki.simulate` reads them.
+#[test]
+fn a_gather_reads_an_index_tile_a_column_at_a_time() {
+    let path = common::trainium::fixtures_dir().join("success/index_columns.py");
+    let rows: Vec<u64> = (0..256).map(|k| (k * 7) % 300).collect();
+    let call = KernelCall {
+        contents: &[("rows", &rows)],
+        ..KernelCall::new(&[("x", &[300, 1]), ("rows", &[128, 2])])
+    };
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let outputs = evaluate(&lowered)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+
+    let (_, elements) = &outputs.outputs[0];
+    let actual: Vec<_> = elements
+        .iter()
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    let expected: Vec<_> = (0..256)
+        .map(|k| format!("x[{}]", rows[(k % 128) * 2 + k / 128]))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
 // Test that a `double_row` matmul adds the products of its partitions and of both its rows, and
 // that `dma_compute` adds its two sources.
 #[test]

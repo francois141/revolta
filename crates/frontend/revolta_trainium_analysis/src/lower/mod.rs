@@ -130,6 +130,10 @@ fn memory(buffer: Buffer) -> Memory {
     }
 }
 
+/// The partitions of a `vector_offset` index tile of several columns: nki 0.8.1 batches such
+/// a DMA only over all 128.
+const BATCHED_INDEX_PARTITIONS: u64 = 128;
+
 fn lower_instruction(
     instruction: &Instruction,
     scope: &Scope,
@@ -1531,7 +1535,16 @@ impl Scope {
             RowBase::PerPartition => pattern[0][1],
             RowBase::Shared => 1,
         };
-        result_shape(&index, Shape(vec![rows, 1]))?;
+        let [partitions, columns] = index.region.tile_extents();
+        let expected = match base {
+            RowBase::PerPartition if columns > 1 => {
+                [BATCHED_INDEX_PARTITIONS, rows / BATCHED_INDEX_PARTITIONS]
+            }
+            _ => [rows, 1],
+        };
+        if partitions * columns != rows || [partitions, columns] != expected {
+            result_shape(&index, Shape(expected.to_vec()))?;
+        }
 
         Ok(DynamicRows {
             tensor: tensor.region,
