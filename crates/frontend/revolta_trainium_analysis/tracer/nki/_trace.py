@@ -131,10 +131,13 @@ class Member:
     def __eq__(self, other):
         if isinstance(other, DtypeOf):
             return other == self
+        if isinstance(other, str):
+            return self.member_of(NKI_LANGUAGE) == other
         return isinstance(other, Member) and other._path == self._path
 
     def __hash__(self):
-        return hash(self._path)
+        """A `nki.language` member hashes as its bare name: NKI's dtypes are those strings."""
+        return hash(str(self))
 
     def __or__(self, other):
         """`nl.DType | None` in an annotation, which CPython evaluates."""
@@ -179,7 +182,8 @@ class DtypeOf:
         return mine == theirs
 
     def __hash__(self):
-        return hash(self.tensor.name)
+        name = self.name()
+        return hash(self.tensor.name if name is None else name)
 
     def __repr__(self):
         return f"{self.tensor.name}.dtype"
@@ -191,6 +195,8 @@ class DtypeOf:
 
 
 def dtype_name(value):
+    if isinstance(value, str):
+        return value
     if isinstance(value, DtypeOf):
         return value.name()
     if isinstance(value, Member):
@@ -203,6 +209,8 @@ def wire_dtype(value):
         return {"of": value.tensor.name}
     if isinstance(value, Member) and value.member_of(NKI_LANGUAGE) is not None:
         return {"named": value.member_of(NKI_LANGUAGE)}
+    if isinstance(value, str) and value in ELEMENT_BYTES:
+        return {"named": value}
     raise KernelError(
         f"a dtype must be a tensor's `dtype` or an `nl` type, not `{value!r}`"
     )

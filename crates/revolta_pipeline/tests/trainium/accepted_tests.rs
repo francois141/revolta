@@ -267,6 +267,32 @@ fn a_gather_reads_an_index_tile_a_column_at_a_time() {
     assert_eq!(actual, expected);
 }
 
+// Test that `nl` dtypes compare and hash as their names, as NKI's dtype strings do.
+#[test]
+fn nl_dtypes_key_tables_as_their_names() {
+    let path = common::trainium::fixtures_dir().join("success/dtype_keys.py");
+    let call = KernelCall {
+        dtypes: &[("x", "float32")],
+        ..KernelCall::new(&[("x", &[1, 6])])
+    };
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let outputs = evaluate(&lowered)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+
+    let actual: Vec<_> = outputs
+        .outputs
+        .iter()
+        .flat_map(|(_, elements)| elements)
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    assert_eq!(actual, ["x[0]", "x[1]", "x[2]", "x[3]", "0", "0"]);
+}
+
 // Test that a `double_row` matmul adds the products of its partitions and of both its rows, and
 // that `dma_compute` adds its two sources.
 #[test]
