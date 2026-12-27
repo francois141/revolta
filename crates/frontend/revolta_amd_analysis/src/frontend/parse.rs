@@ -44,7 +44,8 @@ fn operand(text: &str) -> Option<Operand> {
         "off" => return Some(Operand::Off),
         "src_shared_base" => return Some(Operand::SharedBase),
         "lds" => return Some(Operand::Lds),
-        "bound_ctrl:1" => return Some(Operand::BoundCtrl),
+        // On gfx950 LLVM assembles both spellings with the DPP bound bit set.
+        "bound_ctrl:0" | "bound_ctrl:1" => return Some(Operand::BoundCtrl),
         "dst_sel:DWORD" => return Some(Operand::SdwaDstDword),
         "dst_unused:UNUSED_PAD" => return Some(Operand::SdwaDstUnusedPad),
         "sc0" => return Some(Operand::CachePolicy(CachePolicy::Sc0)),
@@ -466,6 +467,8 @@ mod tests {
             value: 3,
         };
         assert_eq!(operand("vmcnt(3)"), Some(vm3));
+        assert_eq!(operand("bound_ctrl:0"), Some(Operand::BoundCtrl));
+        assert_eq!(operand("bound_ctrl:1"), Some(Operand::BoundCtrl));
         assert_eq!(operand("-1"), Some(Imm(-1)));
         // Float modifiers wrap registers; negative float constants keep their encoded bits.
         assert_eq!(operand("-v7"), Some(Operand::Neg(Box::new(vgpr(7, 7)))));
@@ -520,7 +523,7 @@ mod tests {
             "s[3:0]",
             "x0",
             "glc",
-            "bound_ctrl:0",
+            "bound_ctrl:2",
             "vmcnt(x)",
             "--1",
         ] {
