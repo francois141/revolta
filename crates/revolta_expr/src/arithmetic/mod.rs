@@ -11,49 +11,93 @@ pub mod lut;
 pub mod select;
 pub mod sign;
 
+use std::collections::HashSet;
+
 use crate::symbolic_full::{ExprArena, ExprId, ExprNode, RealRepr, Type};
 
-const MAX_COMMUTATIVE_DEPTH: u32 = 4;
-
-/// Check whether two expressions denote the same value up to bounded commutativity of
-/// `Add`, `Mul`, `Max`, and `Min`, matching equal constants, inputs, and parameters across nodes.
-pub fn same_value(arena: &ExprArena, left: ExprId, right: ExprId) -> bool {
-    same_value_within(arena, left, right, MAX_COMMUTATIVE_DEPTH)
+/// Whether two expressions are the same value: one node, or equal constants, input elements
+/// or parameters, which separate executions create as separate nodes, or one operation of
+/// the same values, a commutative one's in either order (two lanes combining a swapped pair).
+pub fn same_value(arena: &ExprArena, a: ExprId, b: ExprId) -> bool {
+    same_value_within(arena, a, b, COMMUTED_DEPTH, &mut HashSet::new())
 }
 
-fn same_value_within(arena: &ExprArena, left: ExprId, right: ExprId, depth: u32) -> bool {
-    let (left_id, right_id) = (arena.value(left), arena.value(right));
-    if left_id == right_id {
+/// How many commutative operations deep `same_value` looks for swapped operands.
+const COMMUTED_DEPTH: u32 = 4;
+
+fn same_value_within(
+    arena: &ExprArena,
+    a: ExprId,
+    b: ExprId,
+    depth: u32,
+    same: &mut HashSet<(ExprId, ExprId)>,
+) -> bool {
+    let (a, b) = (arena.value(a), arena.value(b));
+    if a == b || same.contains(&(a, b)) {
         return true;
     }
-
-    let (left_node, right_node) = (arena.node(left_id), arena.node(right_id));
-    if matches!(
-        left_node,
+    let (a_ty, b_ty) = (arena.ty(a), arena.ty(b));
+    let (a_node, b_node) = (arena.node(a), arena.node(b));
+    let atom = matches!(
+        a_node,
         ExprNode::IntConst(_)
             | ExprNode::RealConst(_)
             | ExprNode::BoolConst(_)
             | ExprNode::InputElement { .. }
             | ExprNode::ParamSymbol(_)
-    ) {
-        return left_node == right_node;
+    );
+    if atom {
+        return a_node == b_node;
     }
-
-    if depth == 0 || arena.ty(left_id) != arena.ty(right_id) {
+    let (Some(a_operands), Some(b_operands)) = (operands(a_node), operands(b_node)) else {
+        return false;
+    };
+    if a_ty != b_ty || std::mem::discriminant(a_node) != std::mem::discriminant(b_node) {
         return false;
     }
 
-    let (left_a, left_b, right_a, right_b) = match (left_node, right_node) {
-        (ExprNode::Add(a, b), ExprNode::Add(u, v))
-        | (ExprNode::Mul(a, b), ExprNode::Mul(u, v))
-        | (ExprNode::Max(a, b), ExprNode::Max(u, v))
-        | (ExprNode::Min(a, b), ExprNode::Min(u, v)) => (*a, *b, *u, *v),
-        _ => return false,
+    let mut in_order = || {
+        a_operands
+            .iter()
+            .zip(&b_operands)
+            .all(|(&x, &u)| same_value_within(arena, x, u, depth, same))
     };
+    let commutative = matches!(
+        a_node,
+        ExprNode::Add(..) | ExprNode::Mul(..) | ExprNode::Max(..) | ExprNode::Min(..)
+    );
+    let equal = in_order()
+        || (commutative && depth > 0 && {
+            let ([x, y], [u, v]) = (
+                [a_operands[0], a_operands[1]],
+                [b_operands[0], b_operands[1]],
+            );
+            same_value_within(arena, x, v, depth - 1, same)
+                && same_value_within(arena, y, u, depth - 1, same)
+        });
+    if equal {
+        same.insert((a, b));
+    }
+    equal
+}
 
-    let same = |lhs, rhs| same_value_within(arena, lhs, rhs, depth - 1);
-    (same(left_a, right_a) && same(left_b, right_b))
-        || (same(left_a, right_b) && same(left_b, right_a))
+/// The operands of an operation that is determined by them and its kind alone.
+fn operands(node: &ExprNode) -> Option<Vec<ExprId>> {
+    use ExprNode::*;
+    match node {
+        IntConst(_) | RealConst(_) | BoolConst(_) | Symbol(_) | ParamSymbol(_) => None,
+        InputElement { .. } | Prmt { .. } | SymbolicRead { .. } | Discarded | Undefined => None,
+        Neg(_) | Exp(_) | Exp2(_) | Log(_) | Log2(_) | Sqrt(_) | Rcp(_) | Erf(_) | Gelu(_)
+        | Tanh(_) | Rsqrt(_) | Sigmoid(_) | Abs(_) | Sign(_) | RoundEven(_) | Trunc(_)
+        | Floor(_) | BitNot(_) | Popc(_) | Not(_) | ToFloat(_) | Add(..) | Sub(..) | Mul(..)
+        | Div(..) | Rem(..) | Max(..) | Min(..) | BitAnd(..) | BitOr(..) | BitXor(..) | Shl(..)
+        | Shr(..) | LShr(..) | Eq(..) | Ne(..) | Lt(..) | Le(..) | Gt(..) | Ge(..) | And(..)
+        | Or(..) | Copysign(..) | Select(..) | Fma(..) | Median3(..) => {
+            let mut operands = Vec::new();
+            node.for_each_child(|child| operands.push(child));
+            Some(operands)
+        }
+    }
 }
 
 fn is_float_value(arena: &ExprArena, expr: ExprId) -> bool {

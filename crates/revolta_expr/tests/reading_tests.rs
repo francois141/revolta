@@ -1,4 +1,4 @@
-use revolta_expr::arithmetic::select;
+use revolta_expr::arithmetic::{same_value, select};
 use revolta_expr::symbolic_full::{ExprArena, ExprNode, Type, Width};
 
 // Test that ordering selects against constants lift to `Max` / `Min` while equality selects
@@ -32,4 +32,22 @@ fn select_readings_lift_constant_clamps_and_collapse_equal_arms() {
         select::real_arms(&mut arena, f32_type, is_equal, second_input, first_input),
         None
     );
+}
+
+/// Two sums built separately from the same operands in the same order are one value however
+/// deep they are; a different operand at the bottom makes another.
+#[test]
+fn same_value_compares_whole_operations_in_operand_order() {
+    let mut arena = ExprArena::new();
+    let a = arena.intern_string("a");
+    let elements: Vec<_> = (0..12).map(|i| arena.input_element(a, i)).collect();
+    let sum = |arena: &mut ExprArena, first| {
+        let start = arena.input_element(a, first);
+        elements[1..]
+            .iter()
+            .fold(start, |acc, &x| arena.add(Type::Real, acc, x))
+    };
+    let (one, other, different) = (sum(&mut arena, 0), sum(&mut arena, 0), sum(&mut arena, 1));
+    assert!(same_value(&arena, one, other));
+    assert!(!same_value(&arena, one, different));
 }
