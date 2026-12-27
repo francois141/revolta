@@ -31,6 +31,14 @@ impl<I: Id> VectorClock<I> {
     }
 
     pub fn join(&mut self, other: &Self) {
+        self.combine(other, Position::max);
+    }
+
+    pub fn meet(&mut self, other: &Self) {
+        self.combine(other, Position::min);
+    }
+
+    fn combine(&mut self, other: &Self, merge: impl Fn(Position, Position) -> Position) {
         assert_eq!(
             self.positions.len(),
             other.positions.len(),
@@ -38,7 +46,7 @@ impl<I: Id> VectorClock<I> {
         );
 
         for (current, &incoming) in self.positions.values_mut().zip(other.positions.values()) {
-            *current = (*current).max(incoming);
+            *current = merge(*current, incoming);
         }
     }
 }
@@ -75,6 +83,20 @@ mod tests {
         assert_eq!(first.position(Actor(0)), Position(2));
         assert_eq!(first.position(Actor(1)), Position(1));
         assert_eq!(second.position(Actor(0)), Position(1));
+    }
+
+    #[test]
+    fn meet_keeps_only_the_common_prefix_of_each_component() {
+        let mut first = VectorClock::zero(2);
+        first.tick(Actor(0));
+        let mut second = first.clone();
+        first.tick(Actor(0));
+        second.tick(Actor(1));
+
+        first.meet(&second);
+
+        assert_eq!(first.position(Actor(0)), Position(1));
+        assert_eq!(first.position(Actor(1)), Position(0));
     }
 
     #[test]
