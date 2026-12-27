@@ -1,5 +1,5 @@
 //! The JSON launch file (`revolta verify-race --config FILE`): the keys every ISA shares
-//! (`description`, `kernel`, `spec`, `dims`), split off by `LaunchFile`, and the field types
+//! (`description`, `kernel`, `spec`, `dims`, `indices`), split off by `LaunchFile`, and the field types
 //! the ISAs' own configs' `from_launch` share: dims, addresses, arrays laid out in
 //! memory, parameters. Each analysis crate's `launch` module documents its own keys.
 
@@ -28,6 +28,8 @@ pub struct SpecFile {
     /// As the launch file wrote it: relative to the launch file's directory.
     pub path: PathBuf,
     pub dims: BTreeMap<String, u64>,
+    /// The integers of the spec's index arrays, row-major.
+    pub indices: BTreeMap<String, Vec<i64>>,
 }
 
 impl LaunchFile {
@@ -46,14 +48,21 @@ impl LaunchFile {
         let kernel = take(&mut config, "kernel")?;
         let spec: Option<PathBuf> = take(&mut config, "spec")?;
         let dims: Option<BTreeMap<String, u64>> = take(&mut config, "dims")?;
+        let indices: Option<BTreeMap<String, Vec<i64>>> = take(&mut config, "indices")?;
 
-        let spec = match (spec, dims) {
-            (Some(path), dims) => Some(SpecFile {
+        let spec = match (spec, dims, indices) {
+            (Some(path), dims, indices) => Some(SpecFile {
                 path,
                 dims: dims.unwrap_or_default(),
+                indices: indices.unwrap_or_default(),
             }),
-            (None, Some(dims)) if !dims.is_empty() => return Err("`dims` needs a `spec`".into()),
-            (None, _) => None,
+            (None, Some(dims), _) if !dims.is_empty() => {
+                return Err("`dims` needs a `spec`".into());
+            }
+            (None, _, Some(indices)) if !indices.is_empty() => {
+                return Err("`indices` needs a `spec`".into());
+            }
+            (None, _, _) => None,
         };
 
         Ok(LaunchFile {

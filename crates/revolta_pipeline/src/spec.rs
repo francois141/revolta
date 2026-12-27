@@ -40,9 +40,10 @@ impl Spec {
     pub(crate) fn parse(
         spec_text: &str,
         dims: &HashMap<String, u64>,
+        indices: &HashMap<String, Vec<i64>>,
     ) -> Result<Self, SpecBuildError> {
         let parsed = revolta_spec::parse_spec(spec_text).map_err(SpecBuildError::Parse)?;
-        let (env, outputs) = revolta_spec::instantiate(&parsed, dims)
+        let (env, outputs) = revolta_spec::instantiate_with_indices(&parsed, dims, indices)
             .map_err(|err| SpecBuildError::Invalid(InvalidSpec::Instantiate(err)))?;
 
         let arrays: Vec<String> = outputs.iter().map(|output| output.array.clone()).collect();

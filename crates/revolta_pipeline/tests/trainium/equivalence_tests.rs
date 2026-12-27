@@ -12,7 +12,8 @@ use revolta_expr::SymbolicOutputs;
 use revolta_graph::GraphConclusion;
 use revolta_pipeline::{
     CanonicalBackend, CanonicalCheckError, CanonicalCoverage, EquivalenceFailure, Inequivalence,
-    PipelineError, SpecInput, SpecSource, check_equivalence, verify_kernel_canonical, verify_race,
+    KernelInput, LaunchSource, PipelineError, SpecInput, SpecSource, check_equivalence,
+    verify_kernel_canonical, verify_race,
 };
 use revolta_trainium_analysis::frontend::parse::{Constant, KernelCall, TileSizes};
 
@@ -68,6 +69,55 @@ fn nki_sampled_verification_reports_sampled_coverage_while_full_refutes_tail() {
         ineq,
         Inequivalence::Refuted {
             refuted: [3, 4, 5].map(|i| ("out".to_string(), i)).to_vec(),
+            unproven: vec![],
+        }
+    );
+}
+
+// Test that a launch's `indices` give the spec's index arrays their integers: the rows the
+// kernel's `contents` make its DMAs move verify, and a changed row is refuted.
+#[test]
+fn launch_indices_fill_the_spec_index_arrays() {
+    let launch = |picked: &str| {
+        let spec = fixtures_dir().join("success/dynamic_dma.spec");
+        LaunchSource::InlineJson(format!(
+            r#"{{"kernel": "kernel", "spec": {spec:?}, "dims": {{"N": 6, "W": 2, "ROWS": 2, "ONE": 1, "N3": 3}},
+                "indices": {{"picked": {picked}, "start": [3]}},
+                "shapes": {{"x": [6, 2], "rows": [3, 1], "start": [1, 1], "places": [2, 1]}},
+                "contents": {{"rows": [5, 7, 2], "start": [3], "places": [0, 2]}},
+                "write_after_write": "ordered", "trace": {{}}}}"#
+        ))
+    };
+    let verify = |picked: &str| {
+        let kernel = KernelInput {
+            launch_source: launch(picked),
+            ..fixture_input("success/dynamic_dma.py")
+        };
+        let spec = SpecInput {
+            source: SpecSource::FromLaunchFile,
+            dims: HashMap::new(),
+        };
+        verify_kernel_canonical(&kernel, &spec, &CanonicalBackend::default())
+    };
+
+    let verified = verify("[5, 2]").unwrap();
+    assert_eq!(
+        verified.solution.equiv_report.coverage(),
+        CanonicalCoverage::Full { total: 14 }
+    );
+
+    let err = verify("[5, 3]").unwrap_err();
+    let PipelineError::EquivalenceFailed {
+        cause: EquivalenceFailure::Canonical(CanonicalCheckError::NotEquivalent(ineq)),
+        ..
+    } = err
+    else {
+        panic!("expected a refuted gathered row, got {err}");
+    };
+    assert_eq!(
+        ineq,
+        Inequivalence::Refuted {
+            refuted: [2, 3].map(|i| ("gathered".to_string(), i)).to_vec(),
             unproven: vec![],
         }
     );

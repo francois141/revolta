@@ -108,8 +108,9 @@ impl SpecInput {
                 let mut dims: HashMap<String, u64> = launch_spec.dims.clone().into_iter().collect();
                 dims.extend(self.dims.clone());
 
+                let indices = launch_spec.indices.clone().into_iter().collect();
                 let spec_text = read_file(&launch_spec.path)?;
-                parse_spec_file(&spec_text, launch_spec.path.clone(), &dims)
+                parse_spec_file(&spec_text, launch_spec.path.clone(), &dims, &indices)
             }
             (SpecSource::SpecTextOrFilePath(_), Some(launch_spec)) => {
                 Err(PipelineError::ConflictingSpecs {
@@ -118,7 +119,7 @@ impl SpecInput {
             }
             (SpecSource::SpecTextOrFilePath(spec_arg), None) => {
                 // Parse inline text first so formula arguments do not hit the filesystem.
-                match Spec::parse(spec_arg, &self.dims) {
+                match Spec::parse(spec_arg, &self.dims, &HashMap::new()) {
                     Ok(spec) => Ok(spec),
                     Err(SpecBuildError::Invalid(invalid)) => {
                         Err(PipelineError::InvalidSpec(invalid))
@@ -129,6 +130,7 @@ impl SpecInput {
                                 &file_text,
                                 PathBuf::from(spec_arg),
                                 &self.dims,
+                                &HashMap::new(),
                             );
                         }
 
@@ -154,8 +156,9 @@ fn parse_spec_file(
     spec_text: &str,
     spec_path: PathBuf,
     dims: &HashMap<String, u64>,
+    indices: &HashMap<String, Vec<i64>>,
 ) -> Result<Spec, PipelineError> {
-    Spec::parse(spec_text, dims).map_err(|err| match err {
+    Spec::parse(spec_text, dims, indices).map_err(|err| match err {
         SpecBuildError::Parse(err) => PipelineError::from_parse_error(
             "spec parse error",
             Some(err.error.to_string()),

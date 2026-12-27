@@ -1,0 +1,14 @@
+dim N;
+dim W;
+dim ROWS;
+dim ONE;
+dim N3;
+array x[N, W];
+array picked[ROWS] index;
+array start[ONE] index;
+array gathered[ROWS, W];
+array window[ROWS, W];
+array scattered[N3, W];
+gathered[i, j] = x[picked[i], j];
+window[i, j] = x[start[0] + i, j];
+scattered[i, j] = where(i == 0, x[0, j], where(i == 1, x[4, j], x[1, j]));
