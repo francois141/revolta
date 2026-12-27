@@ -117,6 +117,13 @@ impl EventGraph {
         self.thread_of(*issue)
     }
 
+    pub(crate) fn issue_points<'a>(&'a self, event: &'a EventId) -> &'a [EventId] {
+        match self.event(*event).ctx {
+            ExecContext::Async(op) => &self.async_ops[op].issues,
+            ExecContext::Thread(_) | ExecContext::Generation(_) => std::slice::from_ref(event),
+        }
+    }
+
     pub(crate) fn single_issue(&self, op: AsyncOpId) -> EventId {
         let [issue] = &*self.async_ops[op].issues else {
             unreachable!("expected a single issuer");

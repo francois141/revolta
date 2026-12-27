@@ -154,25 +154,42 @@ impl<'g> HappensBefore<'g> {
         }
 
         for c in &generation.contributions {
-            let async_completion = matches!(c.kind, ContributionKind::AsyncCompletion { .. });
-
+            let points = graph.issue_points(&c.event);
             match self.relation {
-                Relation::Memory if async_completion => {
-                    let issue = self.stamp_of(c.event);
-                    stamp.observed.join(&issue.full);
-                    stamp.observed.join(&issue.observed);
+                Relation::Memory if matches!(c.kind, ContributionKind::AsyncCompletion { .. }) => {
+                    let observed = self.common_observations(points);
+                    stamp.observed.join(&observed);
                 }
                 Relation::Memory if !joins(generation.kind, c.kind) => {}
-                Relation::Memory | Relation::Execution => stamp.join(&self.stamp_of(c.event)),
+                Relation::Memory | Relation::Execution => {
+                    for &point in points {
+                        stamp.join(&self.stamp_of(point));
+                    }
+                }
             }
         }
 
         stamp
     }
 
+    fn common_observations(&self, issues: &[EventId]) -> VectorClock<ThreadIdx> {
+        let mut clocks = issues.iter().map(|&issue| {
+            let Stamp { full, mut observed } = self.stamp_of(issue);
+            observed.join(&full);
+            observed
+        });
+
+        let mut common = clocks.next().expect("an async operation has an issuer");
+        for clock in clocks {
+            common.meet(&clock);
+        }
+
+        common
+    }
+
     fn stamp_of(&self, event: EventId) -> Stamp {
         let threads = self.graph.threads() as usize;
-        let Some((t, position)) = self.points[self.anchor(event).0 as usize] else {
+        let Some((t, position)) = self.point(event) else {
             return Stamp::zero(threads);
         };
 
@@ -183,13 +200,6 @@ impl<'g> HappensBefore<'g> {
 
         stamp.full.advance_to(t, position);
         stamp
-    }
-
-    fn anchor(&self, event: EventId) -> EventId {
-        match self.graph.event(event).ctx {
-            ExecContext::Async(op) => self.graph.single_issue(op),
-            ExecContext::Thread(_) | ExecContext::Generation(_) => event,
-        }
     }
 
     fn last_release(&self, t: ThreadIdx, at: Position) -> Option<&(Position, Stamp)> {
@@ -208,7 +218,8 @@ impl<'g> HappensBefore<'g> {
                 Some(stamp) => stamp.clone(),
                 None => Stamp::zero(self.graph.threads() as usize),
             },
-            ExecContext::Thread(_) | ExecContext::Async(_) => self.stamp_of(event),
+            ExecContext::Thread(_) => self.stamp_of(event),
+            ExecContext::Async(_) => unreachable!("async operations use their issue points"),
         }
     }
 
@@ -219,8 +230,9 @@ impl<'g> HappensBefore<'g> {
                 .get(&g)
                 .map(|stamp| stamp.components(thread))
                 .unwrap_or_default(),
-            ExecContext::Thread(_) | ExecContext::Async(_) => {
-                let (t, position) = self.points[self.anchor(b).0 as usize].expect("an anchor");
+            ExecContext::Async(_) => unreachable!("async operations use their issue points"),
+            ExecContext::Thread(_) => {
+                let (t, position) = self.point(b).expect("a thread event");
                 let (full, observed) = self
                     .last_release(t, position)
                     .map(|(_, stamp)| stamp.components(thread))
@@ -232,6 +244,23 @@ impl<'g> HappensBefore<'g> {
     }
 
     pub fn precedes(&self, a: EventId, b: EventId) -> bool {
+        let points = self.graph.issue_points(&b);
+        let ordered = |&point| self.precedes_at(a, b, |t| self.components(point, t));
+
+        // Execution waits for every issuer. Memory visibility must hold at each
+        // issue point, possibly via different observations of the same completion.
+        match self.relation {
+            Relation::Execution => points.iter().any(ordered),
+            Relation::Memory => points.iter().all(ordered),
+        }
+    }
+
+    fn precedes_at(
+        &self,
+        a: EventId,
+        b: EventId,
+        components: impl Fn(ThreadIdx) -> (Position, Position),
+    ) -> bool {
         if a == b {
             return false;
         }
@@ -240,7 +269,7 @@ impl<'g> HappensBefore<'g> {
         let position = |r: EventId| self.points[r.0 as usize].expect("a thread event");
         let ordered = |r: EventId| {
             let (t, p) = position(r);
-            self.components(b, t).0 >= p
+            components(t).0 >= p
         };
 
         match graph.event(a).ctx {
@@ -253,7 +282,7 @@ impl<'g> HappensBefore<'g> {
                 let observers = self.observers.get(&op).map_or(&[][..], Vec::as_slice);
                 observers.iter().any(|&r| {
                     let (t, p) = position(r);
-                    let (full, observed) = self.components(b, t);
+                    let (full, observed) = components(t);
                     r == b || full >= p || observed >= p
                 })
             }
@@ -269,10 +298,15 @@ impl<'g> HappensBefore<'g> {
     }
 
     pub fn view(&self, b: EventId) -> View<'_, 'g> {
+        let stamp = match self.graph.issue_points(&b) {
+            [point] => Some(self.stamp_at(*point)),
+            _ => None,
+        };
+
         View {
             hb: self,
             event: b,
-            stamp: self.stamp_at(b),
+            stamp,
         }
     }
 
@@ -291,48 +325,53 @@ impl<'g> HappensBefore<'g> {
 pub struct View<'h, 'g> {
     hb: &'h HappensBefore<'g>,
     event: EventId,
-    stamp: Stamp,
+    stamp: Option<Stamp>,
 }
 
 impl View<'_, '_> {
     pub fn precedes(&self, a: EventId) -> bool {
-        let hb = self.hb;
-        let graph = hb.graph;
-        let b = self.event;
+        match &self.stamp {
+            Some(stamp) => self.hb.precedes_at(a, self.event, |t| stamp.components(t)),
+            None => self.hb.precedes(a, self.event),
+        }
+    }
+}
 
-        if a == b {
-            return false;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{GraphBuilder, ProgramPoint, Provenance, Terminal};
+
+    #[test]
+    fn collective_execution_order_does_not_imply_memory_visibility() {
+        let provenance = Provenance {
+            kernel: "tile".into(),
+            block_dim: (2, 1, 1),
+            grid_dim: (1, 1, 1),
+            thread_description: None,
+            targets: Vec::new(),
+            instructions: Vec::new(),
+        };
+
+        let mut builder = GraphBuilder::new(provenance, 2);
+        let pc = ProgramPoint(0);
+        let members = [ThreadIdx(0), ThreadIdx(1)];
+        let markers = members.map(|t| builder.custom_event(t, pc, "marker", "before issue"));
+        let op = builder.collective_async_issue(members, pc, "tile", "tile");
+        let done = builder.async_complete(op);
+
+        for member in members {
+            builder.exit(member, pc);
         }
 
-        let position = |r: EventId| hb.points[r.0 as usize].expect("a release is a thread event");
-        let ordered = |r: EventId| {
-            let (t, p) = position(r);
-            self.stamp.full.position(t) >= p
-        };
+        let graph = builder.finish(Terminal::Completed);
+        let execution = HappensBefore::extract(&graph, Refused::default(), Relation::Execution);
+        let memory = HappensBefore::extract(&graph, Refused::default(), Relation::Memory);
 
-        let observed = |r: EventId| {
-            let (t, p) = position(r);
-            r == b || ordered(r) || self.stamp.observed.position(t) >= p
-        };
-
-        match graph.event(a).ctx {
-            ExecContext::Thread(_) => ordered(a),
-            ExecContext::Async(op) => {
-                if graph.event(b).ctx == ExecContext::Async(op) {
-                    return graph.event(b).kind == EventKind::AsyncComplete(op);
-                }
-
-                let observers = hb.observers.get(&op).map_or(&[][..], Vec::as_slice);
-                observers.iter().any(|&r| observed(r))
-            }
-            ExecContext::Generation(g) => {
-                hb.generations.contains_key(&g)
-                    && graph
-                        .generation(g)
-                        .releases
-                        .iter()
-                        .any(|&r| r == b || ordered(r))
-            }
+        for prior in markers {
+            assert!(execution.precedes(prior, done));
+            assert!(!memory.precedes(prior, done));
+            assert!(!memory.view(done).precedes(prior));
         }
     }
 }
