@@ -790,7 +790,7 @@ enum Value {
     /// `t.ap(pattern, offset=offset)`: a strided view of `t`, each pair `[step, count]`.
     Pattern {
         tensor: TensorName,
-        pattern: Vec<[u64; 2]>,
+        pattern: Vec<(i64, u64)>,
         offset: u64,
     },
     /// A function of a module, called by running its body.
@@ -1273,7 +1273,10 @@ impl Trace<'_> {
             else {
                 bail!(line, "`{callee}` takes `[step, count]` pairs");
             };
-            steps.push([integer(&step, "step")?, integer(&count, "count")?]);
+            let Value::Int(step) = step else {
+                bail!(line, "`{callee}` needs an integer step, not `{step}`");
+            };
+            steps.push((step, integer(&count, "count")?));
         }
         Ok(Value::Pattern {
             tensor,
@@ -2778,7 +2781,7 @@ fn region_extents(
         Value::Pattern {
             tensor, pattern, ..
         } => {
-            let counts = pattern.iter().map(|&[_, count]| count).collect();
+            let counts = pattern.iter().map(|&(_, count)| count).collect();
             return Ok((tensor.clone(), counts));
         }
         other => bail!(

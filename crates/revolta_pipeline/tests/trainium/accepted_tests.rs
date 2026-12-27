@@ -880,6 +880,15 @@ fn the_access_patterns_kernel_parses_lowers_and_runs_as_expected() {
     );
 }
 
+#[test]
+fn the_reversed_pattern_kernel_parses_lowers_and_runs_as_expected() {
+    common::trainium::fixture_check(
+        "success/reversed_pattern",
+        &[],
+        &KernelCall::new(&[("a", &[2, 3]), ("rows", &[2, 3])]),
+    );
+}
+
 // Its `scale` memset, overwritten unread, races under the baseline; it runs in program order.
 #[test]
 fn the_scan_kernel_parses_lowers_and_runs_as_expected() {

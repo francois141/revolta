@@ -86,7 +86,7 @@ pub enum Layout {
     /// position `offset + steps . local` of the tensor's row-major layout, `storage`.
     Pattern {
         offset: u64,
-        steps: Vec<u64>,
+        steps: Vec<i64>,
         storage: Shape,
     },
 }
@@ -133,12 +133,13 @@ impl TensorRegion {
                 steps,
                 storage,
             } => {
-                let position = steps
-                    .iter()
-                    .zip(&local.0)
-                    .fold(*offset, |position, (step, coordinate)| {
-                        position + step * coordinate
-                    });
+                let position = steps.iter().zip(&local.0).fold(
+                    i128::from(*offset),
+                    |position, (&step, &coordinate)| {
+                        position + i128::from(step) * i128::from(coordinate)
+                    },
+                );
+                let position = u64::try_from(position).expect("lowering bounds every pattern");
                 storage.index_at(position)
             }
         }

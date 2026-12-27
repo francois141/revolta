@@ -1600,7 +1600,7 @@ impl Scope {
     fn pattern(
         &self,
         name: &TensorName,
-        pattern: &[[u64; 2]],
+        pattern: &[(i64, u64)],
         offset: u64,
     ) -> Result<RegionOperand<'_>, StatementError> {
         let id = self.ids[name];
@@ -1612,30 +1612,32 @@ impl Scope {
         if pattern.is_empty() {
             return Err(problem(PatternProblem::Empty));
         }
-        if pattern.iter().any(|&[_, count]| count == 0) {
+        if pattern.iter().any(|&(_, count)| count == 0) {
             return Err(problem(PatternProblem::ZeroCount));
         }
-        let span = |pairs: &[[u64; 2]]| {
-            pairs.iter().try_fold(0u64, |span, &[step, count]| {
-                step.checked_mul(count - 1)?.checked_add(span)
-            })
+        let reach = |pairs: &[(i64, u64)], start: u64| {
+            pairs
+                .iter()
+                .fold([i128::from(start); 2], |[low, high], &(step, count)| {
+                    let span = i128::from(step) * i128::from(count - 1);
+                    [low + span.min(0), high + span.max(0)]
+                })
         };
+        let within = |[low, high]: [i128; 2], size: u64| low >= 0 && high < i128::from(size);
         let size = entry.shape.element_count();
-        let last = span(pattern).and_then(|span| span.checked_add(offset));
-        if !matches!((last, size), (Some(last), Some(size)) if last < size) {
+        if !matches!(size, Some(size) if within(reach(pattern, offset), size)) {
             return Err(problem(PatternProblem::OutOfBounds));
         }
         if entry.memory != Memory::Hbm {
             let free: u64 = entry.shape.0[1..].iter().product();
-            if pattern[0][0] != free {
+            if u64::try_from(pattern[0].0) != Ok(free) {
                 return Err(problem(PatternProblem::PartitionStep { free }));
             }
-            let within = span(&pattern[1..]).and_then(|span| span.checked_add(offset % free));
-            if !matches!(within, Some(within) if within < free) {
+            if !within(reach(&pattern[1..], offset % free), free) {
                 return Err(problem(PatternProblem::CrossesPartition { free }));
             }
         }
-        let counts = Shape(pattern.iter().map(|&[_, count]| count).collect());
+        let counts = Shape(pattern.iter().map(|&(_, count)| count).collect());
         Ok(RegionOperand {
             name: &entry.name,
             memory: entry.memory,
@@ -1644,7 +1646,7 @@ impl Scope {
                 shape: counts.clone(),
                 layout: Layout::Pattern {
                     offset,
-                    steps: pattern.iter().map(|&[step, _]| step).collect(),
+                    steps: pattern.iter().map(|&(step, _)| step).collect(),
                     storage: entry.shape.clone(),
                 },
             },
@@ -1675,10 +1677,14 @@ impl Scope {
             });
         }
         let mut steps = vec![0; extents.len()];
-        let mut stride = 1;
+        let mut stride = 1u64;
         for (dimension, &extent) in extents.iter().enumerate().rev() {
             if extent == target[dimension] {
-                steps[dimension] = stride;
+                steps[dimension] =
+                    i64::try_from(stride).map_err(|_| StatementError::AccessPattern {
+                        tensor: name.clone(),
+                        problem: PatternProblem::OutOfBounds,
+                    })?;
             }
             stride *= extent;
         }

@@ -506,7 +506,7 @@ class Tensor(Views):
         pairs = []
         for pair in pattern:
             step, count = pair
-            pairs.append([non_negative(step, "a step"), non_negative(count, "a count")])
+            pairs.append([integer(step, "a step"), non_negative(count, "a count")])
         return Pattern(self, pairs, non_negative(offset or 0, "an offset"))
 
     def indirect(self, index, num_elem=None):
@@ -980,12 +980,16 @@ def is_int(value):
     )
 
 
-def non_negative(value, what):
+def integer(value, what):
     if isinstance(value, Register):
         value = value.value
     if not is_int(value):
         raise KernelError(f"{what} must be an integer, not `{value!r}`")
-    value = int(value)
+    return int(value)
+
+
+def non_negative(value, what):
+    value = integer(value, what)
     if value < 0:
         raise Unsupported(f"{what} must not be negative, not {value}")
     return value

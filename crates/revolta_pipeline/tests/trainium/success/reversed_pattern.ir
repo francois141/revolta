@@ -1,0 +1,10 @@
+kernel kernel(a, rows) -> flipped
+  a: hbm[2, 3]
+  rows: hbm[2, 3]
+  t: sbuf[2, 3]
+  flipped: hbm[2, 3]
+  u: sbuf[2, 3]
+  t = dma(a.ap([[3, 2], [-1, 3]], offset=2))
+  flipped = dma(t)
+  u = dma(a)
+  rows.ap([[-3, 2], [1, 3]], offset=3) = dma(u)

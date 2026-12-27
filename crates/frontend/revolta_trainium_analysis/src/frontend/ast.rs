@@ -364,10 +364,11 @@ pub enum Operand {
         tensor: TensorName,
         dims: Vec<Subscript>,
     },
-    /// `tensor.ap(pattern, offset=offset)`: a strided view, each pair `[step, count]`.
+    /// `tensor.ap(pattern, offset=offset)`: a strided view, each pair `[step, count]`, steps
+    /// possibly negative.
     Pattern {
         tensor: TensorName,
-        pattern: Vec<[u64; 2]>,
+        pattern: Vec<(i64, u64)>,
         offset: u64,
     },
     /// `nl.broadcast_to(tensor, shape)`: the whole tensor read at `shape`, of its rank,
@@ -555,7 +556,7 @@ impl fmt::Display for Operand {
             } => {
                 let pairs: Vec<String> = pattern
                     .iter()
-                    .map(|[step, count]| format!("[{step}, {count}]"))
+                    .map(|(step, count)| format!("[{step}, {count}]"))
                     .collect();
                 write!(f, "{tensor}.ap([{}], offset={offset})", pairs.join(", "))
             }

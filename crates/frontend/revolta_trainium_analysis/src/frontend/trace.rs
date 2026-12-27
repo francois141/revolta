@@ -425,7 +425,7 @@ enum WireOperand {
     },
     Pattern {
         tensor: String,
-        pattern: Vec<[u64; 2]>,
+        pattern: Vec<(i64, u64)>,
         offset: u64,
     },
     Broadcast {
