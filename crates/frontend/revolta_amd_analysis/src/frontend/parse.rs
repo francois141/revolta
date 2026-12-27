@@ -1,6 +1,8 @@
 //! Parse Clang AMD kernels into opcodes, typed operands, and launch settings.
 //! Lowering validates opcodes and instruction-specific operand constraints.
 
+mod constant_expr;
+
 use std::collections::BTreeMap;
 
 use super::ast::{CachePolicy, Counter, DppSelect, Instruction, Kernel, Operand, RegFile, SdwaSel};
@@ -147,16 +149,17 @@ fn operand(text: &str) -> Option<Operand> {
         let size = u8::try_from(integer(size.trim())?).ok()?;
         return Some(Operand::ModeField { offset, size });
     }
-    if let Some((name, rest)) = text.split_once('(') {
+    if let Some((name, rest)) = text.strip_suffix(')').and_then(|s| s.split_once('(')) {
         let counter = match name {
             "vmcnt" => Counter::Vm,
             "expcnt" => Counter::Exp,
             "lgkmcnt" => Counter::Lgkm,
             _ => return None,
         };
-        let value = integer(rest.strip_suffix(')')?)?;
+        let value = integer(rest)?;
         return Some(Operand::Wait { counter, value });
     }
+
     let file = match text.chars().next()? {
         's' => RegFile::Scalar,
         'v' => RegFile::Vector,
@@ -164,11 +167,13 @@ fn operand(text: &str) -> Option<Operand> {
         _ => return None,
     };
     let rest = &text[1..];
-    // Inline asm may name one register in brackets, `v[29]`, or bound a range in hexadecimal.
     let (first, last): (u32, u32) = match rest.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
         Some(range) => match range.split_once(':') {
             Some((first, last)) => (register_index(first)?, register_index(last)?),
-            None => (register_index(range)?, register_index(range)?),
+            None => {
+                let index = register_index(range)?;
+                (index, index)
+            }
         },
         None => {
             let index = rest.parse().ok()?;
@@ -179,10 +184,7 @@ fn operand(text: &str) -> Option<Operand> {
 }
 
 fn register_index(text: &str) -> Option<u32> {
-    match text.strip_prefix("0x") {
-        Some(hex) => u32::from_str_radix(hex, 16).ok(),
-        None => text.parse().ok(),
-    }
+    constant_expr::evaluate(text)?.try_into().ok()
 }
 
 fn dpp_operand(text: &str) -> Option<Operand> {
@@ -304,6 +306,7 @@ pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
         .iter()
         .position(|line| line.strip_suffix(':') == Some(name))
         .ok_or_else(|| format!("kernel {name:?} not found"))?;
+
     let mut instructions = Vec::new();
     let mut spans = Vec::new();
     let mut labels = BTreeMap::new();
@@ -335,16 +338,15 @@ pub fn parse_kernel(source: &str, name: &str) -> Result<Kernel, String> {
         if rest.contains(',') && rest.split(',').any(|piece| piece.trim().is_empty()) {
             return Err(format!("empty operand in {line:?}"));
         }
-        // Keep selector lists such as op_sel_hi:[1,0] in one operand.
-        let mut in_brackets = false;
+        let mut nesting = 0usize;
         let operands = rest
             .split(|ch: char| {
                 match ch {
-                    '[' | '(' => in_brackets = true,
-                    ']' | ')' => in_brackets = false,
+                    '[' | '(' => nesting += 1,
+                    ']' | ')' => nesting = nesting.saturating_sub(1),
                     _ => {}
                 }
-                !in_brackets && matches!(ch, ',' | ' ' | '\t')
+                nesting == 0 && matches!(ch, ',' | ' ' | '\t')
             })
             .filter(|piece| !piece.is_empty())
             .map(|piece| match local_labels.reference(piece) {
@@ -555,6 +557,64 @@ mod tests {
              test:\n{body}\n.Lfunc_end0:\n\
              .amdhsa_kernel test\n{descriptor}\n.end_amdhsa_kernel\n"
         )
+    }
+
+    #[test]
+    fn evaluates_register_indices_inside_operands_and_ranges() {
+        let body = "v_mov_b32_e32 v[(4 + 2) * 3], v[1+0x3+2]
+                    s_mov_b64 s[2*2 : (2 + 3)], s[1+1:2+1]
+                    v_add_f32_e64 v0, -|v[(7 - 1) / 2]|, v[1 << 2]";
+        let explicit = "v_mov_b32_e32 v18, v6
+                        s_mov_b64 s[4:5], s[2:3]
+                        v_add_f32_e64 v0, -|v3|, v4";
+
+        let parse = |src| {
+            parse_kernel(&kernel_source(src, ""), "test")
+                .unwrap()
+                .instructions
+        };
+        assert_eq!(parse(body), parse(explicit));
+        assert_eq!(
+            operand("a[2*4]"),
+            Some(Reg {
+                file: RegFile::Accumulator,
+                first: 8,
+                last: 8
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_named_register_indices_even_when_defined_before_the_kernel() {
+        let body = kernel_source("v_mov_b32_e32 v0, v[BASE + 1]", "");
+
+        for definition in [".set BASE, 2", ".equ BASE, 2", "BASE = 2"] {
+            let source = format!("{definition}\n{body}");
+            let error = parse_kernel(&source, "test").unwrap_err();
+            assert_eq!(
+                error,
+                r#"unsupported operand "v[BASE + 1]" in "v_mov_b32_e32 v0, v[BASE + 1]""#
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_register_expressions_as_a_single_operand() {
+        for bad in [
+            "v[4+]",
+            "v[4+v2]",
+            "s[3*2:2+1]",
+            "v[-1]",
+            "v[0xffffffff + 1]",
+            "a[4 / (2 - 2)]",
+            "v[(2 + 1) * missing]",
+            "v[1:2:3]",
+            "v1+2",
+        ] {
+            let line = format!("v_mov_b32_e32 v0, {bad}");
+            let error = parse_kernel(&kernel_source(&line, ""), "test").unwrap_err();
+            assert_eq!(error, format!("unsupported operand {bad:?} in {line:?}"));
+        }
     }
 
     // Test that commas with a missing operand cause an error,
