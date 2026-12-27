@@ -1,7 +1,7 @@
 //! Each operation's value, computed as it is built by lowering it over placeholders.
 
 use super::node::{ExprArena, ExprId, ExprNode, Type};
-use crate::lower::{Lowering, raise_real};
+use crate::lower::Lowering;
 use crate::lowering::lower_operation;
 use crate::symbolic_simplified as simplified;
 
@@ -21,7 +21,6 @@ impl ExprArena {
             strings,
             values,
             types: _,
-            lowered_reals,
             scratch,
         } = self;
         let value_of = |id: ExprId| values[id];
@@ -34,6 +33,17 @@ impl ExprArena {
         });
         let children = &children[..child_count];
 
+        // Pure arithmetic over non-constant operands cannot fold to a constant or an operand.
+        if matches!(
+            node,
+            ExprNode::Add(..) | ExprNode::Sub(..) | ExprNode::Mul(..) | ExprNode::Fma(..)
+        ) && children
+            .iter()
+            .all(|&child_value| !nodes[child_value].is_constant())
+        {
+            return None;
+        }
+
         scratch.clear();
         let mut placeholders = [(ExprId(0), simplified::ExprId(0)); 3];
         let mut placeholder_count = 0;
@@ -42,9 +52,7 @@ impl ExprArena {
                 .iter()
                 .all(|&(seen, _)| seen != value)
             {
-                let lowered_real = lowered_reals[value].as_ref();
-                placeholders[placeholder_count] =
-                    (value, placeholder(scratch, &nodes[value], lowered_real));
+                placeholders[placeholder_count] = (value, placeholder(scratch, &nodes[value]));
                 placeholder_count += 1;
             }
         }
@@ -65,11 +73,7 @@ impl ExprArena {
         }
         let value = match self.scratch.node(result) {
             simplified::ExprNode::IntConst(v) => ExprNode::IntConst(*v),
-            simplified::ExprNode::RealConst(v) => {
-                let lowered = v.clone();
-                let real = ExprNode::RealConst(raise_real(&lowered));
-                return Some(self.push_constant(real, Some(lowered)));
-            }
+            simplified::ExprNode::RealConst(v) => ExprNode::RealConst(v.clone()),
             simplified::ExprNode::BoolConst(v) => ExprNode::BoolConst(*v),
             simplified::ExprNode::InputElement { index, .. } => {
                 let ExprNode::SymbolicRead { array, .. } = node else {
@@ -86,26 +90,16 @@ impl ExprArena {
     }
 }
 
-/// The scratch node an operand with value node `value` (a real constant's counterpart being
-/// `lowered_real`) stands in as. An integer-valued operation keeps its kind, since rounding
-/// one is the identity.
-fn placeholder(
-    scratch: &mut simplified::ExprArena,
-    value: &ExprNode,
-    lowered_real: Option<&simplified::Real>,
-) -> simplified::ExprId {
+/// The scratch node an operand with value node `value` stands in as. An integer-valued operation
+/// keeps its kind, since rounding one is the identity.
+fn placeholder(scratch: &mut simplified::ExprArena, value: &ExprNode) -> simplified::ExprId {
     let opaque = |scratch: &mut simplified::ExprArena| {
         let index = scratch.node_count() as u64;
         scratch.push(simplified::ExprNode::Symbol(simplified::SymbolId(index)))
     };
     match value {
         ExprNode::IntConst(v) => scratch.push(simplified::ExprNode::IntConst(*v)),
-        ExprNode::RealConst(_) => {
-            let real = lowered_real
-                .expect("a real constant has its counterpart")
-                .clone();
-            scratch.push(simplified::ExprNode::RealConst(real))
-        }
+        ExprNode::RealConst(real) => scratch.push(simplified::ExprNode::RealConst(real.clone())),
         ExprNode::BoolConst(v) => scratch.push(simplified::ExprNode::BoolConst(*v)),
         ExprNode::RoundEven(_) | ExprNode::Trunc(_) | ExprNode::Floor(_) | ExprNode::ToFloat(_) => {
             let symbol = opaque(scratch);

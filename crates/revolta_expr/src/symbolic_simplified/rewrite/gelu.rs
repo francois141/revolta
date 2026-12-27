@@ -20,7 +20,7 @@ const RELATIVE_TOLERANCE: f64 = 2e-5;
 
 /// One of the forms of `0.5*x*(1 + tanh(w))` above, with `2w = s * (x + k*x^3)`, `s/2` and `k`
 /// PyTorch's coefficients up to rounding, as `Gelu(x)`. Returns that `x`.
-pub fn torch_gelu(arena: &ExprArena, id: ExprId) -> Option<ExprId> {
+pub(super) fn torch_gelu(arena: &ExprArena, id: ExprId) -> Option<ExprId> {
     let m = Matcher::new(arena);
 
     let (x, exponent, sign) = tanh_form(m, id).or_else(|| sigmoid_form(m, id))?;

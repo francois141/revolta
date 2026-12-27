@@ -5,7 +5,7 @@
 
 use crate::symbolic_full::{ExprArena, ExprId, ExprNode, Signedness, Type, Width};
 
-use super::clamp::is_saturated;
+use super::clamp::is_clamped_to_unit_interval;
 use super::is_float_value;
 
 const EXPONENT_MASK: u32 = 0xff80_0000;
@@ -98,12 +98,12 @@ pub fn exponent_scale(
     let ExprNode::Fma(p, q, addend) = *arena.node(j) else {
         return None;
     };
-    let (saturated, factor) = if is_saturated(arena, p) {
+    let (clamped, factor) = if is_clamped_to_unit_interval(arena, p) {
         (p, q)
     } else {
         (q, p)
     };
-    if !is_saturated(arena, saturated) {
+    if !is_clamped_to_unit_interval(arena, clamped) {
         return None;
     }
 

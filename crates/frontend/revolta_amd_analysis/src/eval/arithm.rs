@@ -26,7 +26,7 @@ const I32: Type = Type::Int(symbolic_full::Signedness::Signed, Width(32));
 use super::wave::{WaveRegisters, apply_modifiers, as_f32, concrete_word};
 use super::word::Word;
 use super::word::compare_bf16_field;
-use super::word_select::{distribute, is_word, select_words, word_select};
+use super::word_select::{distribute, is_word, select_words};
 
 enum OperandType {
     Word,
@@ -782,7 +782,8 @@ pub(super) fn evaluate_unary_op(
             None => {
                 let exponent = exponent::frexp_exponent(arena, F32, a);
                 let negated = arena.neg(I32, exponent);
-                exponent::scale_by_exponent(arena, F32, a, negated)
+                exponent::scale_by_power_of_two(arena, F32, a, negated)
+                    .expect("negated frexp exponent is a symbolic i32")
             }
         },
         UnaryOp::FrexpExpI32F32 => match arena.as_f64(a) {
@@ -803,7 +804,6 @@ fn exponent_op(arena: &mut ExprArena, op: BinOp, a: ExprId, b: ExprId) -> Option
     }
 }
 
-/// `src0 * 2^src1` in `lane`, for a concrete i32 exponent.
 pub(super) fn evaluate_ldexp_f32(
     arena: &mut ExprArena,
     registers: &WaveRegisters,
@@ -813,49 +813,8 @@ pub(super) fn evaluate_ldexp_f32(
 ) -> Result<ExprId, EvalError> {
     let value = registers.read_modified_src(arena, lane, src0)?;
     let exponent = registers.read_src(arena, lane, src1)?;
-    if let Some(exponent) = concrete_word(arena, exponent) {
-        return Ok(exponent::scale_by_power_of_two(
-            arena,
-            F32,
-            value,
-            exponent as i32,
-        ));
-    }
-    if exponent::is_symbolic_exponent(arena, exponent) {
-        if let Some(exponential) = exponent::accurate_exp(arena, F32, value, exponent) {
-            return Ok(exponential);
-        }
-        return Ok(exponent::scale_by_exponent(arena, F32, value, exponent));
-    }
-    let (condition, then, otherwise) =
-        word_select(arena, exponent).ok_or(EvalError::SymbolicWord { lane })?;
-    let (Some(then), Some(otherwise)) =
-        (concrete_word(arena, then), concrete_word(arena, otherwise))
-    else {
-        // OCML's `expm1` clamps its `rndne` exponent, `n == 128 ? 127 : n`: each side scales.
-        let mut scale = |exponent: ExprId| match concrete_word(arena, exponent) {
-            Some(word) => Ok(exponent::scale_by_power_of_two(
-                arena,
-                F32,
-                value,
-                word as i32,
-            )),
-            None if exponent::is_symbolic_exponent(arena, exponent) => {
-                Ok(exponent::scale_by_exponent(arena, F32, value, exponent))
-            }
-            None => Err(EvalError::SymbolicWord { lane }),
-        };
-        let (then, otherwise) = (scale(then)?, scale(otherwise)?);
-        return Ok(arena.select(F32, condition, then, otherwise));
-    };
-    let exponents = [then as i32, otherwise as i32];
-    if let Some(unshifted) = exponent::denormal_exp2_shift(arena, F32, value, condition, exponents)
-    {
-        return Ok(unshifted);
-    }
-    let then = exponent::scale_by_power_of_two(arena, F32, value, exponents[0]);
-    let otherwise = exponent::scale_by_power_of_two(arena, F32, value, exponents[1]);
-    Ok(arena.select(F32, condition, then, otherwise))
+    exponent::scale_by_power_of_two(arena, F32, value, exponent)
+        .ok_or(EvalError::SymbolicWord { lane })
 }
 
 /// `v_cvt_pk_{fp8,bf8}_f32` in `lane`: `dst`'s word with `half` replaced by the sources'

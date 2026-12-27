@@ -6,7 +6,7 @@ mod denormal_exp;
 mod denormal_log;
 mod elu;
 mod erf;
-pub mod gelu;
+mod gelu;
 mod hardtanh;
 mod leaky_relu;
 mod libdevice_log;
@@ -143,7 +143,9 @@ impl RewriteMap {
             .for_each_child(|c| changed |= self.states[c] == NodeState::Replaced);
 
         if changed {
-            arena.to_mut().rebuild(id, |child| self.resolve(child))
+            arena
+                .to_mut()
+                .push_unfolded_with_children(id, |child| self.resolve(child))
         } else {
             id
         }

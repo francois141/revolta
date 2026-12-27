@@ -1,15 +1,14 @@
 //! The full language's nodes, and the arena that stores them with each node's value.
 
 use std::fmt;
-use std::num::NonZeroI64;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use id_collections::{IdVec, id_type};
 
 use super::prmt::PrmtSelector;
-use crate::lower::lower_real;
 use crate::symbolic_simplified;
+
+pub use crate::concrete_real_arithmetic::{IntegerRounding, NanError, Real, RealRepr};
 
 static SYMBOL_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -26,161 +25,6 @@ impl SymbolId {
 impl fmt::Display for SymbolId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "s{}", self.0)
-    }
-}
-
-/// A NaN tried to enter the model, whose values are the reals and the two infinities.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NanError;
-
-impl fmt::Display for NanError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "NaN is outside the analysis model (reals)")
-    }
-}
-
-impl std::error::Error for NanError {}
-
-/// An exact extended-real constant, shared so clones are cheap. The full language does no
-/// arithmetic on constants; lowering does it on the simplified language's `Real`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Real(Arc<RealRepr>);
-
-/// The integer a value rounds to: PTX's `.rni`, `.rzi`, `.rmi` and `.rpi`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IntegerRounding {
-    NearestEven,
-    TowardZero,
-    Down,
-    Up,
-}
-
-/// The variant order gives the derived `Ord` the extended-real order.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum RealRepr {
-    NegInf,
-    Rational(rug::Rational),
-    PosInf,
-}
-
-impl Real {
-    fn from_repr(repr: RealRepr) -> Real {
-        Real(Arc::new(repr))
-    }
-
-    pub fn repr(&self) -> &RealRepr {
-        &self.0
-    }
-
-    pub fn from_rational(q: rug::Rational) -> Real {
-        Real::from_repr(RealRepr::Rational(q))
-    }
-
-    /// The exact value of a finite f64, or the infinity it is; NaN is an error.
-    pub fn from_f64(v: f64) -> Result<Real, NanError> {
-        if v.is_nan() {
-            return Err(NanError);
-        }
-        Ok(Real::from_repr(if v == f64::INFINITY {
-            RealRepr::PosInf
-        } else if v == f64::NEG_INFINITY {
-            RealRepr::NegInf
-        } else {
-            RealRepr::Rational(rug::Rational::from_f64(v).expect("a finite f64 is rational"))
-        }))
-    }
-
-    pub fn from_i64(v: i64) -> Real {
-        Real::from_rational(rug::Rational::from(v))
-    }
-
-    pub fn from_ratio(numerator: i64, denominator: NonZeroI64) -> Real {
-        Real::from_rational(rug::Rational::from((numerator, denominator.get())))
-    }
-
-    pub fn zero() -> Real {
-        Real::from_i64(0)
-    }
-
-    pub fn one() -> Real {
-        Real::from_i64(1)
-    }
-
-    pub fn abs(&self) -> Real {
-        match self.repr() {
-            RealRepr::NegInf | RealRepr::PosInf => Real::from_repr(RealRepr::PosInf),
-            RealRepr::Rational(q) => Real::from_rational(rug::Rational::from(q.abs_ref())),
-        }
-    }
-
-    /// The integer `mode` rounds this value to; an infinity is its own rounding.
-    pub fn round_to_integer(&self, mode: IntegerRounding) -> Real {
-        let RealRepr::Rational(q) = self.repr() else {
-            return self.clone();
-        };
-        let floor = q.clone().floor();
-        let rounded = match mode {
-            IntegerRounding::Down => floor,
-            IntegerRounding::Up => q.clone().ceil(),
-            IntegerRounding::TowardZero => q.clone().trunc(),
-            IntegerRounding::NearestEven => {
-                let above = rug::Rational::from(q - &floor);
-                let half = rug::Rational::from((1, 2));
-                let floor_is_even = floor.numer().is_even();
-                if above > half || (above == half && !floor_is_even) {
-                    floor + 1u32
-                } else {
-                    floor
-                }
-            }
-        };
-        Real::from_rational(rounded)
-    }
-
-    /// This value clamped to `[lo, hi]`, if it is an integer or an infinity.
-    pub fn clamp_integer(&self, lo: i128, hi: i128) -> Option<i128> {
-        match self.repr() {
-            RealRepr::NegInf => Some(lo),
-            RealRepr::PosInf => Some(hi),
-            RealRepr::Rational(q) if *q.denom() == 1 => {
-                let n = q.numer();
-                Some(if *n < lo {
-                    lo
-                } else if *n > hi {
-                    hi
-                } else {
-                    n.to_i128().expect("an integer within i128 bounds")
-                })
-            }
-            RealRepr::Rational(_) => None,
-        }
-    }
-
-    /// The nearest f64.
-    pub fn to_f64(&self) -> f64 {
-        match self.repr() {
-            RealRepr::NegInf => f64::NEG_INFINITY,
-            RealRepr::Rational(q) => q.to_f64(),
-            RealRepr::PosInf => f64::INFINITY,
-        }
-    }
-}
-
-impl fmt::Display for Real {
-    /// Values that round-trip through f64 print as f64s do, others as "p/q".
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.repr() {
-            RealRepr::NegInf => write!(f, "-inf"),
-            RealRepr::PosInf => write!(f, "inf"),
-            RealRepr::Rational(q) => {
-                let d = q.to_f64();
-                if d.is_finite() && Real::from_f64(d).as_ref() == Ok(self) {
-                    write!(f, "{d}")
-                } else {
-                    write!(f, "{q}")
-                }
-            }
-        }
     }
 }
 
@@ -391,7 +235,7 @@ impl ExprNode {
     }
 
     /// Whether this is an int, real or bool constant.
-    pub fn is_constant(&self) -> bool {
+    pub(super) fn is_constant(&self) -> bool {
         matches!(
             self,
             ExprNode::IntConst(_) | ExprNode::RealConst(_) | ExprNode::BoolConst(_)
@@ -399,7 +243,7 @@ impl ExprNode {
     }
 
     /// The `StringId` this node references, if any.
-    pub fn string_id(&self) -> Option<StringId> {
+    fn string_id(&self) -> Option<StringId> {
         match self {
             ExprNode::ParamSymbol(sid)
             | ExprNode::InputElement { array: sid, .. }
@@ -419,9 +263,6 @@ pub struct ExprArena {
     pub(super) types: IdVec<ExprId, Option<Type>>,
     /// Each node's value, the node itself unless lowering replaces it.
     pub(super) values: IdVec<ExprId, ExprId>,
-    /// Each real constant's simplified counterpart, converted once for every evaluation and
-    /// lowering that reads it.
-    pub(super) lowered_reals: IdVec<ExprId, Option<symbolic_simplified::Real>>,
     /// Working space of [`ExprArena::value`]'s evaluation, empty between operations.
     pub(super) scratch: symbolic_simplified::ExprArena,
 }
@@ -433,56 +274,8 @@ impl ExprArena {
             strings: IdVec::new(),
             types: IdVec::new(),
             values: IdVec::new(),
-            lowered_reals: IdVec::new(),
             scratch: symbolic_simplified::ExprArena::new(),
         }
-    }
-
-    /// Push the operation `node` of type `ty`, with value `value`, or itself.
-    pub(super) fn push_operation(
-        &mut self,
-        node: ExprNode,
-        ty: Type,
-        value: Option<ExprId>,
-    ) -> ExprId {
-        self.push(node, Some(ty), value, None)
-    }
-
-    /// Push the constant `node`, whose simplified counterpart is `lowered_real`.
-    pub(super) fn push_constant(
-        &mut self,
-        node: ExprNode,
-        lowered_real: Option<symbolic_simplified::Real>,
-    ) -> ExprId {
-        self.push(node, None, None, lowered_real)
-    }
-
-    fn push(
-        &mut self,
-        node: ExprNode,
-        ty: Option<Type>,
-        value: Option<ExprId>,
-        lowered_real: Option<symbolic_simplified::Real>,
-    ) -> ExprId {
-        let id = self.nodes.push(node);
-        let type_slot = self.types.push(ty);
-        let value_slot = self.values.push(value.unwrap_or(id));
-        let real_slot = self.lowered_reals.push(lowered_real);
-        debug_assert!(type_slot == id && value_slot == id && real_slot == id);
-        id
-    }
-
-    /// The simplified counterpart of the real constant `id`.
-    pub(crate) fn lowered_real(&self, id: ExprId) -> Option<&symbolic_simplified::Real> {
-        self.lowered_reals[id].as_ref()
-    }
-
-    pub(super) fn atom(&mut self, node: ExprNode) -> ExprId {
-        let lowered_real = match &node {
-            ExprNode::RealConst(real) => Some(lower_real(real)),
-            _ => None,
-        };
-        self.push(node, None, None, lowered_real)
     }
 
     /// The type of the operation `id`; `None` for an atom.
@@ -618,8 +411,25 @@ impl ExprArena {
         depends
     }
 
-    pub fn is_discarded(&self, id: ExprId) -> bool {
-        matches!(self.value_node(id), ExprNode::Discarded)
+    pub(super) fn push_operation(
+        &mut self,
+        node: ExprNode,
+        ty: Type,
+        value: Option<ExprId>,
+    ) -> ExprId {
+        self.push(node, Some(ty), value)
+    }
+
+    pub(super) fn atom(&mut self, node: ExprNode) -> ExprId {
+        self.push(node, None, None)
+    }
+
+    fn push(&mut self, node: ExprNode, ty: Option<Type>, value: Option<ExprId>) -> ExprId {
+        let id = self.nodes.push(node);
+        let type_slot = self.types.push(ty);
+        let value_slot = self.values.push(value.unwrap_or(id));
+        debug_assert!(type_slot == id && value_slot == id);
+        id
     }
 }
 
@@ -636,7 +446,6 @@ impl Clone for ExprArena {
             strings: self.strings.clone(),
             types: self.types.clone(),
             values: self.values.clone(),
-            lowered_reals: self.lowered_reals.clone(),
             scratch: symbolic_simplified::ExprArena::new(),
         }
     }
@@ -648,5 +457,25 @@ impl fmt::Debug for ExprArena {
             .field("num_nodes", &self.nodes.len())
             .field("num_strings", &self.strings.len())
             .finish()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FloatSignMask {
+    SignBit,
+    Magnitude,
+}
+
+impl FloatSignMask {
+    pub(crate) fn matches_bits(self, word: i64, width: Width) -> bool {
+        let bit_width = width.0;
+        let masked_word = word as u64 & (u64::MAX >> (64 - bit_width));
+        let sign_bit = 1u64 << (bit_width - 1);
+
+        let expected_mask = match self {
+            Self::SignBit => sign_bit,
+            Self::Magnitude => sign_bit - 1,
+        };
+        masked_word == expected_mask
     }
 }

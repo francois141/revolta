@@ -4,9 +4,11 @@
 //! the forms `lowering` writes each operation in, and `arithmetic` holds the compilers' idioms
 //! every frontend reads through. `outputs` holds one run's output footprint in either form.
 
+mod concrete_real_arithmetic;
+mod lowering;
+
 pub mod arithmetic;
 pub mod lower;
-pub mod lowering;
 pub mod outputs;
 pub mod symbolic_full;
 pub mod symbolic_simplified;

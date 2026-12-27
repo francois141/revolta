@@ -4,7 +4,6 @@
 
 mod base2;
 mod bit_delta_pattern;
-mod bitfield_pattern;
 mod functions;
 mod prmt;
 mod sign_mask;
@@ -16,7 +15,7 @@ use crate::lower::Lowering;
 use crate::symbolic_full as full;
 use crate::symbolic_simplified as simplified;
 
-pub(crate) use bitfield_pattern::standard_form;
+pub(crate) use bit_delta_pattern::lower_packed_sign_bit;
 
 /// An operation rebuilt in `target` with its simplified constructor over `child`'s lowering
 /// of each operand; `None` for an atom, whose strings belong to the caller.
@@ -81,7 +80,8 @@ pub(crate) fn lower_operation(
         Floor(a) => target.floor(child(a)),
         BitAnd(a, b) => {
             let (a, b) = (child(a), child(b));
-            match sign_mask::float_under_mask(target, ty, a, b, sign_mask::SignMask::Clear) {
+            match sign_mask::masked_float_operand(target, ty, a, b, full::FloatSignMask::Magnitude)
+            {
                 Some(x) => target.abs(x),
                 None => target.bit_and(a, b),
             }
@@ -89,7 +89,7 @@ pub(crate) fn lower_operation(
         BitOr(a, b) => target.bit_or(child(a), child(b)),
         BitXor(a, b) => {
             let (a, b) = (child(a), child(b));
-            match sign_mask::float_under_mask(target, ty, a, b, sign_mask::SignMask::Flip) {
+            match sign_mask::masked_float_operand(target, ty, a, b, full::FloatSignMask::SignBit) {
                 Some(x) => target.neg(x),
                 None => target.bit_xor(a, b),
             }

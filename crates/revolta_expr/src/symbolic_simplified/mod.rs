@@ -9,3 +9,5 @@ pub mod rewrite;
 pub mod text;
 
 pub use node::*;
+
+pub(crate) use node::structurally_equal;

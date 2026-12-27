@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use super::node::{ExprArena, ExprId, ExprNode, NanError, Real, RealRepr, StringId, SymbolId};
+use super::node::{
+    ExprArena, ExprId, ExprNode, IntegerRounding, NanError, Real, RealRepr, StringId, SymbolId,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum FiniteFact {
@@ -321,21 +323,15 @@ impl ExprArena {
         self.push(ExprNode::Abs(a))
     }
 
-    /// Sign: always +1 or -1 (zero counts as non-positive, so `sign(0) =
-    /// -1`), with constant folding on a concrete argument.
-    pub fn sign(&mut self, a: ExprId) -> ExprId {
-        match self.node(a) {
-            ExprNode::IntConst(x) => {
-                let r = if *x > 0 { 1 } else { -1 };
-                return self.int(r);
-            }
-            ExprNode::RealConst(x) => {
-                let r = Real::from_i64(if x > &Real::zero() { 1 } else { -1 });
-                return self.real(r);
+    pub fn sign(&mut self, operand: ExprId) -> ExprId {
+        match self.node(operand) {
+            ExprNode::IntConst(value) => return self.int(value.signum()),
+            ExprNode::RealConst(value) => {
+                return self.real(Real::from_i64(i64::from(value.sign())));
             }
             _ => {}
         }
-        self.push(ExprNode::Sign(a))
+        self.push(ExprNode::Sign(operand))
     }
 
     /// The error function; `erf(0)` folds to 0, the one value it takes exactly at a rational.
@@ -360,39 +356,34 @@ impl ExprArena {
 
     /// The integer nearest `a`, ties to even: exact on a constant, the identity on an
     /// integer-valued node.
-    pub fn round_even(&mut self, a: ExprId) -> ExprId {
-        match self.node(a) {
-            ExprNode::RealConst(x) => {
-                let rounded = x.round_even();
-                self.real(rounded)
-            }
-            _ if self.is_integer_valued(a) => a,
-            _ => self.push(ExprNode::RoundEven(a)),
-        }
+    pub fn round_even(&mut self, operand: ExprId) -> ExprId {
+        self.fold_integer_rounding(operand, IntegerRounding::NearestEven, ExprNode::RoundEven)
     }
 
     /// `a` rounded toward zero: exact on a constant, the identity on an integer-valued node.
-    pub fn trunc(&mut self, a: ExprId) -> ExprId {
-        match self.node(a) {
-            ExprNode::RealConst(x) => {
-                let rounded = x.trunc();
-                self.real(rounded)
-            }
-            _ if self.is_integer_valued(a) => a,
-            _ => self.push(ExprNode::Trunc(a)),
-        }
+    pub fn trunc(&mut self, operand: ExprId) -> ExprId {
+        self.fold_integer_rounding(operand, IntegerRounding::TowardZero, ExprNode::Trunc)
     }
 
     /// The greatest integer at most `a`: exact on a constant, the identity on an integer-valued
     /// node.
-    pub fn floor(&mut self, a: ExprId) -> ExprId {
-        match self.node(a) {
-            ExprNode::RealConst(x) => {
-                let rounded = x.floor();
+    pub fn floor(&mut self, operand: ExprId) -> ExprId {
+        self.fold_integer_rounding(operand, IntegerRounding::Down, ExprNode::Floor)
+    }
+
+    fn fold_integer_rounding(
+        &mut self,
+        operand: ExprId,
+        mode: IntegerRounding,
+        build_node: fn(ExprId) -> ExprNode,
+    ) -> ExprId {
+        match self.node(operand) {
+            ExprNode::RealConst(value) => {
+                let rounded = value.round_to_integer(mode);
                 self.real(rounded)
             }
-            _ if self.is_integer_valued(a) => a,
-            _ => self.push(ExprNode::Floor(a)),
+            _ if self.is_integer_valued(operand) => operand,
+            _ => self.push(build_node(operand)),
         }
     }
 
@@ -424,30 +415,33 @@ impl ExprArena {
     // =================================================================
 
     /// Bitwise AND with constant folding.
-    pub fn bit_and(&mut self, a: ExprId, b: ExprId) -> ExprId {
-        if let (ExprNode::IntConst(x), ExprNode::IntConst(y)) = (self.node(a), self.node(b)) {
-            let r = *x & *y;
-            return self.int(r);
-        }
-        self.push(ExprNode::BitAnd(a, b))
+    pub fn bit_and(&mut self, left: ExprId, right: ExprId) -> ExprId {
+        self.fold_bitwise_binary(left, right, |x, y| x & y, ExprNode::BitAnd)
     }
 
     /// Bitwise OR with constant folding.
-    pub fn bit_or(&mut self, a: ExprId, b: ExprId) -> ExprId {
-        if let (ExprNode::IntConst(x), ExprNode::IntConst(y)) = (self.node(a), self.node(b)) {
-            let r = *x | *y;
-            return self.int(r);
-        }
-        self.push(ExprNode::BitOr(a, b))
+    pub fn bit_or(&mut self, left: ExprId, right: ExprId) -> ExprId {
+        self.fold_bitwise_binary(left, right, |x, y| x | y, ExprNode::BitOr)
     }
 
     /// Bitwise XOR with constant folding.
-    pub fn bit_xor(&mut self, a: ExprId, b: ExprId) -> ExprId {
-        if let (ExprNode::IntConst(x), ExprNode::IntConst(y)) = (self.node(a), self.node(b)) {
-            let r = *x ^ *y;
-            return self.int(r);
+    pub fn bit_xor(&mut self, left: ExprId, right: ExprId) -> ExprId {
+        self.fold_bitwise_binary(left, right, |x, y| x ^ y, ExprNode::BitXor)
+    }
+
+    fn fold_bitwise_binary(
+        &mut self,
+        left: ExprId,
+        right: ExprId,
+        fold_ints: fn(i64, i64) -> i64,
+        build_node: fn(ExprId, ExprId) -> ExprNode,
+    ) -> ExprId {
+        if let (&ExprNode::IntConst(x), &ExprNode::IntConst(y)) =
+            (self.node(left), self.node(right))
+        {
+            return self.int(fold_ints(x, y));
         }
-        self.push(ExprNode::BitXor(a, b))
+        self.push(build_node(left, right))
     }
 
     /// Bitwise NOT with constant folding.
@@ -513,135 +507,54 @@ impl ExprArena {
     /// Equal with constant folding (exact rational comparison; over the
     /// extended reals equality of concrete constants is decidable, unlike
     /// IEEE where `-0.0 == 0.0` and NaN muddy it - both are out of model).
-    pub fn eq(&mut self, a: ExprId, b: ExprId) -> ExprId {
-        match (self.node(a), self.node(b)) {
-            (ExprNode::IntConst(x), ExprNode::IntConst(y)) => {
-                let r = *x == *y;
-                return self.bool_val(r);
-            }
-            (ExprNode::RealConst(x), ExprNode::RealConst(y)) => {
-                let r = x == y;
-                return self.bool_val(r);
-            }
-            _ => {}
-        }
-        if let Some(order) = self
-            .order_against_infinity(a, b)
-            .or_else(|| self.order_against_zero(a, b))
-        {
-            return self.bool_val(order.is_eq());
-        }
-        self.push(ExprNode::Eq(a, b))
+    pub fn eq(&mut self, left: ExprId, right: ExprId) -> ExprId {
+        self.fold_comparison(left, right, std::cmp::Ordering::is_eq, ExprNode::Eq)
     }
 
     /// Not-equal with constant folding (exact; see [`ExprArena::eq`]).
-    pub fn ne(&mut self, a: ExprId, b: ExprId) -> ExprId {
-        match (self.node(a), self.node(b)) {
-            (ExprNode::IntConst(x), ExprNode::IntConst(y)) => {
-                let r = *x != *y;
-                return self.bool_val(r);
-            }
-            (ExprNode::RealConst(x), ExprNode::RealConst(y)) => {
-                let r = x != y;
-                return self.bool_val(r);
-            }
-            _ => {}
-        }
-        if let Some(order) = self
-            .order_against_infinity(a, b)
-            .or_else(|| self.order_against_zero(a, b))
-        {
-            return self.bool_val(order.is_ne());
-        }
-        self.push(ExprNode::Ne(a, b))
+    pub fn ne(&mut self, left: ExprId, right: ExprId) -> ExprId {
+        self.fold_comparison(left, right, std::cmp::Ordering::is_ne, ExprNode::Ne)
     }
 
     /// Less-than with constant folding (exact extended-real order).
-    pub fn lt(&mut self, a: ExprId, b: ExprId) -> ExprId {
-        match (self.node(a), self.node(b)) {
-            (ExprNode::IntConst(x), ExprNode::IntConst(y)) => {
-                let r = *x < *y;
-                return self.bool_val(r);
-            }
-            (ExprNode::RealConst(x), ExprNode::RealConst(y)) => {
-                let r = *x < *y;
-                return self.bool_val(r);
-            }
-            _ => {}
-        }
-        if let Some(order) = self
-            .order_against_infinity(a, b)
-            .or_else(|| self.order_against_zero(a, b))
-        {
-            return self.bool_val(order.is_lt());
-        }
-        self.push(ExprNode::Lt(a, b))
+    pub fn lt(&mut self, left: ExprId, right: ExprId) -> ExprId {
+        self.fold_comparison(left, right, std::cmp::Ordering::is_lt, ExprNode::Lt)
     }
 
     /// Less-or-equal with constant folding (exact extended-real order).
-    pub fn le(&mut self, a: ExprId, b: ExprId) -> ExprId {
-        match (self.node(a), self.node(b)) {
-            (ExprNode::IntConst(x), ExprNode::IntConst(y)) => {
-                let r = *x <= *y;
-                return self.bool_val(r);
-            }
-            (ExprNode::RealConst(x), ExprNode::RealConst(y)) => {
-                let r = *x <= *y;
-                return self.bool_val(r);
-            }
-            _ => {}
-        }
-        if let Some(order) = self
-            .order_against_infinity(a, b)
-            .or_else(|| self.order_against_zero(a, b))
-        {
-            return self.bool_val(order.is_le());
-        }
-        self.push(ExprNode::Le(a, b))
+    pub fn le(&mut self, left: ExprId, right: ExprId) -> ExprId {
+        self.fold_comparison(left, right, std::cmp::Ordering::is_le, ExprNode::Le)
     }
 
     /// Greater-than with constant folding (exact extended-real order).
-    pub fn gt(&mut self, a: ExprId, b: ExprId) -> ExprId {
-        match (self.node(a), self.node(b)) {
-            (ExprNode::IntConst(x), ExprNode::IntConst(y)) => {
-                let r = *x > *y;
-                return self.bool_val(r);
-            }
-            (ExprNode::RealConst(x), ExprNode::RealConst(y)) => {
-                let r = *x > *y;
-                return self.bool_val(r);
-            }
-            _ => {}
-        }
-        if let Some(order) = self
-            .order_against_infinity(a, b)
-            .or_else(|| self.order_against_zero(a, b))
-        {
-            return self.bool_val(order.is_gt());
-        }
-        self.push(ExprNode::Gt(a, b))
+    pub fn gt(&mut self, left: ExprId, right: ExprId) -> ExprId {
+        self.fold_comparison(left, right, std::cmp::Ordering::is_gt, ExprNode::Gt)
     }
 
     /// Greater-or-equal with constant folding (exact extended-real order).
-    pub fn ge(&mut self, a: ExprId, b: ExprId) -> ExprId {
-        match (self.node(a), self.node(b)) {
-            (ExprNode::IntConst(x), ExprNode::IntConst(y)) => {
-                let r = *x >= *y;
-                return self.bool_val(r);
-            }
-            (ExprNode::RealConst(x), ExprNode::RealConst(y)) => {
-                let r = *x >= *y;
-                return self.bool_val(r);
-            }
-            _ => {}
+    pub fn ge(&mut self, left: ExprId, right: ExprId) -> ExprId {
+        self.fold_comparison(left, right, std::cmp::Ordering::is_ge, ExprNode::Ge)
+    }
+
+    fn fold_comparison(
+        &mut self,
+        left: ExprId,
+        right: ExprId,
+        matches_order: fn(std::cmp::Ordering) -> bool,
+        build_node: fn(ExprId, ExprId) -> ExprNode,
+    ) -> ExprId {
+        let known_order = match (self.node(left), self.node(right)) {
+            (ExprNode::IntConst(x), ExprNode::IntConst(y)) => Some(x.cmp(y)),
+            (ExprNode::RealConst(x), ExprNode::RealConst(y)) => Some(x.cmp(y)),
+            _ => self
+                .order_against_infinity(left, right)
+                .or_else(|| self.order_against_zero(left, right)),
+        };
+
+        match known_order {
+            Some(order) => self.bool_val(matches_order(order)),
+            None => self.push(build_node(left, right)),
         }
-        if let Some(order) = self
-            .order_against_infinity(a, b)
-            .or_else(|| self.order_against_zero(a, b))
-        {
-            return self.bool_val(order.is_ge());
-        }
-        self.push(ExprNode::Ge(a, b))
     }
 
     /// How `a` compares with `b` when one is an infinite constant and the other provably

@@ -14,6 +14,12 @@ const F16X2_MINUS_ONES: u32 = 0xbc00_bc00;
 
 const WORD: Type = Type::Bits(Width(32));
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LutValue {
+    Word(ExprId),
+    F16Pair([ExprId; 2]),
+}
+
 /// `table` applied to three concrete words.
 pub fn truth_table(table: u8, [a, b, c]: [u32; 3]) -> u32 {
     (0..32).fold(0, |result, i| {
@@ -22,61 +28,83 @@ pub fn truth_table(table: u8, [a, b, c]: [u32; 3]) -> u32 {
     })
 }
 
-/// `table` over `sources`, of which the positions `symbolic` hold symbolic words and the rest the
-/// concrete `words`: each symbolic `x` is Shannon-expanded as `low ^ (x & (low ^ high))`, exact
-/// bitwise, which folds to one masked xor when `x` reaches only one table position.
-pub fn expand(
-    arena: &mut ExprArena,
-    table: u8,
-    sources: [ExprId; 3],
-    words: [u32; 3],
-    symbolic: &[usize],
-) -> ExprId {
-    const ALL_ONES: i64 = u32::MAX as i64;
-    let Some((&position, rest)) = symbolic.split_first() else {
-        return arena.int(i64::from(truth_table(table, words)));
-    };
-    let mut low_words = words;
-    low_words[position] = 0;
-    let mut high_words = words;
-    high_words[position] = u32::MAX;
-    let low = expand(arena, table, sources, low_words, rest);
-    let high = expand(arena, table, sources, high_words, rest);
-    let difference = xor(arena, low, high);
-    let selected = match arena.as_int_const(difference) {
-        Some(0) => return low,
-        Some(ALL_ONES) => sources[position],
-        _ => arena.bit_and(WORD, sources[position], difference),
-    };
-    xor(arena, low, selected)
+pub fn evaluate(arena: &mut ExprArena, table: u8, sources: [ExprId; 3]) -> LutValue {
+    let operands = sources.map(|source| match arena.as_i64(source) {
+        Some(word) => Operand::Concrete(word as u32),
+        None => Operand::Symbolic(source),
+    });
+
+    match signed_ones(arena, table, operands) {
+        Some(pair) => LutValue::F16Pair(pair),
+        None => LutValue::Word(expand(arena, table, operands)),
+    }
 }
 
-/// `(q & 0x80008000) ^ 0xbc00bc00` (the `(a & b) ^ c` table over `sources` with those two
-/// constants): the packed f16 pair of -1.0s whose signs the sign bits of `q` flip, so each half
-/// is +1 where its bit of `q` is set and -1 where it is clear, `2 * bit - 1`. `None` for any
-/// other table or operands.
-pub fn signed_ones(
-    arena: &mut ExprArena,
-    table: u8,
-    sources: [ExprId; 3],
-    words: [u32; 3],
-    symbolic: &[usize],
-) -> Option<[ExprId; 2]> {
-    let [q, _, _] = sources;
-    let injects_signs =
-        table == AND_XOR && symbolic == [0] && words[1..] == [F16X2_SIGNS, F16X2_MINUS_ONES];
-    if !injects_signs {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Operand {
+    Concrete(u32),
+    Symbolic(ExprId),
+}
+
+/// Shannon-expand each symbolic operand `x` as `low ^ (x & (low ^ high))` until all three
+/// operands are concrete and fold through `truth_table`.
+fn expand(arena: &mut ExprArena, table: u8, operands: [Operand; 3]) -> ExprId {
+    const ALL_ONES: i64 = u32::MAX as i64;
+
+    let (position, symbolic_word) = match operands {
+        [
+            Operand::Concrete(a),
+            Operand::Concrete(b),
+            Operand::Concrete(c),
+        ] => {
+            return arena.int(i64::from(truth_table(table, [a, b, c])));
+        }
+        [Operand::Symbolic(word), _, _] => (0, word),
+        [_, Operand::Symbolic(word), _] => (1, word),
+        [_, _, Operand::Symbolic(word)] => (2, word),
+    };
+
+    let mut expand_with = |fill: u32| {
+        let mut branch = operands;
+        branch[position] = Operand::Concrete(fill);
+        expand(arena, table, branch)
+    };
+    let low = expand_with(0);
+    let high = expand_with(u32::MAX);
+
+    let difference = xor(arena, low, high);
+    let masked = match arena.as_int_const(difference) {
+        Some(0) => return low,
+        Some(ALL_ONES) => symbolic_word,
+        _ => arena.bit_and(WORD, symbolic_word, difference),
+    };
+    xor(arena, low, masked)
+}
+
+/// Lift `(q & 0x8000_8000) ^ 0xbc00_bc00` to the two `f16` halves `2 * bit - 1`, where
+/// bits 15 and 31 of symbolic `q` flip the signs of the packed `(-1.0, -1.0)` constant.
+fn signed_ones(arena: &mut ExprArena, table: u8, operands: [Operand; 3]) -> Option<[ExprId; 2]> {
+    let (
+        AND_XOR,
+        [
+            Operand::Symbolic(packed_bits),
+            Operand::Concrete(F16X2_SIGNS),
+            Operand::Concrete(F16X2_MINUS_ONES),
+        ],
+    ) = (table, operands)
+    else {
         return None;
-    }
+    };
+
     let half = Type::Float(Width(16));
-    Some(F16X2_SIGN_BITS.map(|sign| {
-        let sign = arena.int(i64::from(sign));
-        let shifted = arena.lshr(WORD, q, sign);
-        let one = arena.int(1);
+    let one = arena.int(1);
+    let two = arena.int(2);
+
+    Some(F16X2_SIGN_BITS.map(|bit_index| {
+        let shift = arena.int(i64::from(bit_index));
+        let shifted = arena.lshr(WORD, packed_bits, shift);
         let bit = arena.bit_and(WORD, shifted, one);
-        let two = arena.int(2);
         let doubled = arena.mul(half, two, bit);
-        let one = arena.int(1);
         arena.sub(half, doubled, one)
     }))
 }

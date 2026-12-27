@@ -1,17 +1,53 @@
 //! Expressions printed as text, bounded for heavily shared DAGs.
 
-use std::fmt;
+use std::fmt::{self, Write};
 
 use super::node::{ExprArena, ExprId, ExprNode};
 
 impl ExprArena {
-    /// Format an expression to the given formatter, using a stacker guard
-    /// to handle deep recursion.
-    pub fn fmt_expr(&self, id: ExprId, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    /// Format an expression to a `String`. `fmt_expr` re-walks shared subexpressions (no memo), so
+    /// heavily shared DAGs can print exponentially large text (multi-GB for tensor-core chains);
+    /// past `MAX_DISPLAY_BYTES` this returns a short placeholder instead.
+    pub fn display_expr(&self, id: ExprId) -> String {
+        const MAX_DISPLAY_BYTES: usize = 50 * 1024 * 1024;
+
+        struct LimitedWriter {
+            buf: String,
+            remaining: usize,
+        }
+
+        impl Write for LimitedWriter {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                if s.len() > self.remaining {
+                    return Err(fmt::Error);
+                }
+                self.remaining -= s.len();
+                self.buf.push_str(s);
+                Ok(())
+            }
+        }
+
+        let mut writer = LimitedWriter {
+            buf: String::new(),
+            remaining: MAX_DISPLAY_BYTES,
+        };
+        match self.fmt_expr(id, &mut writer) {
+            Ok(()) => writer.buf,
+            Err(_) => format!(
+                "<expression exceeds {}MB when printed - likely heavy internal \
+                 sharing in this unmemoized display path; pass --print-outputs 0 \
+                 to skip printing, or use 'revolta verify-kernel', which checks \
+                 equivalence without ever formatting raw expressions>",
+                MAX_DISPLAY_BYTES / (1024 * 1024)
+            ),
+        }
+    }
+
+    fn fmt_expr(&self, id: ExprId, f: &mut (impl Write + ?Sized)) -> fmt::Result {
         stacker::maybe_grow(64 * 1024, 8 * 1024 * 1024, || self.fmt_expr_inner(id, f))
     }
 
-    fn fmt_expr_inner(&self, id: ExprId, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt_expr_inner(&self, id: ExprId, f: &mut (impl Write + ?Sized)) -> fmt::Result {
         match self.node(id) {
             ExprNode::IntConst(v) => write!(f, "{}", v),
             ExprNode::RealConst(v) => write!(f, "{}", v),
@@ -259,83 +295,6 @@ impl ExprArena {
             }
             ExprNode::Discarded => write!(f, "discarded"),
             ExprNode::Undefined => write!(f, "undefined"),
-        }
-    }
-
-    /// Format an expression to a `String`. `fmt_expr` re-walks shared subexpressions (no memo), so
-    /// heavily shared DAGs can print exponentially large text (multi-GB for tensor-core chains);
-    /// past `MAX_DISPLAY_BYTES` this returns a short placeholder instead.
-    pub fn display_expr(&self, id: ExprId) -> String {
-        const MAX_DISPLAY_BYTES: usize = 50 * 1024 * 1024;
-
-        match self.display_bounded(id, MAX_DISPLAY_BYTES) {
-            Ok(text) => text,
-            Err(_) => format!(
-                "<expression exceeds {}MB when printed - likely heavy internal \
-                 sharing in this unmemoized display path; pass --print-outputs 0 \
-                 to skip printing, or use 'revolta verify-kernel', which checks \
-                 equivalence without ever formatting raw expressions>",
-                MAX_DISPLAY_BYTES / (1024 * 1024)
-            ),
-        }
-    }
-
-    /// At most the first `max_bytes` of the expression's text, ending in `…` when cut: unlike
-    /// [`Self::display_expr`], a cut costs only the bytes kept.
-    pub fn display_expr_prefix(&self, id: ExprId, max_bytes: usize) -> String {
-        match self.display_bounded(id, max_bytes) {
-            Ok(text) => text,
-            Err(mut prefix) => {
-                prefix.push('…');
-                prefix
-            }
-        }
-    }
-
-    /// The expression's text, or the prefix that fit in `max_bytes` (cut at a char boundary).
-    fn display_bounded(&self, id: ExprId, max_bytes: usize) -> Result<String, String> {
-        use std::fmt::Write;
-
-        struct ExprDisplay<'a> {
-            arena: &'a ExprArena,
-            id: ExprId,
-        }
-        impl fmt::Display for ExprDisplay<'_> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                self.arena.fmt_expr(self.id, f)
-            }
-        }
-
-        // A byte-budgeted `fmt::Write` sink: exceeding the budget mid-traversal
-        // short-circuits `fmt_expr`'s whole walk via `?`, never materializing the full string.
-        struct LimitedWriter {
-            buf: String,
-            remaining: usize,
-        }
-        impl fmt::Write for LimitedWriter {
-            fn write_str(&mut self, s: &str) -> fmt::Result {
-                if s.len() > self.remaining {
-                    let mut cut = self.remaining;
-                    while !s.is_char_boundary(cut) {
-                        cut -= 1;
-                    }
-                    self.buf.push_str(&s[..cut]);
-                    self.remaining = 0;
-                    return Err(fmt::Error);
-                }
-                self.remaining -= s.len();
-                self.buf.push_str(s);
-                Ok(())
-            }
-        }
-
-        let mut writer = LimitedWriter {
-            buf: String::new(),
-            remaining: max_bytes,
-        };
-        match write!(writer, "{}", ExprDisplay { arena: self, id }) {
-            Ok(()) => Ok(writer.buf),
-            Err(_) => Err(writer.buf),
         }
     }
 }

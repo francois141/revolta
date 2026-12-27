@@ -300,10 +300,9 @@ fn addition_is_exact_not_rounded() {
         &Real::from_f64(0.1 + 0.2).unwrap(),
         "the exact sum must not equal the rounded f64 sum"
     );
-    let exact = Real::from_f64(0.1)
-        .unwrap()
-        .try_add(&Real::from_f64(0.2).unwrap())
-        .unwrap();
+    let exact = Real::from_rational(
+        rug::Rational::from_f64(0.1).unwrap() + rug::Rational::from_f64(0.2).unwrap(),
+    );
     assert_eq!(real_const(&ar, sum), &exact);
 }
 
@@ -352,7 +351,7 @@ fn zero_numerator_over_symbolic_divisor_stays_symbolic() {
     let rz = real_of(&mut ar, 0.0);
     let rthree = real_of(&mut ar, 3.0);
     let e = ar.div(rz, rthree);
-    assert!(real_const(&ar, e).is_zero());
+    assert_eq!(real_const(&ar, e), &Real::zero());
 }
 
 /// `abs` folds integer and real constants exactly (an integer wraps
@@ -388,19 +387,19 @@ fn extended_real_folds() {
 
     // inf +/- finite, neg, abs.
     let e = ar.add(pinf, two);
-    assert!(real_const(&ar, e).is_pos_inf());
+    assert_eq!(real_const(&ar, e).repr(), &RealRepr::PosInf);
     let e = ar.sub(ninf, two);
-    assert!(real_const(&ar, e).is_neg_inf());
+    assert_eq!(real_const(&ar, e).repr(), &RealRepr::NegInf);
     let e = ar.neg(pinf);
-    assert!(real_const(&ar, e).is_neg_inf());
+    assert_eq!(real_const(&ar, e).repr(), &RealRepr::NegInf);
     let e = ar.abs(ninf);
-    assert!(real_const(&ar, e).is_pos_inf());
+    assert_eq!(real_const(&ar, e).repr(), &RealRepr::PosInf);
 
     // inf * nonzero follows the sign rules.
     let e = ar.mul(pinf, neg3);
-    assert!(real_const(&ar, e).is_neg_inf());
+    assert_eq!(real_const(&ar, e).repr(), &RealRepr::NegInf);
     let e = ar.mul(ninf, neg3);
-    assert!(real_const(&ar, e).is_pos_inf());
+    assert_eq!(real_const(&ar, e).repr(), &RealRepr::PosInf);
 
     // Undefined forms stay unfolded.
     let e = ar.add(pinf, ninf);
@@ -478,9 +477,9 @@ fn max_min_absorption_and_exact_folds() {
     let e = ar.max(ninf, two);
     assert_eq!(real_const(&ar, e), &Real::from_f64(2.0).unwrap());
     let e = ar.max(pinf, two);
-    assert!(real_const(&ar, e).is_pos_inf());
+    assert_eq!(real_const(&ar, e).repr(), &RealRepr::PosInf);
     let e = ar.min(ninf, two);
-    assert!(real_const(&ar, e).is_neg_inf());
+    assert_eq!(real_const(&ar, e).repr(), &RealRepr::NegInf);
 
     let e = ar.max(x, x);
     assert_eq!(e, x);
@@ -580,24 +579,6 @@ fn validate_rejects_malformed_arenas() {
     assert!(oob_string.validate().is_err());
 }
 
-/// 60 levels of self-adds would print ~2^60 leaves; the prefix stops after the bytes it keeps.
-#[test]
-fn display_expr_prefix_cuts_exponentially_shared_expressions_cheaply() {
-    let mut arena = ExprArena::new();
-    let mut e = arena.symbol();
-    for _ in 0..60 {
-        e = arena.add(e, e);
-    }
-    let text = arena.display_expr_prefix(e, 32);
-    assert!(text.ends_with('…'), "{text}");
-    assert!(text.len() <= 32 + '…'.len_utf8(), "{text}");
-    let small = arena.int(3);
-    assert_eq!(
-        arena.display_expr_prefix(small, 32),
-        arena.display_expr(small)
-    );
-}
-
 /// `display_expr` re-walks shared subexpressions, so 30 levels of self-adds print ~2^30 leaves
 /// from a ~30-node arena, far past the 50MB cap; it must end quickly with the placeholder.
 #[test]
@@ -610,4 +591,35 @@ fn display_expr_caps_exponentially_shared_expressions() {
     let text = arena.display_expr(e);
     assert!(text.len() < 51 * 1024 * 1024);
     assert!(text.contains("exceeds"), "unexpected output: {text}");
+}
+
+// Test that `sign` folds negative, zero, and positive integer and real constants to -1, 0, and 1,
+// while keeping a symbolic argument as an unfolded `Sign` node.
+#[test]
+fn sign_folds_negative_zero_and_positive_constants() {
+    let mut arena = ExprArena::new();
+
+    for (input, expected) in [(-7, -1), (0, 0), (9, 1)] {
+        let constant = arena.int(input);
+        let signed = arena.sign(constant);
+        assert_eq!(arena.as_i64(signed), Some(expected));
+    }
+
+    for (input, expected) in [
+        (f64::NEG_INFINITY, -1.0),
+        (-2.5, -1.0),
+        (-0.0, 0.0),
+        (0.0, 0.0),
+        (2.5, 1.0),
+        (f64::INFINITY, 1.0),
+    ] {
+        let constant = real_of(&mut arena, input);
+        let signed = arena.sign(constant);
+        let expected_real = Real::from_f64(expected).unwrap();
+        assert_eq!(real_const(&arena, signed), &expected_real);
+    }
+
+    let symbol = arena.symbol();
+    let signed = arena.sign(symbol);
+    assert!(matches!(arena.node(signed), ExprNode::Sign(inner) if *inner == symbol));
 }

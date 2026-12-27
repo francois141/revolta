@@ -7,7 +7,7 @@ use std::fmt;
 
 use id_collections::{Count, IdVec};
 
-use crate::lowering::{is_word32, lower_operation, standard_form};
+use crate::lowering::{is_word32, lower_operation, lower_packed_sign_bit};
 use crate::outputs::{FullOutputs, SymbolicOutputs};
 use crate::symbolic_full as full;
 use crate::symbolic_simplified as simplified;
@@ -79,10 +79,13 @@ pub(crate) fn lower(
             None => {
                 let child = |c: full::ExprId| lowered[c].expect("children precede their parents");
                 let ty = source.ty(id).expect("an operation has a type");
-                let lowered = standard_form(source, id, &mut target, child).unwrap_or_else(|| {
-                    lower_operation(&mut target, node, ty, child, &source.strings, lowering)
-                        .expect("a node is an atom or an operation")
-                });
+                let lowered = match lower_packed_sign_bit(source, id, &mut target, child) {
+                    Some(lowered) => lowered,
+                    None => {
+                        lower_operation(&mut target, node, ty, child, &source.strings, lowering)
+                            .expect("a node is an atom or an operation")
+                    }
+                };
                 if let Some(operation) = bitwise_operation(target.node(lowered))
                     && !is_word32(ty)
                 {
@@ -175,12 +178,7 @@ impl Atoms {
         };
         Some(match source.node(id) {
             full::ExprNode::IntConst(v) => target.int(*v),
-            full::ExprNode::RealConst(_) => {
-                let real = source
-                    .lowered_real(id)
-                    .expect("a real constant has its counterpart");
-                target.real(real.clone())
-            }
+            full::ExprNode::RealConst(real) => target.real(real.clone()),
             full::ExprNode::BoolConst(v) => target.bool_val(*v),
             full::ExprNode::Symbol(sym) => {
                 let sym = *self
@@ -202,24 +200,4 @@ impl Atoms {
             _ => return None,
         })
     }
-}
-
-/// A full constant as a simplified one.
-pub(crate) fn lower_real(real: &full::Real) -> simplified::Real {
-    match real.repr() {
-        full::RealRepr::NegInf => simplified::Real::from_f64(f64::NEG_INFINITY),
-        full::RealRepr::PosInf => simplified::Real::from_f64(f64::INFINITY),
-        full::RealRepr::Rational(q) => Ok(simplified::Real::from_rational(q.clone())),
-    }
-    .expect("an infinity is not a NaN")
-}
-
-/// A simplified constant, the result of a fold, as a full one.
-pub(crate) fn raise_real(real: &simplified::Real) -> full::Real {
-    match real.repr() {
-        simplified::RealRepr::NegInf => full::Real::from_f64(f64::NEG_INFINITY),
-        simplified::RealRepr::PosInf => full::Real::from_f64(f64::INFINITY),
-        simplified::RealRepr::Rational(q) => Ok(full::Real::from_rational(q.clone())),
-    }
-    .expect("an infinity is not a NaN")
 }

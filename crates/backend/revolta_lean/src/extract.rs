@@ -717,7 +717,7 @@ fn render_node(
             Term::new(
                 TermType::Real,
                 Compound,
-                format!("if 0 < {a} then (1 : ℝ) else -1"),
+                format!("if 0 < {a} then (1 : ℝ) else if {a} < 0 then -1 else 0"),
             )
         }
 

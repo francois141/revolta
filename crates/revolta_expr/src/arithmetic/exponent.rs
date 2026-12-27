@@ -3,9 +3,11 @@
 //! the two `expf` lowerings LLVM builds from them, its accurate `expf` and its denormal-safe
 //! `exp2`. A symbolic exponent is an `Int(Signed, 32)` node, as `frexp_exponent` types it.
 
-use crate::symbolic_full::{ExprArena, ExprId, ExprNode, Real, RealRepr, Signedness, Type, Width};
+use revolta_common::commutative::either;
 
-use super::{concrete_word, real_constant};
+use crate::symbolic_full::{ExprArena, ExprId, ExprNode, Real, Signedness, Type, Width};
+
+use super::{concrete_word, rational_constant};
 
 const I32: Type = Type::Int(Signedness::Signed, Width(32));
 
@@ -32,11 +34,6 @@ pub fn frexp_exponent(arena: &mut ExprArena, ty: Type, x: ExprId) -> ExprId {
     arena.add(I32, floor, one)
 }
 
-/// A symbolic exponent, as [`frexp_exponent`] types it.
-pub fn is_symbolic_exponent(arena: &ExprArena, value: ExprId) -> bool {
-    arena.ty(value) == Some(I32) && concrete_word(arena, value).is_none()
-}
-
 /// `a + b` of exponents, kept exact: see [`difference`].
 pub fn sum(arena: &mut ExprArena, a: ExprId, b: ExprId) -> Option<ExprId> {
     let (a, b) = signed_operands(arena, a, b)?;
@@ -49,6 +46,40 @@ pub fn sum(arena: &mut ExprArena, a: ExprId, b: ExprId) -> Option<ExprId> {
 pub fn difference(arena: &mut ExprArena, a: ExprId, b: ExprId) -> Option<ExprId> {
     let (a, b) = signed_operands(arena, a, b)?;
     Some(arena.sub(I32, a, b))
+}
+
+/// Keep the `i32` exponent type when selecting between a symbolic exponent and a 32-bit constant.
+pub fn select(
+    arena: &mut ExprArena,
+    condition: ExprId,
+    then: ExprId,
+    otherwise: ExprId,
+) -> Option<ExprId> {
+    let exponent_and_word =
+        |e: ExprId, w: ExprId| is_symbolic_exponent(arena, e) && concrete_word(arena, w).is_some();
+    (exponent_and_word(then, otherwise) || exponent_and_word(otherwise, then))
+        .then(|| arena.select(I32, condition, then, otherwise))
+}
+
+pub fn scale_by_power_of_two(
+    arena: &mut ExprArena,
+    ty: Type,
+    value: ExprId,
+    exponent: ExprId,
+) -> Option<ExprId> {
+    if is_symbolic_exponent(arena, exponent) {
+        return Some(
+            accurate_exp(arena, ty, value, exponent)
+                .unwrap_or_else(|| scale_by_symbolic_exponent(arena, ty, value, exponent)),
+        );
+    }
+
+    scale_by_concrete_or_selected_exponent(arena, ty, value, exponent)
+}
+
+/// A symbolic exponent, as [`frexp_exponent`] types it.
+fn is_symbolic_exponent(arena: &ExprArena, value: ExprId) -> bool {
+    arena.ty(value) == Some(I32) && concrete_word(arena, value).is_none()
 }
 
 fn signed_operands(arena: &mut ExprArena, a: ExprId, b: ExprId) -> Option<(ExprId, ExprId)> {
@@ -65,23 +96,30 @@ fn signed_operands(arena: &mut ExprArena, a: ExprId, b: ExprId) -> Option<(ExprI
     Some((signed(a)?, signed(b)?))
 }
 
-/// `condition ? then : otherwise` between a symbolic exponent and a concrete word, which is then
-/// an integer too (OCML's `expm1` clamps its exponent so), not the f32 its bits encode.
-pub fn select(
+fn scale_by_concrete_or_selected_exponent(
     arena: &mut ExprArena,
-    condition: ExprId,
-    then: ExprId,
-    otherwise: ExprId,
+    ty: Type,
+    value: ExprId,
+    exponent: ExprId,
 ) -> Option<ExprId> {
-    let exponent_and_word =
-        |e: ExprId, w: ExprId| is_symbolic_exponent(arena, e) && concrete_word(arena, w).is_some();
-    (exponent_and_word(then, otherwise) || exponent_and_word(otherwise, then))
-        .then(|| arena.select(I32, condition, then, otherwise))
+    if let Some(word) = concrete_word(arena, exponent) {
+        return Some(scale_by_integer_power_of_two(arena, ty, value, word as i32));
+    }
+
+    let ExprNode::Select(condition, true_arm, false_arm) = *arena.value_node(exponent) else {
+        return None;
+    };
+    if let Some(exp2) = denormal_exp2_shift(arena, ty, value, condition, [true_arm, false_arm]) {
+        return Some(exp2);
+    }
+
+    let scaled_true_arm = scale_by_concrete_or_selected_exponent(arena, ty, value, true_arm)?;
+    let scaled_false_arm = scale_by_concrete_or_selected_exponent(arena, ty, value, false_arm)?;
+    Some(arena.select(ty, condition, scaled_true_arm, scaled_false_arm))
 }
 
-/// `value * 2^exponent` for a concrete exponent: every power of two in f64's range is exact,
-/// and beyond it an f32 result is 0 or infinite.
-pub fn scale_by_power_of_two(
+/// Every power of two in f64's range is exact, and beyond it an f32 result is 0 or infinite.
+fn scale_by_integer_power_of_two(
     arena: &mut ExprArena,
     ty: Type,
     value: ExprId,
@@ -92,16 +130,16 @@ pub fn scale_by_power_of_two(
     arena.mul(ty, value, scale)
 }
 
-/// `value * 2^exponent` for a symbolic i32 `exponent`: its integer terms scale exactly, so only
-/// its symbolic terms pass through `exp2`, which lowers through an f32 `ln 2`.
-pub fn scale_by_exponent(
+/// Integer terms scale exactly, so only symbolic terms pass through `exp2` (which lowers via
+/// f32's `ln 2`).
+fn scale_by_symbolic_exponent(
     arena: &mut ExprArena,
     ty: Type,
     value: ExprId,
     exponent: ExprId,
 ) -> ExprId {
     let (symbolic, constant) = split_exponent(arena, exponent);
-    let scaled = scale_by_power_of_two(arena, ty, value, constant as i32);
+    let scaled = scale_by_integer_power_of_two(arena, ty, value, constant as i32);
     match symbolic {
         Some(symbolic) => {
             let scale = arena.exp2(ty, symbolic);
@@ -150,25 +188,39 @@ fn split_exponent(arena: &mut ExprArena, exponent: ExprId) -> (Option<ExprId>, i
     }
 }
 
-/// LLVM's accurate `expf(x)`, `value * 2^exponent` with `value = exp2((h - r) + l)`, `exponent =
-/// r = rndne(h)`, `h = x * c_hi` and `l = fma(x, c_lo, fma(x, c_hi, -h))`, as the
-/// `exp2(x * (c_hi + c_lo))` it is over the reals. `None` unless the two have exactly that form.
-pub fn accurate_exp(
+/// Collapse LLVM's range-reduced `expf(x)` (`value * 2^exponent`) into `exp2(x * (c_hi + c_lo))`.
+fn accurate_exp(
     arena: &mut ExprArena,
     ty: Type,
     value: ExprId,
     exponent: ExprId,
 ) -> Option<ExprId> {
+    let (high, low) = range_reduced_exp2_terms(arena, value, exponent)?;
+    let (x, scale) = combine_high_low_product(arena, high, low)?;
+
+    let factor = arena.real(Real::from_rational(scale));
+    let argument = arena.mul(ty, x, factor);
+    Some(arena.exp2(ty, argument))
+}
+
+/// Extract `(h, l)` from `value = exp2((h - r) + l)` and `exponent = r = rndne(h)`,
+/// where `-r` and `2^r` cancel to `exp2(h + l)`.
+fn range_reduced_exp2_terms(
+    arena: &ExprArena,
+    value: ExprId,
+    exponent: ExprId,
+) -> Option<(ExprId, ExprId)> {
     let ExprNode::RoundEven(high) = *arena.value_node(exponent) else {
         return None;
     };
     let ExprNode::Exp2(argument) = *arena.value_node(value) else {
         return None;
     };
-    let ExprNode::Add(p, q) = *arena.value_node(argument) else {
+    let ExprNode::Add(left, right) = *arena.value_node(argument) else {
         return None;
     };
-    let low = [(p, q), (q, p)].into_iter().find_map(|(reduced, low)| {
+
+    let low = either(left, right, |reduced, low| {
         let ExprNode::Sub(h, rounded) = *arena.value_node(reduced) else {
             return None;
         };
@@ -177,125 +229,116 @@ pub fn accurate_exp(
         };
         (h == high && h_rounded == high).then_some(low)
     })?;
+
+    Some((high, low))
+}
+
+/// Extract `(x, c_hi + c_lo)` from `h = x * c_hi` and `l = fma(x, c_lo, fma(x, c_hi, -h))`,
+/// where the rounding residual `x * c_hi - h` vanishes over exact reals.
+fn combine_high_low_product(
+    arena: &ExprArena,
+    high: ExprId,
+    low: ExprId,
+) -> Option<(ExprId, rug::Rational)> {
     let ExprNode::Mul(a, b) = *arena.value_node(high) else {
         return None;
     };
-    let (x, c_hi) = [(a, b), (b, a)]
-        .into_iter()
-        .find_map(|(x, c)| Some((x, real_constant(arena, c)?)))?;
+    let (x, c_hi) = either(a, b, |x, c| Some((x, rational_constant(arena, c)?)))?;
+
+    let constant_factor = |lhs, rhs| {
+        either(lhs, rhs, |term, factor| {
+            (term == x)
+                .then(|| rational_constant(arena, factor))
+                .flatten()
+        })
+    };
     let ExprNode::Fma(a, b, inner) = *arena.value_node(low) else {
         return None;
     };
-    let c_lo = factor_of(arena, a, b, x)?;
+    let c_lo = constant_factor(a, b)?;
+
     let ExprNode::Fma(a, b, negated) = *arena.value_node(inner) else {
         return None;
     };
     let ExprNode::Neg(h) = *arena.value_node(negated) else {
         return None;
     };
-    if h != high || factor_of(arena, a, b, x)? != c_hi {
+    if h != high || constant_factor(a, b)? != c_hi {
         return None;
     }
-    let (RealRepr::Rational(hi), RealRepr::Rational(lo)) = (c_hi.repr(), c_lo.repr()) else {
-        return None;
-    };
-    let factor = arena.real(Real::from_rational(hi.clone() + lo));
-    let product = arena.mul(ty, x, factor);
-    Some(arena.exp2(ty, product))
+
+    Some((x, rug::Rational::from(c_hi + c_lo)))
 }
 
-/// The constant `c` of the product `a * b` when it is `x * c` in either order.
-fn factor_of(arena: &ExprArena, a: ExprId, b: ExprId, x: ExprId) -> Option<Real> {
-    match (a == x, b == x) {
-        (true, _) => real_constant(arena, b),
-        (_, true) => real_constant(arena, a),
-        _ => None,
-    }
-}
-
-/// LLVM's denormal-safe `exp2(x)`: an input below -126 is shifted up by `s` before the
-/// exponential, and the result scaled back by `2^k`, `s` and `k` both chosen by one condition.
-/// `exp2(rest + (c ? s1 : s0)) * 2^(c ? k1 : k0)` is `exp2(rest + s1 + k1)` when `s1 + k1 = s0 +
-/// k0`, whichever way `c` goes. `None` unless `value` is such an `exp2` whose shift selects on
-/// `condition`; `exponents` are `[k1, k0]`.
-pub fn denormal_exp2_shift(
+/// Collapse LLVM's denormal-safe `exp2(rest + (c ? s1 : s0)) * 2^(c ? k1 : k0)` into
+/// `exp2(rest + s1 + k1)` when both branches use concrete shifts with `s1 + k1 = s0 + k0`.
+fn denormal_exp2_shift(
     arena: &mut ExprArena,
     ty: Type,
     value: ExprId,
     condition: ExprId,
-    exponents: [i32; 2],
+    [true_arm, false_arm]: [ExprId; 2],
 ) -> Option<ExprId> {
+    let true_exponent = i64::from(concrete_word(arena, true_arm)? as i32);
+    let false_exponent = i64::from(concrete_word(arena, false_arm)? as i32);
+
     let ExprNode::Exp2(argument) = *arena.value_node(value) else {
         return None;
     };
     let (rest, shift) = split_shift(arena, ty, argument, condition)?;
-    let [then_exponent, otherwise_exponent] = exponents.map(i64::from);
-    let total = shift.then.checked_add(then_exponent)?;
-    if shift.otherwise.checked_add(otherwise_exponent)? != total {
+    let total = shift.true_arm.checked_add(true_exponent)?;
+    if shift.false_arm.checked_add(false_exponent)? != total {
         return None;
     }
+
     let argument = if total == 0 {
         rest
     } else {
-        let total = arena.real(Real::from_i64(total));
-        arena.add(ty, rest, total)
+        let offset = arena.real(Real::from_i64(total));
+        arena.add(ty, rest, offset)
     };
     Some(arena.exp2(ty, argument))
 }
 
-/// The two integers a select chooses between.
-struct Choice {
-    then: i64,
-    otherwise: i64,
+struct SelectedIntegers {
+    true_arm: i64,
+    false_arm: i64,
 }
 
-/// `argument` as `rest + shift`: an add with a shift operand, or an fma whose addend is one.
 fn split_shift(
     arena: &mut ExprArena,
     ty: Type,
     argument: ExprId,
     condition: ExprId,
-) -> Option<(ExprId, Choice)> {
+) -> Option<(ExprId, SelectedIntegers)> {
     match *arena.value_node(argument) {
-        ExprNode::Add(a, b) => {
-            if let Some(shift) = integer_choice(arena, a, condition) {
-                Some((b, shift))
-            } else {
-                Some((a, integer_choice(arena, b, condition)?))
-            }
-        }
+        ExprNode::Add(a, b) => either(a, b, |shift_node, rest| {
+            Some((rest, selected_integers(arena, shift_node, condition)?))
+        }),
         ExprNode::Fma(a, b, addend) => {
-            let shift = integer_choice(arena, addend, condition)?;
+            let shift = selected_integers(arena, addend, condition)?;
             Some((arena.mul(ty, a, b), shift))
         }
         _ => None,
     }
 }
 
-/// `id` as a select on `condition` between two integer constants, which keep the comparison of
-/// the shifts with the exponents exact.
-fn integer_choice(arena: &ExprArena, id: ExprId, condition: ExprId) -> Option<Choice> {
-    let ExprNode::Select(selected, then, otherwise) = *arena.value_node(id) else {
+fn selected_integers(arena: &ExprArena, id: ExprId, condition: ExprId) -> Option<SelectedIntegers> {
+    let ExprNode::Select(selected, true_arm, false_arm) = *arena.value_node(id) else {
         return None;
     };
     if selected != condition {
         return None;
     }
-    Some(Choice {
-        then: integer(arena, then)?,
-        otherwise: integer(arena, otherwise)?,
+    Some(SelectedIntegers {
+        true_arm: integer_constant(arena, true_arm)?,
+        false_arm: integer_constant(arena, false_arm)?,
     })
 }
 
-fn integer(arena: &ExprArena, id: ExprId) -> Option<i64> {
-    let ExprNode::RealConst(real) = arena.value_node(id) else {
-        return None;
-    };
-    let RealRepr::Rational(q) = real.repr() else {
-        return None;
-    };
-    if *q.denom() != 1 {
-        return None;
-    }
-    q.numer().to_i64()
+fn integer_constant(arena: &ExprArena, id: ExprId) -> Option<i64> {
+    let rational = rational_constant(arena, id)?;
+    (*rational.denom() == 1)
+        .then(|| rational.numer().to_i64())
+        .flatten()
 }

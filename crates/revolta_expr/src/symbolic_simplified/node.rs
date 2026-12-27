@@ -1,10 +1,12 @@
 //! The expression language's values and nodes, and the arena that stores them.
 
+use std::collections::HashSet;
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use id_collections::{IdVec, id_type};
+
+pub use crate::concrete_real_arithmetic::{IntegerRounding, NanError, Real, RealRepr};
 
 /// Global counter for generating fresh symbol IDs
 static SYMBOL_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -23,298 +25,6 @@ impl SymbolId {
 impl fmt::Display for SymbolId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "s{}", self.0)
-    }
-}
-
-// =========================================================================
-// Exact real constants
-// =========================================================================
-
-/// A NaN bit pattern tried to enter the analysis model. The model is the reals (plus ±infinity
-/// for running-max/min seeds); NaN denotes no real, so every f64 ingestion point rejects it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NanError;
-
-impl fmt::Display for NanError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "NaN is outside the analysis model (reals)")
-    }
-}
-
-impl std::error::Error for NanError {}
-
-/// An exact extended-real constant: an arbitrary-precision rational or ±infinity (no NaN). Finite
-/// f64s convert exactly, so folding coincides with the decision procedure's rational algebra.
-/// The repr is shared so `Real` is one pointer, `ExprNode` stays 16 bytes and clones are cheap.
-#[derive(
-    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-pub struct Real(Arc<RealRepr>);
-
-/// The pointed-to representation of a [`Real`]; match via [`Real::repr`]. The variant order
-/// gives the derived `Ord` the extended-real order, and on the wire a serialized `Real` is
-/// exactly a serialized `RealRepr` (the newtype and `Arc` layers are transparent).
-#[derive(
-    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-pub enum RealRepr {
-    NegInf,
-    Rational(rug::Rational),
-    PosInf,
-}
-
-impl Real {
-    fn from_repr(repr: RealRepr) -> Real {
-        Real(Arc::new(repr))
-    }
-
-    pub(crate) fn pos_inf() -> Real {
-        Real::from_repr(RealRepr::PosInf)
-    }
-
-    fn neg_inf() -> Real {
-        Real::from_repr(RealRepr::NegInf)
-    }
-
-    /// The underlying representation, for matching.
-    pub fn repr(&self) -> &RealRepr {
-        &self.0
-    }
-
-    /// Wrap an exact rational.
-    pub fn from_rational(q: rug::Rational) -> Real {
-        Real::from_repr(RealRepr::Rational(q))
-    }
-
-    /// Exact conversion. Every finite f64 converts to the exact rational it
-    /// denotes; the infinities map to the extended-real infinities; NaN is
-    /// an error (see [`NanError`]).
-    pub fn from_f64(v: f64) -> Result<Real, NanError> {
-        if v.is_nan() {
-            return Err(NanError);
-        }
-        if v == f64::INFINITY {
-            return Ok(Real::pos_inf());
-        }
-        if v == f64::NEG_INFINITY {
-            return Ok(Real::neg_inf());
-        }
-        let q = rug::Rational::from_f64(v).expect("every finite f64 is an exact rational");
-        Ok(Real::from_rational(q))
-    }
-
-    /// Exact conversion from an integer (no rounding, unlike `v as f64`).
-    pub fn from_i64(v: i64) -> Real {
-        Real::from_rational(rug::Rational::from(v))
-    }
-
-    pub fn zero() -> Real {
-        Real::from_i64(0)
-    }
-
-    pub fn one() -> Real {
-        Real::from_i64(1)
-    }
-
-    /// Nearest-f64 approximation (rounding; for the numeric oracle,
-    /// diagnostics, and integer coercion parity - never for folding).
-    pub fn to_f64(&self) -> f64 {
-        match self.repr() {
-            RealRepr::NegInf => f64::NEG_INFINITY,
-            RealRepr::Rational(q) => q.to_f64(),
-            RealRepr::PosInf => f64::INFINITY,
-        }
-    }
-
-    pub fn is_zero(&self) -> bool {
-        matches!(self.repr(), RealRepr::Rational(q) if q.cmp0() == std::cmp::Ordering::Equal)
-    }
-
-    /// The integer nearest a finite real, ties to even; an infinity is its own rounding.
-    pub fn round_even(&self) -> Real {
-        let RealRepr::Rational(q) = self.repr() else {
-            return self.clone();
-        };
-        let floor = q.clone().floor();
-        let fraction = rug::Rational::from(q - &floor);
-        let half = rug::Rational::from((1, 2));
-        let round_up = match fraction.cmp(&half) {
-            std::cmp::Ordering::Less => false,
-            std::cmp::Ordering::Greater => true,
-            std::cmp::Ordering::Equal => floor.numer().is_odd(),
-        };
-        let rounded = if round_up { floor + 1u32 } else { floor };
-        Real::from_rational(rounded)
-    }
-
-    /// A finite real rounded toward zero; an infinity is its own rounding.
-    pub fn trunc(&self) -> Real {
-        match self.repr() {
-            RealRepr::Rational(q) => Real::from_rational(q.clone().trunc()),
-            _ => self.clone(),
-        }
-    }
-
-    /// A finite real rounded down; an infinity is its own rounding.
-    pub fn floor(&self) -> Real {
-        match self.repr() {
-            RealRepr::Rational(q) => Real::from_rational(q.clone().floor()),
-            _ => self.clone(),
-        }
-    }
-
-    pub fn is_one(&self) -> bool {
-        matches!(self.repr(), RealRepr::Rational(q) if *q == 1)
-    }
-
-    pub fn is_neg_inf(&self) -> bool {
-        matches!(self.repr(), RealRepr::NegInf)
-    }
-
-    pub fn is_pos_inf(&self) -> bool {
-        matches!(self.repr(), RealRepr::PosInf)
-    }
-
-    /// Either infinity (the ingredients of every undefined form).
-    pub fn is_infinite(&self) -> bool {
-        matches!(self.repr(), RealRepr::NegInf | RealRepr::PosInf)
-    }
-
-    /// Whether the real is above zero (`+inf` included).
-    pub fn is_positive(&self) -> bool {
-        self.sign() > 0
-    }
-
-    /// Sign as -1 / 0 / +1 (the infinities are signed; only the rational
-    /// zero has sign 0).
-    fn sign(&self) -> i32 {
-        match self.repr() {
-            RealRepr::NegInf => -1,
-            RealRepr::Rational(q) => match q.cmp0() {
-                std::cmp::Ordering::Less => -1,
-                std::cmp::Ordering::Equal => 0,
-                std::cmp::Ordering::Greater => 1,
-            },
-            RealRepr::PosInf => 1,
-        }
-    }
-
-    // ---------------------------------------------------------------------
-    // Total operations
-    // ---------------------------------------------------------------------
-
-    pub fn neg(&self) -> Real {
-        match self.repr() {
-            RealRepr::NegInf => Real::pos_inf(),
-            RealRepr::Rational(q) => Real::from_rational(rug::Rational::from(-q)),
-            RealRepr::PosInf => Real::neg_inf(),
-        }
-    }
-
-    pub fn abs(&self) -> Real {
-        match self.repr() {
-            RealRepr::NegInf | RealRepr::PosInf => Real::pos_inf(),
-            RealRepr::Rational(q) => Real::from_rational(rug::Rational::from(q.abs_ref())),
-        }
-    }
-
-    /// Extended-real maximum (total: the infinities absorb/yield exactly). Returns the winning
-    /// operand by reference, so callers that only inspect it never clone the rational.
-    pub fn max<'a>(&'a self, other: &'a Real) -> &'a Real {
-        if self >= other { self } else { other }
-    }
-
-    /// Extended-real minimum (total; borrowed like [`Real::max`]).
-    pub fn min<'a>(&'a self, other: &'a Real) -> &'a Real {
-        if self <= other { self } else { other }
-    }
-
-    // Partial operations: exact on the rationals and the unambiguous extended-real forms, `None`
-    // on undefined ones (inf - inf, 0 * inf, inf / inf, x / 0), so the caller builds the node
-    // unfolded and the decision procedure fails loudly if it reaches a VC.
-
-    pub fn try_add(&self, other: &Real) -> Option<Real> {
-        use RealRepr::*;
-        match (self.repr(), other.repr()) {
-            (Rational(a), Rational(b)) => Some(Real::from_rational(rug::Rational::from(a + b))),
-            (PosInf, NegInf) | (NegInf, PosInf) => None, // inf - inf
-            (PosInf, _) | (_, PosInf) => Some(Real::pos_inf()),
-            (NegInf, _) | (_, NegInf) => Some(Real::neg_inf()),
-        }
-    }
-
-    pub fn try_sub(&self, other: &Real) -> Option<Real> {
-        use RealRepr::*;
-        match (self.repr(), other.repr()) {
-            (Rational(a), Rational(b)) => Some(Real::from_rational(rug::Rational::from(a - b))),
-            (PosInf, PosInf) | (NegInf, NegInf) => None, // inf - inf
-            (PosInf, _) | (_, NegInf) => Some(Real::pos_inf()),
-            (NegInf, _) | (_, PosInf) => Some(Real::neg_inf()),
-        }
-    }
-
-    pub fn try_mul(&self, other: &Real) -> Option<Real> {
-        use RealRepr::*;
-        match (self.repr(), other.repr()) {
-            (Rational(a), Rational(b)) => Some(Real::from_rational(rug::Rational::from(a * b))),
-            _ => {
-                // At least one infinity: 0 * inf is undefined, otherwise
-                // the sign rules apply (inf * nonzero, including inf * inf).
-                let s = self.sign() * other.sign();
-                match s {
-                    0 => None,
-                    s if s > 0 => Some(Real::pos_inf()),
-                    _ => Some(Real::neg_inf()),
-                }
-            }
-        }
-    }
-
-    /// Division: exact for a nonzero rational divisor. Division by zero and
-    /// every form involving an infinity stay unfolded (the infinities fold
-    /// only through the max/min/neg/add/mul table above).
-    pub fn try_div(&self, other: &Real) -> Option<Real> {
-        use RealRepr::*;
-        match (self.repr(), other.repr()) {
-            (Rational(a), Rational(b)) => {
-                if b.cmp0() == std::cmp::Ordering::Equal {
-                    None
-                } else {
-                    Some(Real::from_rational(rug::Rational::from(a / b)))
-                }
-            }
-            _ => None,
-        }
-    }
-
-    /// Reciprocal: exact for a nonzero rational; zero and the infinities
-    /// stay unfolded (see [`Real::try_div`]).
-    pub fn try_recip(&self) -> Option<Real> {
-        match self.repr() {
-            RealRepr::Rational(q) if q.cmp0() != std::cmp::Ordering::Equal => {
-                Some(Real::from_rational(rug::Rational::from(q.recip_ref())))
-            }
-            _ => None,
-        }
-    }
-}
-
-impl fmt::Display for Real {
-    /// Prints the denoted number: values that round-trip through f64 (every source constant) print
-    /// as f64s do ("42", "0.1", "-2.5"); others, reachable only via exact folds, print as "p/q".
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.repr() {
-            RealRepr::NegInf => write!(f, "-inf"),
-            RealRepr::PosInf => write!(f, "inf"),
-            RealRepr::Rational(q) => {
-                let d = q.to_f64();
-                if d.is_finite() && Real::from_f64(d).as_ref() == Ok(self) {
-                    write!(f, "{}", d)
-                } else {
-                    write!(f, "{}", q)
-                }
-            }
-        }
     }
 }
 
@@ -493,13 +203,6 @@ pub enum ExprNode {
 }
 
 impl ExprNode {
-    /// Whether this node is a real constant - the one case an infinity
-    /// absorption rule must not treat as a finite real (see
-    /// [`ExprArena::add`]).
-    pub fn is_real_const(&self) -> bool {
-        matches!(self, ExprNode::RealConst(_))
-    }
-
     /// Call `f` on every child `ExprId` of this node. An exhaustive match
     /// (no wildcard) so a new variant fails to compile here instead of
     /// silently having its children skipped.
@@ -564,8 +267,29 @@ impl ExprNode {
         }
     }
 
+    /// The symbol identity this node denotes, if it is a symbolic atom -
+    /// the single mapping from node representation to [`SymbolRef`].
+    pub fn symbol_ref<'a>(&self, arena: &'a ExprArena) -> Option<SymbolRef<'a>> {
+        match self {
+            ExprNode::ParamSymbol(sid) => Some(SymbolRef::Param(arena.string(*sid))),
+            ExprNode::InputElement { array, index } => Some(SymbolRef::Element {
+                array: arena.string(*array),
+                index: *index,
+            }),
+            ExprNode::Symbol(sym) => Some(SymbolRef::Machine(*sym)),
+            _ => None,
+        }
+    }
+
+    /// Whether this node is a real constant - the one case an infinity
+    /// absorption rule must not treat as a finite real (see
+    /// [`ExprArena::add`]).
+    pub(super) fn is_real_const(&self) -> bool {
+        matches!(self, ExprNode::RealConst(_))
+    }
+
     /// This node with every child `c` replaced by `f(c)`.
-    pub fn map_children(&self, mut f: impl FnMut(ExprId) -> ExprId) -> ExprNode {
+    fn map_children(&self, mut f: impl FnMut(ExprId) -> ExprId) -> ExprNode {
         use ExprNode::*;
         match self.clone() {
             node @ (IntConst(_)
@@ -621,25 +345,11 @@ impl ExprNode {
     }
 
     /// The `StringId` this node references, if any.
-    pub fn string_id(&self) -> Option<StringId> {
+    fn string_id(&self) -> Option<StringId> {
         match self {
             ExprNode::ParamSymbol(sid) => Some(*sid),
             ExprNode::InputElement { array, .. } => Some(*array),
             ExprNode::SymbolicRead { array, .. } => Some(*array),
-            _ => None,
-        }
-    }
-
-    /// The symbol identity this node denotes, if it is a symbolic atom -
-    /// the single mapping from node representation to [`SymbolRef`].
-    pub fn symbol_ref<'a>(&self, arena: &'a ExprArena) -> Option<SymbolRef<'a>> {
-        match self {
-            ExprNode::ParamSymbol(sid) => Some(SymbolRef::Param(arena.string(*sid))),
-            ExprNode::InputElement { array, index } => Some(SymbolRef::Element {
-                array: arena.string(*array),
-                index: *index,
-            }),
-            ExprNode::Symbol(sym) => Some(SymbolRef::Machine(*sym)),
             _ => None,
         }
     }
@@ -665,32 +375,6 @@ impl ExprArena {
             nodes: IdVec::new(),
             strings: IdVec::new(),
         }
-    }
-
-    // -----------------------------------------------------------------
-    // Internal helpers
-    // -----------------------------------------------------------------
-
-    /// Push a node into the arena and return its id.
-    pub(crate) fn push(&mut self, node: ExprNode) -> ExprId {
-        self.nodes.push(node)
-    }
-
-    /// Drop every node and string, keeping the allocations.
-    pub(crate) fn clear(&mut self) {
-        self.nodes.clear();
-        self.strings.clear();
-    }
-
-    // -----------------------------------------------------------------
-    // Lookup
-    // -----------------------------------------------------------------
-
-    /// Push a copy of `id`'s node with its children remapped by `f`, unfolded
-    /// (as the `.vexpr` reader builds nodes); `id` itself is left in place.
-    pub fn rebuild(&mut self, id: ExprId, f: impl FnMut(ExprId) -> ExprId) -> ExprId {
-        let node = self.node(id).map_children(f);
-        self.push(node)
     }
 
     /// Look up the node for a given id.
@@ -812,9 +496,22 @@ impl ExprArena {
         matches!(self.node(id), ExprNode::Undefined)
     }
 
-    /// Check if this is a discarded value (from re-aggregation).
-    pub fn is_discarded(&self, id: ExprId) -> bool {
-        matches!(self.node(id), ExprNode::Discarded)
+    pub(crate) fn push(&mut self, node: ExprNode) -> ExprId {
+        self.nodes.push(node)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.nodes.clear();
+        self.strings.clear();
+    }
+
+    pub(super) fn push_unfolded_with_children(
+        &mut self,
+        id: ExprId,
+        remap_child: impl FnMut(ExprId) -> ExprId,
+    ) -> ExprId {
+        let node = self.node(id).map_children(remap_child);
+        self.push(node)
     }
 }
 
@@ -842,106 +539,134 @@ impl Clone for ExprArena {
     }
 }
 
-/// Check structural equality of two expressions across different arenas, walking both trees
-/// in lockstep and comparing node variants and leaf values.
-pub fn structurally_equal(a_arena: &ExprArena, a: ExprId, b_arena: &ExprArena, b: ExprId) -> bool {
-    stacker::maybe_grow(64 * 1024, 8 * 1024 * 1024, || {
-        structurally_equal_inner(a_arena, a, b_arena, b)
-    })
+pub(crate) fn structurally_equal(
+    left_arena: &ExprArena,
+    left_root: ExprId,
+    right_arena: &ExprArena,
+    right_root: ExprId,
+) -> bool {
+    let same_arena = std::ptr::eq(left_arena, right_arena);
+    if same_arena && left_root == right_root {
+        return true;
+    }
+    if std::mem::discriminant(left_arena.node(left_root))
+        != std::mem::discriminant(right_arena.node(right_root))
+    {
+        return false;
+    }
+
+    let mut pending = vec![(left_root, right_root)];
+    let mut visited_pairs = HashSet::new();
+
+    while let Some((left_id, right_id)) = pending.pop() {
+        if (same_arena && left_id == right_id) || !visited_pairs.insert((left_id, right_id)) {
+            continue;
+        }
+
+        let left_node = left_arena.node(left_id);
+        let right_node = right_arena.node(right_id);
+
+        // Compare string-backed atoms by text because `StringId` indices differ across arenas.
+        let nodes_match = match (left_node, right_node) {
+            (ExprNode::ParamSymbol(left_name), ExprNode::ParamSymbol(right_name)) => {
+                left_arena.string(*left_name) == right_arena.string(*right_name)
+            }
+            (
+                ExprNode::InputElement {
+                    array: left_array,
+                    index: left_index,
+                },
+                ExprNode::InputElement {
+                    array: right_array,
+                    index: right_index,
+                },
+            ) => {
+                left_index == right_index
+                    && left_arena.string(*left_array) == right_arena.string(*right_array)
+            }
+            (
+                ExprNode::SymbolicRead {
+                    array: left_array, ..
+                },
+                ExprNode::SymbolicRead {
+                    array: right_array, ..
+                },
+            ) => left_arena.string(*left_array) == right_arena.string(*right_array),
+            _ => left_node.map_children(|_| ExprId(0)) == right_node.map_children(|_| ExprId(0)),
+        };
+        if !nodes_match {
+            return false;
+        }
+
+        let mut left_buffer = [ExprId(0); 3];
+        let mut right_buffer = [ExprId(0); 3];
+        let left_children = node_children(left_node, &mut left_buffer);
+        let right_children = node_children(right_node, &mut right_buffer);
+        debug_assert_eq!(left_children.len(), right_children.len());
+
+        pending.extend(
+            left_children
+                .iter()
+                .copied()
+                .zip(right_children.iter().copied()),
+        );
+    }
+
+    true
 }
 
-fn structurally_equal_inner(
-    a_arena: &ExprArena,
-    a: ExprId,
-    b_arena: &ExprArena,
-    b: ExprId,
-) -> bool {
-    use ExprNode::*;
-    match (a_arena.node(a), b_arena.node(b)) {
-        (IntConst(x), IntConst(y)) => x == y,
-        (RealConst(x), RealConst(y)) => x == y,
-        (BoolConst(x), BoolConst(y)) => x == y,
-        (Symbol(x), Symbol(y)) => x == y,
-        (ParamSymbol(x), ParamSymbol(y)) => a_arena.string(*x) == b_arena.string(*y),
-        (
-            InputElement {
-                array: xa,
-                index: xi,
-            },
-            InputElement {
-                array: ya,
-                index: yi,
-            },
-        ) => xi == yi && a_arena.string(*xa) == b_arena.string(*ya),
-        (Undefined, Undefined) => true,
+fn node_children<'a>(node: &ExprNode, buffer: &'a mut [ExprId; 3]) -> &'a [ExprId] {
+    let mut count = 0;
+    node.for_each_child(|child| {
+        buffer[count] = child;
+        count += 1;
+    });
+    &buffer[..count]
+}
 
-        // Binary ops
-        (Add(a1, a2), Add(b1, b2))
-        | (Sub(a1, a2), Sub(b1, b2))
-        | (Mul(a1, a2), Mul(b1, b2))
-        | (Div(a1, a2), Div(b1, b2))
-        | (Rem(a1, a2), Rem(b1, b2))
-        | (Max(a1, a2), Max(b1, b2))
-        | (Min(a1, a2), Min(b1, b2))
-        | (BitAnd(a1, a2), BitAnd(b1, b2))
-        | (BitOr(a1, a2), BitOr(b1, b2))
-        | (BitXor(a1, a2), BitXor(b1, b2))
-        | (Shl(a1, a2), Shl(b1, b2))
-        | (Shr(a1, a2), Shr(b1, b2))
-        | (LShr(a1, a2), LShr(b1, b2))
-        | (Eq(a1, a2), Eq(b1, b2))
-        | (Ne(a1, a2), Ne(b1, b2))
-        | (Lt(a1, a2), Lt(b1, b2))
-        | (Le(a1, a2), Le(b1, b2))
-        | (Gt(a1, a2), Gt(b1, b2))
-        | (Ge(a1, a2), Ge(b1, b2))
-        | (And(a1, a2), And(b1, b2))
-        | (Or(a1, a2), Or(b1, b2)) => {
-            structurally_equal(a_arena, *a1, b_arena, *b1)
-                && structurally_equal(a_arena, *a2, b_arena, *b2)
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        // Unary ops
-        (Neg(a1), Neg(b1))
-        | (Exp(a1), Exp(b1))
-        | (Log(a1), Log(b1))
-        | (Sqrt(a1), Sqrt(b1))
-        | (Abs(a1), Abs(b1))
-        | (Erf(a1), Erf(b1))
-        | (Gelu(a1), Gelu(b1))
-        | (RoundEven(a1), RoundEven(b1))
-        | (Trunc(a1), Trunc(b1))
-        | (Floor(a1), Floor(b1))
-        | (BitNot(a1), BitNot(b1))
-        | (Popc(a1), Popc(b1))
-        | (Not(a1), Not(b1))
-        | (ToFloat(a1), ToFloat(b1)) => structurally_equal(a_arena, *a1, b_arena, *b1),
+    // Test that `structurally_equal` matches `Sign` nodes, compares string-backed atoms by text
+    // across distinct arenas, and walks shared DAGs without exponential blowup.
+    #[test]
+    fn structurally_equal_handles_sign_and_shared_dags_across_arenas() {
+        let mut left_arena = ExprArena::new();
+        let mut right_arena = ExprArena::new();
 
-        // Ternary ops
-        (Select(a1, a2, a3), Select(b1, b2, b3)) => {
-            structurally_equal(a_arena, *a1, b_arena, *b1)
-                && structurally_equal(a_arena, *a2, b_arena, *b2)
-                && structurally_equal(a_arena, *a3, b_arena, *b3)
-        }
+        // Offset `right_arena`'s string table so matching names receive different `StringId`s.
+        let _offset = right_arena.intern_string("offset");
 
-        // Discarded values are structurally equal to each other
-        (Discarded, Discarded) => true,
+        let build_shared_dag = |arena: &mut ExprArena| {
+            let array_name = arena.intern_string("x");
+            let element = arena.input_element(array_name, 2);
+            let index_param = arena.param_symbol("k");
+            let table_read = arena.symbolic_read("table", index_param);
 
-        // Symbolic array read
-        (
-            SymbolicRead {
-                array: a1,
-                index: i1,
-            },
-            SymbolicRead {
-                array: a2,
-                index: i2,
-            },
-        ) => {
-            a_arena.string(*a1) == b_arena.string(*a2)
-                && structurally_equal(a_arena, *i1, b_arena, *i2)
-        }
+            let signed_element = arena.sign(element);
+            let mut root = arena.add(signed_element, table_read);
+            for _ in 0..40 {
+                root = arena.add(root, root);
+            }
+            root
+        };
 
-        _ => false,
+        let left_root = build_shared_dag(&mut left_arena);
+        let right_root = build_shared_dag(&mut right_arena);
+        assert!(structurally_equal(
+            &left_arena,
+            left_root,
+            &right_arena,
+            right_root
+        ));
+
+        let negated_root = right_arena.neg(right_root);
+        assert!(!structurally_equal(
+            &left_arena,
+            left_root,
+            &right_arena,
+            negated_root
+        ));
     }
 }

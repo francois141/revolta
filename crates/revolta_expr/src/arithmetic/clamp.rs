@@ -10,15 +10,13 @@ pub fn relu(arena: &mut ExprArena, ty: Type, x: ExprId) -> ExprId {
     arena.max(ty, x, zero)
 }
 
-/// `min(max(x, 0), 1)`.
-pub fn saturate(arena: &mut ExprArena, ty: Type, x: ExprId) -> ExprId {
+pub fn clamp_to_unit_interval(arena: &mut ExprArena, ty: Type, x: ExprId) -> ExprId {
     let floored = relu(arena, ty, x);
     let one = arena.real(Real::one());
     arena.min(ty, floored, one)
 }
 
-/// Whether `e` is `min(max(x, 0), 1)`, a saturated value.
-pub fn is_saturated(arena: &ExprArena, e: ExprId) -> bool {
+pub(super) fn is_clamped_to_unit_interval(arena: &ExprArena, e: ExprId) -> bool {
     let is = |e: ExprId, c: f64| arena.as_f64(e) == Some(c);
     let ExprNode::Min(p, q) = *arena.node(e) else {
         return false;

@@ -1,65 +1,34 @@
-//! The two masks that touch only a float's sign bit: `x ^ sign` flips it (`-x`) and `x & !sign`
-//! clears it (`|x|`), for a float-typed operation of any width; the same masks on integers or
-//! untyped bits stay bitwise.
+//! Float-typed sign-bit masks: `x ^ sign_bit` lowers to `-x` and `x & magnitude_mask` lowers
+//! to `|x|`, while integer and untyped bit operations stay bitwise.
 
-use crate::symbolic_full as full;
+use revolta_common::commutative::either;
+
+use crate::symbolic_full::{self as full, FloatSignMask};
 use crate::symbolic_simplified as simplified;
 
-#[derive(Clone, Copy)]
-pub(super) enum SignMask {
-    Flip,
-    Clear,
-}
-
-impl SignMask {
-    /// The mask for a float of `bits` bits: its sign bit alone, or every bit but it.
-    fn word(self, bits: u16) -> u64 {
-        let sign = 1u64 << (bits - 1);
-        match self {
-            SignMask::Flip => sign,
-            SignMask::Clear => sign - 1,
-        }
-    }
-}
-
-/// The `x` of `x ^ sign` or `x & !sign` when `ty` is a float type and the other operand is
-/// that mask for its width.
-pub(super) fn float_under_mask(
+pub(super) fn masked_float_operand(
     target: &simplified::ExprArena,
     ty: full::Type,
-    a: simplified::ExprId,
-    b: simplified::ExprId,
-    mask: SignMask,
+    left: simplified::ExprId,
+    right: simplified::ExprId,
+    mask: FloatSignMask,
 ) -> Option<simplified::ExprId> {
-    let full::Type::Float(full::Width(bits @ 1..=64)) = ty else {
+    let full::Type::Float(width @ full::Width(1..=64)) = ty else {
         return None;
     };
-    let is_mask = |id| low_bits(target, id, bits) == Some(mask.word(bits));
 
-    if is_mask(b) && is_float_value(target, a) {
-        Some(a)
-    } else if is_mask(a) && is_float_value(target, b) {
-        Some(b)
-    } else {
-        None
-    }
-}
-
-/// The low `bits` bits of `id` when it is an integer constant.
-fn low_bits(target: &simplified::ExprArena, id: simplified::ExprId, bits: u16) -> Option<u64> {
-    let simplified::ExprNode::IntConst(c) = *target.node(id) else {
-        return None;
-    };
-    Some(c as u64 & (u64::MAX >> (64 - bits)))
-}
-
-/// Whether `id` can be a float's value: not a concrete word, whose bits are not a real's, nor
-/// a predicate or an undefined value.
-fn is_float_value(target: &simplified::ExprArena, id: simplified::ExprId) -> bool {
-    !matches!(
-        target.node(id),
-        simplified::ExprNode::IntConst(_)
-            | simplified::ExprNode::BoolConst(_)
-            | simplified::ExprNode::Undefined
-    )
+    either(left, right, |operand, mask_node| {
+        let is_mask = matches!(
+            *target.node(mask_node),
+            simplified::ExprNode::IntConst(word) if mask.matches_bits(word, width)
+        );
+        // Integer constants, booleans, and `Undefined` cannot hold a real-valued float operand.
+        let is_float_operand = !matches!(
+            target.node(operand),
+            simplified::ExprNode::IntConst(_)
+                | simplified::ExprNode::BoolConst(_)
+                | simplified::ExprNode::Undefined
+        );
+        (is_mask && is_float_operand).then_some(operand)
+    })
 }

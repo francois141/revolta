@@ -77,8 +77,20 @@ fn notation(node: &ExprNode) -> Option<Notation> {
 }
 
 impl ExprArena {
+    /// The expression's text, cut at 50 MB with `…` when heavily shared DAGs exceed the cap.
+    pub fn display_expr(&self, id: ExprId) -> String {
+        let mut writer = LimitedWriter {
+            buf: String::new(),
+            remaining: 50 * 1024 * 1024,
+        };
+        if self.fmt_expr(id, &mut writer).is_err() {
+            writer.buf.push('…');
+        }
+        writer.buf
+    }
+
     /// Format an expression as built, growing the stack for deep ones.
-    pub fn fmt_expr(&self, id: ExprId, f: &mut impl Write) -> fmt::Result {
+    fn fmt_expr(&self, id: ExprId, f: &mut impl Write) -> fmt::Result {
         stacker::maybe_grow(64 * 1024, 8 * 1024 * 1024, || self.fmt_expr_inner(id, f))
     }
 
@@ -145,24 +157,6 @@ impl ExprArena {
                 write!(f, ")")
             }
         }
-    }
-
-    /// At most the first `max_bytes` of the expression's text, ending in `…` when cut: shared
-    /// subexpressions print once per use, so a cut costs only the bytes kept.
-    pub fn display_expr_prefix(&self, id: ExprId, max_bytes: usize) -> String {
-        let mut writer = LimitedWriter {
-            buf: String::new(),
-            remaining: max_bytes,
-        };
-        if self.fmt_expr(id, &mut writer).is_err() {
-            writer.buf.push('…');
-        }
-        writer.buf
-    }
-
-    /// The expression's text, cut at 50 MB.
-    pub fn display_expr(&self, id: ExprId) -> String {
-        self.display_expr_prefix(id, 50 * 1024 * 1024)
     }
 }
 

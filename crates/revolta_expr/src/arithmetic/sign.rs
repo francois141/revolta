@@ -2,52 +2,47 @@
 //! y` and nvcc's `and` with the magnitude mask on a value a float operation produced. (A
 //! float-typed sign mask needs no reading: lowering writes it as `-x` or `|x|`.)
 
-use crate::symbolic_full::{ExprArena, ExprId, ExprNode, Type, Width};
+use revolta_common::commutative::either;
 
 use super::is_float_value;
+use crate::symbolic_full::{ExprArena, ExprId, ExprNode, FloatSignMask, Type, Width};
 
-/// `(x & sign) | y` in a bit operation of type `ty`, for floats `x` and `y`: or-ing in `x`'s sign
-/// bit leaves `y` where `x` is non-negative and makes it `-|y|` where `x` is negative,
-/// `x < 0 ? -|y| : y`.
-pub fn sign_transfer(arena: &mut ExprArena, ty: Type, masked: ExprId, y: ExprId) -> Option<ExprId> {
-    let Width(bits) = ty.width()?;
-    if !(16..=64).contains(&bits) {
+/// Lift `(x & sign_bit) | y` on floats `x` and `y` to `x < 0 ? -|y| : y`.
+pub fn sign_transfer(
+    arena: &mut ExprArena,
+    ty: Type,
+    left: ExprId,
+    right: ExprId,
+) -> Option<ExprId> {
+    let width @ Width(16..=64) = ty.width()? else {
         return None;
-    }
-    let sign = 1u64 << (bits - 1);
-    let is_sign = |e: ExprId| {
+    };
+    let is_sign_mask = |operand: ExprId| {
         arena
-            .as_int_const(e)
-            .is_some_and(|c| low_bits(c, bits) == sign)
+            .as_int_const(operand)
+            .is_some_and(|word| FloatSignMask::SignBit.matches_bits(word, width))
     };
 
-    let ExprNode::BitAnd(p, q) = *arena.node(masked) else {
-        return None;
-    };
-    let x = if is_sign(q) {
-        p
-    } else if is_sign(p) {
-        q
-    } else {
-        return None;
-    };
+    let (sign_source, value) = either(left, right, |masked, target| {
+        let ExprNode::BitAnd(and_left, and_right) = *arena.node(masked) else {
+            return None;
+        };
+        let source = either(and_left, and_right, |candidate, mask| {
+            is_sign_mask(mask).then_some(candidate)
+        })?;
+        (is_float_value(arena, source) && is_float_value(arena, target)).then_some((source, target))
+    })?;
 
-    if !is_float_value(arena, x) || !is_float_value(arena, y) {
-        return None;
-    }
-
-    let float = Type::Float(Width(bits));
+    let float_ty = Type::Float(width);
     let zero = arena.int(0);
-    let negative = arena.lt(Type::Pred, x, zero);
-    let magnitude = arena.abs(float, y);
-    let negated = arena.neg(float, magnitude);
-    Some(arena.select(float, negative, negated, y))
+    let is_negative = arena.lt(Type::Pred, sign_source, zero);
+    let magnitude = arena.abs(float_ty, value);
+    let negated = arena.neg(float_ty, magnitude);
+    Some(arena.select(float_ty, is_negative, negated, value))
 }
 
-/// `x & !sign` in a non-float `and` of type `ty`, for a float operation `x` of the same width
-/// (nvcc's `fabsf(x) == 0` test on the bits): `|x|`, as lowering reads the same mask on a
-/// float-typed `and`.
-pub fn abs_mask(arena: &mut ExprArena, ty: Type, a: ExprId, b: ExprId) -> Option<ExprId> {
+/// Lift an untyped `x & magnitude_mask` on a float result `x` of the same width to `|x|`.
+pub fn abs_mask(arena: &mut ExprArena, ty: Type, left: ExprId, right: ExprId) -> Option<ExprId> {
     if matches!(ty, Type::Float(_)) {
         return None;
     }
@@ -55,22 +50,16 @@ pub fn abs_mask(arena: &mut ExprArena, ty: Type, a: ExprId, b: ExprId) -> Option
     if !matches!(width, Width(16 | 32 | 64)) {
         return None;
     }
-    let magnitude = (1u64 << (width.0 - 1)) - 1;
-    let is_mask = |e: ExprId| {
-        arena
-            .as_int_const(e)
-            .is_some_and(|m| low_bits(m, width.0) == magnitude)
-    };
-    let is_float = |e: ExprId| arena.ty(e) == Some(Type::Float(width));
-    let x = match (is_mask(a), is_mask(b)) {
-        (false, true) if is_float(a) => a,
-        (true, false) if is_float(b) => b,
-        _ => return None,
-    };
-    Some(arena.abs(Type::Float(width), x))
-}
 
-/// The low `bits` bits of `v`.
-fn low_bits(v: i64, bits: u16) -> u64 {
-    v as u64 & (u64::MAX >> (64 - bits))
+    let is_magnitude_mask = |operand: ExprId| {
+        arena
+            .as_int_const(operand)
+            .is_some_and(|word| FloatSignMask::Magnitude.matches_bits(word, width))
+    };
+    let is_matching_float = |operand: ExprId| arena.ty(operand) == Some(Type::Float(width));
+
+    let float_operand = either(left, right, |candidate, mask| {
+        (is_magnitude_mask(mask) && is_matching_float(candidate)).then_some(candidate)
+    })?;
+    Some(arena.abs(Type::Float(width), float_operand))
 }

@@ -60,27 +60,28 @@ pub(super) fn accurate_exp(arena: &ExprArena, id: ExprId) -> Option<AccurateExp>
         return None;
     };
 
-    let mut form = Linear::default();
-    form.add(m, power_of_two(m, a)?, &Rational::from(1))?;
-    form.add(m, power_of_two(m, b)?, &Rational::from(1))?;
+    let left_exponent = power_of_two(m, a)?;
+    let right_exponent = power_of_two(m, b)?;
+    let (combined_terms, constant_offset) = m.sum_linear_terms(&[left_exponent, right_exponent])?;
 
-    if form.constant != 0 {
+    if constant_offset != 0 {
         return None;
     }
+
     let split = log2e_split();
     let mut terms = Vec::new();
-    for (y, c) in form.terms {
-        if c == 0 {
+    for (term, coeff) in combined_terms {
+        if coeff == 0 {
             continue;
         }
-        if c.denom().significant_bits() < MIN_COEFFICIENT_DENOMINATOR_BITS {
+        if coeff.denom().significant_bits() < MIN_COEFFICIENT_DENOMINATOR_BITS {
             return None;
         }
-        let q = c / &split;
-        if q.denom().significant_bits() > MAX_DENOMINATOR_BITS {
+        let scale = coeff / &split;
+        if scale.denom().significant_bits() > MAX_DENOMINATOR_BITS {
             return None;
         }
-        terms.push((y, q));
+        terms.push((term, scale));
     }
     (!terms.is_empty()).then_some(AccurateExp { terms })
 }
@@ -96,49 +97,4 @@ fn power_of_two(m: Matcher, argument: ExprId) -> Option<ExprId> {
     [(a, b), (b, a)].into_iter().find_map(|(e, s)| {
         (m.constant(s).is_some_and(|k| k == ex2_scale) || is_log2(s)).then_some(e)
     })
-}
-
-/// A sum of `coefficient * term` plus a constant, in exact rationals, terms merged by
-/// structural equality.
-#[derive(Default)]
-struct Linear {
-    terms: Vec<(ExprId, Rational)>,
-    constant: Rational,
-}
-
-impl Linear {
-    /// Add `scale * id`; `None` when a product of two non-constants appears.
-    fn add(&mut self, m: Matcher, id: ExprId, scale: &Rational) -> Option<()> {
-        if let Some(k) = m.constant(id) {
-            self.constant += scale * k;
-            return Some(());
-        }
-        match *m.node(id) {
-            ExprNode::Add(a, b) => {
-                self.add(m, a, scale)?;
-                self.add(m, b, scale)
-            }
-            ExprNode::Sub(a, b) => {
-                self.add(m, a, scale)?;
-                self.add(m, b, &Rational::from(-scale))
-            }
-            ExprNode::Neg(a) => self.add(m, a, &Rational::from(-scale)),
-            ExprNode::Mul(a, b) => match (m.constant(a), m.constant(b)) {
-                (Some(k), _) => self.add(m, b, &(scale * k)),
-                (_, Some(k)) => self.add(m, a, &(scale * k)),
-                (None, None) => None,
-            },
-            _ => {
-                self.term(m, id, scale);
-                Some(())
-            }
-        }
-    }
-
-    fn term(&mut self, m: Matcher, id: ExprId, scale: &Rational) {
-        match self.terms.iter_mut().find(|(t, _)| m.same(*t, id)) {
-            Some((_, c)) => *c += scale,
-            None => self.terms.push((id, scale.clone())),
-        }
-    }
 }

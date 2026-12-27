@@ -5,7 +5,7 @@
 use crate::canon::{CanonError, CoeffError, Session};
 
 use revolta_common::logging::info;
-use revolta_expr::{ExprArena, ExprId, ExprNode};
+use revolta_expr::{ExprArena, ExprId, ExprNode, RealRepr};
 
 /// Errors from equivalence checking.
 #[derive(Debug)]
@@ -75,12 +75,20 @@ impl<'a> EquivSession<'a> {
         // Canon's rationals carry no infinities: an element that is an infinite constant
         // (a masked logit's -inf) equals only the same constant, and is not shown equal to
         // anything else (a refutation still needs the numeric oracle).
-        let infinity = |arena: &ExprArena, e: ExprId| match arena.node(e) {
-            ExprNode::RealConst(real) if real.is_infinite() => Some(real.is_pos_inf()),
-            _ => None,
+        let infinity_repr = |arena: &'a ExprArena, expr: ExprId| -> Option<&'a RealRepr> {
+            match arena.node(expr) {
+                ExprNode::RealConst(real) => match real.repr() {
+                    repr @ (RealRepr::NegInf | RealRepr::PosInf) => Some(repr),
+                    RealRepr::Rational(_) => None,
+                },
+                _ => None,
+            }
         };
-        match (infinity(self.arena1, e1), infinity(self.arena2, e2)) {
-            (Some(a), Some(b)) => return Ok(a == b),
+        match (
+            infinity_repr(self.arena1, e1),
+            infinity_repr(self.arena2, e2),
+        ) {
+            (Some(left), Some(right)) => return Ok(left == right),
             (Some(_), None) | (None, Some(_)) => return Ok(false),
             (None, None) => {}
         }

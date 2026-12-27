@@ -1075,29 +1075,15 @@ impl<'p> Interpreter<'p> {
                 src_c,
                 lut,
             } => {
-                let lut = self.concrete_operand(t, pc, lut, "lop3 LUT")? as u8;
+                let table = self.concrete_operand(t, pc, lut, "lop3 LUT")? as u8;
                 let sources = [
                     self.scalar_operand(t, pc, src_a)?,
                     self.scalar_operand(t, pc, src_b)?,
                     self.scalar_operand(t, pc, src_c)?,
                 ];
-                let mut words = [0u32; 3];
-                let mut symbolic = [0usize; 3];
-                let mut symbolic_len = 0;
-                for (position, &source) in sources.iter().enumerate() {
-                    match self.arena.as_i64(source) {
-                        Some(word) => words[position] = word as u32,
-                        None => {
-                            symbolic[symbolic_len] = position;
-                            symbolic_len += 1;
-                        }
-                    }
-                }
-                let symbolic = &symbolic[..symbolic_len];
-                let arena = &mut self.arena;
-                let value = match lut::signed_ones(arena, lut, sources, words, symbolic) {
-                    Some([lo, hi]) => Value::Pair(lo, hi),
-                    None => Value::Scalar(lut::expand(arena, lut, sources, words, symbolic)),
+                let value = match lut::evaluate(&mut self.arena, table, sources) {
+                    lut::LutValue::Word(word) => Value::Scalar(word),
+                    lut::LutValue::F16Pair([low, high]) => Value::Pair(low, high),
                 };
                 self.write_reg(t, *dst, value);
             }

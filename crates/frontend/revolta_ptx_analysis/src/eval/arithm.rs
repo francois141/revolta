@@ -108,10 +108,8 @@ impl<'p> Interpreter<'p> {
     /// A symbolic `or` in the instruction's type, reading libdevice's sign transfer `(x & sign) |
     /// y` of two floats as the value it gives.
     fn eval_or(&mut self, ty: ScalarType, a: ExprId, b: ExprId) -> ExprId {
-        let transferred = sign::sign_transfer(&mut self.arena, expr_type(ty), a, b)
-            .or_else(|| sign::sign_transfer(&mut self.arena, expr_type(ty), b, a));
-
-        transferred.unwrap_or_else(|| self.arena.bit_or(expr_type(ty), a, b))
+        sign::sign_transfer(&mut self.arena, expr_type(ty), a, b)
+            .unwrap_or_else(|| self.arena.bit_or(expr_type(ty), a, b))
     }
 
     /// A symbolic `xor` in the instruction's type. Lowering negates a float's sign-bit flip,
@@ -729,7 +727,7 @@ impl<'p> Interpreter<'p> {
         match mode {
             None => r,
             Some(Clamp::Relu) => clamp::relu(&mut self.arena, expr_type(ty), r),
-            Some(Clamp::Sat) => clamp::saturate(&mut self.arena, expr_type(ty), r),
+            Some(Clamp::Sat) => clamp::clamp_to_unit_interval(&mut self.arena, expr_type(ty), r),
         }
     }
 

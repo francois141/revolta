@@ -11,3 +11,5 @@ mod value;
 
 pub use node::*;
 pub use prmt::{ByteTake, PrmtOperand, PrmtSelector, SourceByte};
+
+pub(crate) use node::FloatSignMask;

@@ -2,7 +2,7 @@
 //! equality, halving and constant scaling, monomials and cubics, the `tanh` form the analyses
 //! build, and the selects piecewise activations compile to.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use revolta_common::commutative::either;
 use revolta_common::monomial::Monomial;
@@ -137,35 +137,8 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// Whether `a` and `b` are one expression, shared or built twice: a spec's unfolding shares
-    /// no node, so its `tanh` holds two equal exponentials and each `x` is a node of its own.
-    /// Iterative, and each pair compared once, so deep or shared operands cost their size.
-    pub(super) fn same(self, a: ExprId, b: ExprId) -> bool {
-        if a == b {
-            return true;
-        }
-        if std::mem::discriminant(self.node(a)) != std::mem::discriminant(self.node(b)) {
-            return false;
-        }
-
-        let mut pending = vec![(a, b)];
-        let mut compared = HashSet::new();
-
-        while let Some((a, b)) = pending.pop() {
-            if a == b || !compared.insert((a, b)) {
-                continue;
-            }
-
-            let (na, nb) = (self.node(a), self.node(b));
-            let shape = |node: &ExprNode| node.map_children(|_| a);
-            if shape(na) != shape(nb) {
-                return false;
-            }
-
-            pending.extend(children(na).into_iter().zip(children(nb)));
-        }
-
-        true
+    pub(super) fn same(self, left: ExprId, right: ExprId) -> bool {
+        crate::structurally_equal(self.arena, left, self.arena, right)
     }
 
     /// `id` as a select on one expression against a constant.
@@ -346,33 +319,88 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// The coefficients of `id` as `sum c_i leaves_i + k`, each leaf matched structurally, then
-    /// `k`: constants added, subtracted, negated or multiplied atop the leaves.
-    pub(super) fn linear(self, id: ExprId, leaves: &[ExprId]) -> Option<(Vec<Rational>, Rational)> {
-        let mut coefficients = vec![Rational::new(); leaves.len()];
+    pub(super) fn linear(
+        self,
+        expr: ExprId,
+        basis_leaves: &[ExprId],
+    ) -> Option<(Vec<Rational>, Rational)> {
+        let (terms, constant) =
+            self.collect_linear_terms(&[expr], LinearBasis::Fixed(basis_leaves))?;
+        let coefficients = basis_leaves
+            .iter()
+            .map(|&leaf| {
+                terms
+                    .iter()
+                    .find(|(term, _)| self.same(*term, leaf))
+                    .map_or_else(Rational::new, |(_, coeff)| coeff.clone())
+            })
+            .collect();
+        Some((coefficients, constant))
+    }
+
+    pub(super) fn sum_linear_terms(
+        self,
+        roots: &[ExprId],
+    ) -> Option<(Vec<(ExprId, Rational)>, Rational)> {
+        self.collect_linear_terms(roots, LinearBasis::AnyTerm)
+    }
+
+    fn collect_linear_terms(
+        self,
+        roots: &[ExprId],
+        basis: LinearBasis<'_>,
+    ) -> Option<(Vec<(ExprId, Rational)>, Rational)> {
+        let mut terms: Vec<(ExprId, Rational)> = Vec::new();
         let mut constant = Rational::new();
-        let mut pending = vec![(id, Rational::from(1))];
-        while let Some((id, scale)) = pending.pop() {
-            if let Some(i) = leaves.iter().position(|&leaf| self.same(id, leaf)) {
-                coefficients[i] += scale;
+        let mut pending: Vec<(ExprId, Rational)> = roots
+            .iter()
+            .rev()
+            .map(|&root| (root, Rational::from(1)))
+            .collect();
+
+        let mut record_term = |term: ExprId, scale: Rational| match terms
+            .iter_mut()
+            .find(|(existing, _)| self.same(*existing, term))
+        {
+            Some((_, coeff)) => *coeff += scale,
+            None => terms.push((term, scale)),
+        };
+
+        while let Some((expr, scale)) = pending.pop() {
+            if let LinearBasis::Fixed(leaves) = basis
+                && let Some(&leaf) = leaves.iter().find(|&&leaf| self.same(expr, leaf))
+            {
+                // Stop before decomposing `expr` further when `expr` itself is a basis leaf.
+                record_term(leaf, scale);
                 continue;
             }
-            if let Some(k) = self.constant(id) {
-                constant += scale * k;
+
+            if let Some(const_val) = self.constant(expr) {
+                constant += scale * const_val;
                 continue;
             }
-            match *self.node(id) {
-                ExprNode::Add(a, b) => pending.extend([(a, scale.clone()), (b, scale)]),
-                ExprNode::Sub(a, b) => pending.extend([(a, scale.clone()), (b, -scale)]),
-                ExprNode::Neg(a) => pending.push((a, -scale)),
-                ExprNode::Mul(a, b) => {
-                    let (k, rest) = either(a, b, |k, rest| Some((self.constant(k)?, rest)))?;
-                    pending.push((rest, scale * k));
+
+            match *self.node(expr) {
+                ExprNode::Add(left, right) => {
+                    pending.extend([(right, scale.clone()), (left, scale)]);
                 }
-                _ => return None,
+                ExprNode::Sub(left, right) => {
+                    pending.extend([(right, -scale.clone()), (left, scale)]);
+                }
+                ExprNode::Neg(inner) => pending.push((inner, -scale)),
+                ExprNode::Mul(left, right) => {
+                    let (factor, rest) =
+                        either(left, right, |c, rest| Some((self.constant(c)?, rest)))?;
+                    pending.push((rest, scale * factor));
+                }
+                _ => match basis {
+                    LinearBasis::AnyTerm => record_term(expr, scale),
+                    LinearBasis::Fixed(_) => return None,
+                },
             }
         }
-        Some((coefficients, constant))
+
+        Some((terms, constant))
     }
 
     /// `(x, m)` of the sign transfer `x < 0 ? -|m| : |m|`, `copysign(m, x)`.
@@ -465,8 +493,8 @@ fn product(a: &[Rational], b: &[Rational]) -> Vec<Rational> {
     product
 }
 
-fn children(node: &ExprNode) -> Vec<ExprId> {
-    let mut children = Vec::new();
-    node.for_each_child(|c| children.push(c));
-    children
+#[derive(Clone, Copy)]
+enum LinearBasis<'a> {
+    Fixed(&'a [ExprId]),
+    AnyTerm,
 }
