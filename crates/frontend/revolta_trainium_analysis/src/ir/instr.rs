@@ -35,6 +35,16 @@ pub enum LoweredInstr {
         predicate: TensorRegion,
         copied_where: Copied,
     },
+    /// `select_reduce`: `on_true` where `predicate` is as `selected_where` says, else
+    /// `on_false`; each row's maximum written to `reduce`'s result.
+    SelectReduce {
+        dst: TensorRegion,
+        predicate: TensorRegion,
+        on_true: TensorRegion,
+        on_false: ScalarOperand,
+        selected_where: Copied,
+        reduce: Option<Reduction>,
+    },
     /// Every element of `dst` set to `value`.
     Memset { dst: TensorRegion, value: Scalar },
     /// `register_load` or `scalar_load` of `src`'s one element into a register, which the
@@ -259,6 +269,7 @@ impl LoweredInstr {
             LoweredInstr::Iota { .. } => "iota",
             LoweredInstr::NonzeroWithCount { .. } => "nonzero_with_count",
             LoweredInstr::RangeSelect { .. } => "range_select",
+            LoweredInstr::SelectReduce { .. } => "select_reduce",
             LoweredInstr::CoreBarrier { .. } => "core_barrier",
         }
     }

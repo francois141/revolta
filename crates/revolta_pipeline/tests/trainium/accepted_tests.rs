@@ -355,6 +355,44 @@ fn nonzero_with_count_lists_and_counts_the_nonzero_positions() {
     ));
 }
 
+// Test that `select_reduce` keeps `on_true` where its predicate is nonzero and reduces each row
+// to its maximum, and that an iota takes a negative channel multiplier.
+#[test]
+fn select_reduce_keeps_predicated_elements_and_their_row_maximum() {
+    let path = common::trainium::fixtures_dir().join("success/select_reduce.py");
+    let call = KernelCall {
+        contents: &[("keep", &[1, 0, 1, 0, 0, 1])],
+        ..KernelCall::new(&[("x", &[2, 3]), ("keep", &[2, 3])])
+    };
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let outputs = evaluate(&lowered)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+
+    let actual: Vec<_> = outputs
+        .outputs
+        .iter()
+        .map(|(name, elements)| {
+            let elements = elements
+                .iter()
+                .map(|&(_, value)| outputs.arena.display_expr(value).to_string());
+            (name.as_str(), elements.collect::<Vec<_>>().join(", "))
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            ("picked", "x[0], -5, x[2], -5, -5, x[5]".to_string()),
+            ("top", "max(max(x[0], -5), x[2]), max(-5, x[5])".to_string()),
+            ("offsets", "0, 1, 2, -1, 0, 1".to_string()),
+        ]
+    );
+}
+
 // Test that a `double_row` matmul adds the products of its partitions and of both its rows, and
 // that `dma_compute` adds its two sources.
 #[test]

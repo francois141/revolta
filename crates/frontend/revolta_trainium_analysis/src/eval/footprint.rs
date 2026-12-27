@@ -127,6 +127,20 @@ fn accesses(kernel: &LoweredKernel, instruction: &LoweredInstr) -> Vec<Access> {
             reduced(reduce),
         ]
         .concat(),
+        LoweredInstr::SelectReduce {
+            dst,
+            predicate,
+            on_true,
+            on_false,
+            reduce,
+            ..
+        } => [
+            vec![access(Mode::Read, predicate), access(Mode::Read, on_true)],
+            scalars(&[Some(on_false)]),
+            vec![access(Mode::Write, dst)],
+            reduced(reduce),
+        ]
+        .concat(),
         LoweredInstr::Memset { dst, .. }
         | LoweredInstr::Identity { dst }
         | LoweredInstr::Iota { dst, .. } => {

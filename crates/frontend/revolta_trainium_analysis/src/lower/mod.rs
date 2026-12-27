@@ -28,6 +28,7 @@ const NKI_LANGUAGE: &str = "nki.language";
 /// result. The others carry an accumulator across instructions, which is not modelled.
 const RESET_REDUCE: &str = "nki.isa.reduce_cmd.reset_reduce";
 const LOAD_REDUCE: &str = "nki.isa.reduce_cmd.load_reduce";
+const MAXIMUM: &str = "nki.language.maximum";
 
 /// The compute engines an instruction's `engine=` may pick, by `nki.isa` member;
 /// `engine.unknown` lets the compiler choose. Which engine runs an instruction does not
@@ -265,12 +266,12 @@ fn lower_instruction(
             }
             let padding = match padding {
                 None => -1,
-                given => signed_integer(given, "padding_val")?,
+                given => integer(given, "padding_val")?,
             };
             Ok(LoweredInstr::NonzeroWithCount {
                 dst: dst.region,
                 src: src.region,
-                index_offset: signed_integer(index_offset, "index_offset")?,
+                index_offset: integer(index_offset, "index_offset")?,
                 padding,
             })
         }
@@ -357,6 +358,51 @@ fn lower_instruction(
             })
         }
 
+        "select_reduce" => {
+            let ([dst, predicate, on_true, on_false], [reduce_res, reduce_cmd, reduce_op, reverse]) =
+                operands_with_optional(
+                    instruction,
+                    &["dst", "predicate", "on_true", "on_false"],
+                    &["reduce_res", "reduce_cmd", "reduce_op", "reverse_pred"],
+                )?;
+            let [dst, predicate, on_true] = [
+                scope.tile(dst, "dst")?,
+                scope.tile(predicate, "predicate")?,
+                scope.tile(on_true, "on_true")?,
+            ];
+            same_shape(&dst, &on_true)?;
+            same_shape(&dst, &predicate)?;
+            let [partitions, _] = dst.matrix()?;
+            let maximum = Operand::Member(MAXIMUM.to_string());
+            let reduce = match (reduce_res, reduce_cmd) {
+                (None | Some(Operand::None), _) => None,
+                (Some(res), Some(cmd)) => {
+                    reset_reduce(cmd)?;
+                    let op = reduce_op
+                        .filter(|op| **op != Operand::None)
+                        .unwrap_or(&maximum);
+                    if arith_op(op)? != ArithOp::Maximum {
+                        return Err(StatementError::UnsupportedArithOp(op.clone()));
+                    }
+                    Some(reduction(op, res, &dst, scope)?)
+                }
+                (Some(_), None) => {
+                    return Err(StatementError::UnpairedOperands {
+                        opcode: instruction.opcode.clone(),
+                        keywords: &["reduce_res", "reduce_cmd"],
+                    });
+                }
+            };
+            Ok(LoweredInstr::SelectReduce {
+                dst: dst.region,
+                predicate: predicate.region,
+                on_true: on_true.region,
+                on_false: scalar_operand(on_false, "on_false", partitions, scope)?,
+                selected_where: predicate_side(reverse)?,
+                reduce,
+            })
+        }
+
         "tensor_copy_predicated" => {
             let ([dst, src, predicate], [reverse]) = operands_with_optional(
                 instruction,
@@ -370,20 +416,11 @@ fn lower_instruction(
             ];
             same_shape(&dst, &src)?;
             same_shape(&dst, &predicate)?;
-            let copied_where = match reverse {
-                None | Some(Operand::None) | Some(Operand::Bool(false)) => Copied::Nonzero,
-                Some(Operand::Bool(true)) => Copied::Zero,
-                Some(_) => {
-                    return Err(StatementError::NotABool {
-                        keyword: "reverse_pred",
-                    });
-                }
-            };
             Ok(LoweredInstr::CopyPredicated {
                 dst: dst.region,
                 src: src.region,
                 predicate: predicate.region,
-                copied_where,
+                copied_where: predicate_side(reverse)?,
             })
         }
 
@@ -1126,16 +1163,14 @@ fn integer(operand: Option<&Operand>, keyword: &'static str) -> Result<i64, Stat
         Some(Operand::Int(value)) => {
             i64::try_from(*value).map_err(|_| StatementError::NotAnInteger { keyword })
         }
+        Some(Operand::Scalar(value)) if is_integral(value.get()) => Ok(value.get() as i64),
         Some(_) => Err(StatementError::NotAnInteger { keyword }),
     }
 }
 
-/// `integer`, or a negative integer, which the tracer passes as a scalar.
-fn signed_integer(operand: Option<&Operand>, keyword: &'static str) -> Result<i64, StatementError> {
-    match operand {
-        Some(Operand::Scalar(value)) if value.get().fract() == 0.0 => Ok(value.get() as i64),
-        operand => integer(operand, keyword),
-    }
+/// Whether `value`, a negative integer as the tracer writes one, converts to `i64` exactly.
+fn is_integral(value: f64) -> bool {
+    value.fract() == 0.0 && (i64::MIN as f64..i64::MAX as f64).contains(&value)
 }
 
 /// A `nki.language` activation function, e.g. `nl.sigmoid`.
@@ -1253,6 +1288,17 @@ fn reduction(
 /// Whether `operand` is the `nki` member `member`.
 fn is_member(operand: &Operand, member: &str) -> bool {
     matches!(operand, Operand::Member(given) if given == member)
+}
+
+/// The predicate values a `reverse_pred` operand selects `on_true` or `src` at.
+fn predicate_side(reverse: Option<&Operand>) -> Result<Copied, StatementError> {
+    match reverse {
+        None | Some(Operand::None) | Some(Operand::Bool(false)) => Ok(Copied::Nonzero),
+        Some(Operand::Bool(true)) => Ok(Copied::Zero),
+        Some(_) => Err(StatementError::NotABool {
+            keyword: "reverse_pred",
+        }),
+    }
 }
 
 /// Check that a `reduce_cmd` is `nisa.reduce_cmd.reset_reduce`.

@@ -352,6 +352,26 @@ impl fmt::Display for LoweredKernel {
                         region(moving)
                     )?
                 }
+                LoweredInstr::SelectReduce {
+                    dst,
+                    predicate,
+                    on_true,
+                    on_false,
+                    selected_where,
+                    reduce,
+                } => {
+                    let reverse = match selected_where {
+                        Copied::Nonzero => "",
+                        Copied::Zero => ", reverse_pred",
+                    };
+                    let expr = format!(
+                        "select({}, {}, {}{reverse})",
+                        region(predicate),
+                        region(on_true),
+                        scalar(on_false),
+                    );
+                    write!(f, "  {}", reduced(region(dst), expr, reduce.as_ref()))?
+                }
                 LoweredInstr::CopyPredicated {
                     dst,
                     src,

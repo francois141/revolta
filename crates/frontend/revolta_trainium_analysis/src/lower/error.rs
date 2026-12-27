@@ -265,7 +265,7 @@ impl fmt::Display for StatementError {
                 )
             }
             Self::NotAnInteger { keyword } => {
-                write!(f, "operand `{keyword}` must be a non-negative integer")
+                write!(f, "operand `{keyword}` must be an integer")
             }
             Self::UnsupportedAxis(axis) => write!(
                 f,

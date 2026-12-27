@@ -563,6 +563,29 @@ impl<'a> Interpreter<'a> {
                     writes.extend(self.reduce_row(reduce.as_ref(), partition, row));
                 }
             }
+            LoweredInstr::SelectReduce {
+                dst,
+                predicate,
+                on_true,
+                on_false,
+                selected_where,
+                reduce,
+            } => {
+                let [partitions, free] = dst.tile_extents();
+                for partition in 0..partitions {
+                    let mut row = Vec::new();
+                    for element in 0..free {
+                        let at = [partition, element];
+                        let kept = self.read(instr, on_true, at)?;
+                        let rejected = self.scalar(instr, on_false, at)?;
+                        let flag = self.read(instr, predicate, at)?;
+                        let value = self.predicated(flag, *selected_where, kept, rejected);
+                        writes.push(Write::at(dst, at, value));
+                        row.push(value);
+                    }
+                    writes.extend(self.reduce_row(reduce.as_ref(), partition, row));
+                }
+            }
             LoweredInstr::CopyPredicated {
                 dst,
                 src,
@@ -573,21 +596,7 @@ impl<'a> Interpreter<'a> {
                     let value = self.read(instr, src, at)?;
                     let old = self.read(instr, dst, at)?;
                     let flag = self.read(instr, predicate, at)?;
-                    let [then, otherwise] = match copied_where {
-                        Copied::Nonzero => [value, old],
-                        Copied::Zero => [old, value],
-                    };
-                    // A concrete flag picks its side here: a select over an integer flag and a
-                    // real zero would not fold, and the side not taken may be infinite.
-                    let chosen = match self.arena.as_f64(flag) {
-                        Some(flag) if flag != 0.0 => then,
-                        Some(_) => otherwise,
-                        None => {
-                            let zero = self.arena.float_from_f64(0.0).expect("zero is a number");
-                            let nonzero = self.arena.ne(Type::Real, flag, zero);
-                            self.arena.select(Type::Real, nonzero, then, otherwise)
-                        }
-                    };
+                    let chosen = self.predicated(flag, *copied_where, value, old);
                     writes.push(Write::at(dst, at, chosen));
                 }
             }
@@ -897,6 +906,25 @@ impl<'a> Interpreter<'a> {
         }
         let condition = condition.expect("range_select tests two bounds");
         self.arena.select(Type::Real, condition, kept, rejected)
+    }
+
+    /// `chosen` where `flag` is as `side` says, else `other`.
+    fn predicated(&mut self, flag: ExprId, side: Copied, chosen: ExprId, other: ExprId) -> ExprId {
+        let [then, otherwise] = match side {
+            Copied::Nonzero => [chosen, other],
+            Copied::Zero => [other, chosen],
+        };
+        // A concrete flag picks its side here: a select over an integer flag and a
+        // real zero would not fold, and the side not taken may be infinite.
+        match self.arena.as_f64(flag) {
+            Some(flag) if flag != 0.0 => then,
+            Some(_) => otherwise,
+            None => {
+                let zero = self.arena.float_from_f64(0.0).expect("zero is a number");
+                let nonzero = self.arena.ne(Type::Real, flag, zero);
+                self.arena.select(Type::Real, nonzero, then, otherwise)
+            }
+        }
     }
 
     /// The write of `reduction`'s result for one partition's `row` of an instruction's
