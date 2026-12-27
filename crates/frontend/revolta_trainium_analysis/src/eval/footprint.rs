@@ -7,8 +7,8 @@ use std::ops::Range;
 use id_collections::IdVec;
 
 use crate::ir::{
-    Accumulation, ArithOp, ElementOp, Index, InstrId, LoweredInstr, LoweredKernel, Memory,
-    Reduction, ScalarOperand, ScalarStep, TensorId, TensorRegion,
+    Accumulation, ArithOp, CopySource, ElementOp, Index, InstrId, LoweredInstr, LoweredKernel,
+    Memory, Reduction, ScalarOperand, ScalarStep, TensorId, TensorRegion,
 };
 
 use super::alias;
@@ -285,12 +285,21 @@ fn accesses(kernel: &LoweredKernel, instruction: &LoweredInstr) -> Vec<Access> {
             src,
             predicate,
             ..
-        } => vec![
-            access(Mode::Read, src),
-            access(Mode::Read, predicate),
-            access(Mode::Read, dst),
-            access(Mode::Write, dst),
-        ],
+        } => {
+            let src = match src {
+                CopySource::Tile(src) => Some(access(Mode::Read, src)),
+                CopySource::Constant(_) => None,
+            };
+            [
+                src.into_iter().collect(),
+                vec![
+                    access(Mode::Read, predicate),
+                    access(Mode::Read, dst),
+                    access(Mode::Write, dst),
+                ],
+            ]
+            .concat()
+        }
         LoweredInstr::Shuffle { dst, src, .. } => {
             vec![access(Mode::Read, src), access(Mode::Write, dst)]
         }

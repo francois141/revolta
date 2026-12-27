@@ -7,9 +7,9 @@ use std::fmt;
 use id_collections::IdVec;
 
 use super::{
-    Accumulation, ArithOp, Copied, CoreId, Descriptors, DynamicRows, ElementOp, Initial, InstrId,
-    Layout, LoweredInstr, MatmulPass, Mover, Order, Origin, Reduction, RowBase, ScalarOperand,
-    ScalarStep, Selection, Sign, Tensor, TensorId, TensorRegion,
+    Accumulation, ArithOp, Copied, CopySource, CoreId, Descriptors, DynamicRows, ElementOp,
+    Initial, InstrId, Layout, LoweredInstr, MatmulPass, Mover, Order, Origin, Reduction, RowBase,
+    ScalarOperand, ScalarStep, Selection, Sign, Tensor, TensorId, TensorRegion,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -382,11 +382,14 @@ impl fmt::Display for LoweredKernel {
                         Copied::Nonzero => "",
                         Copied::Zero => ", reverse_pred",
                     };
+                    let src = match src {
+                        CopySource::Tile(src) => region(src),
+                        CopySource::Constant(value) => value.to_string(),
+                    };
                     write!(
                         f,
-                        "  {} = copy_predicated({}, {}{reverse})",
+                        "  {} = copy_predicated({src}, {}{reverse})",
                         region(dst),
-                        region(src),
                         region(predicate)
                     )?
                 }

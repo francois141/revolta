@@ -14,10 +14,10 @@ use crate::frontend::ast::{
     TensorName, resolve_region,
 };
 use crate::ir::{
-    Accumulation, ActivationFunc, ArithOp, Comparison, Copied, Descriptors, DynamicRows, ElementOp,
-    Index, Initial, IntegerOp, Layout, LoweredInstr, LoweredKernel, MatmulPass, Memory, Mover,
-    Order, OutOfBounds, Reduction, RowBase, ScalarOperand, ScalarStep, Selection, Shape, Sign,
-    Tensor, TensorId, TensorRegion,
+    Accumulation, ActivationFunc, ArithOp, Comparison, Copied, CopySource, Descriptors,
+    DynamicRows, ElementOp, Index, Initial, IntegerOp, Layout, LoweredInstr, LoweredKernel,
+    MatmulPass, Memory, Mover, Order, OutOfBounds, Reduction, RowBase, ScalarOperand, ScalarStep,
+    Selection, Shape, Sign, Tensor, TensorId, TensorRegion,
 };
 
 pub use error::{LowerError, PatternProblem, StatementError};
@@ -409,16 +409,22 @@ fn lower_instruction(
                 &["dst", "src", "predicate"],
                 &["reverse_pred"],
             )?;
-            let [dst, src, predicate] = [
-                scope.tile(dst, "dst")?,
-                scope.tile(src, "src")?,
-                scope.tile(predicate, "predicate")?,
-            ];
-            same_shape(&dst, &src)?;
+            let [dst, predicate] = [scope.tile(dst, "dst")?, scope.tile(predicate, "predicate")?];
+            let src = match src {
+                Operand::Scalar(value) => CopySource::Constant(*value),
+                Operand::Int(value) => {
+                    CopySource::Constant(Scalar::new(*value as f64).expect("an integer is finite"))
+                }
+                _ => {
+                    let src = scope.tile(src, "src")?;
+                    same_shape(&dst, &src)?;
+                    CopySource::Tile(src.region)
+                }
+            };
             same_shape(&dst, &predicate)?;
             Ok(LoweredInstr::CopyPredicated {
                 dst: dst.region,
-                src: src.region,
+                src,
                 predicate: predicate.region,
                 copied_where: predicate_side(reverse)?,
             })

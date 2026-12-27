@@ -16,8 +16,8 @@ pub use activation::ActivationFunc;
 pub use arith::{ArithOp, ElementOp, IntegerOp};
 pub use compare::Comparison;
 pub use instr::{
-    Accumulation, Copied, Descriptors, DynamicRows, InstrId, LoweredInstr, MatmulPass, Mover,
-    Order, OutOfBounds, Reduction, Sign,
+    Accumulation, Copied, CopySource, Descriptors, DynamicRows, InstrId, LoweredInstr, MatmulPass,
+    Mover, Order, OutOfBounds, Reduction, Sign,
 };
 pub use kernel::LoweredKernel;
 pub use scalar::{ScalarOperand, ScalarStep};

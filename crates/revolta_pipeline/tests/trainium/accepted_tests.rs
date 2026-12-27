@@ -592,6 +592,32 @@ fn the_predicated_copy_kernel_parses_lowers_and_runs_as_expected() {
     );
 }
 
+// Test a tensor_copy_predicated of a number, under reverse_pred.
+#[test]
+fn a_predicated_copy_of_a_number_sets_the_elements_its_mask_selects() {
+    let path = common::trainium::fixtures_dir().join("success/predicated_scalar.py");
+    let call = KernelCall::new(&[("a", &[2, 2]), ("mask", &[2, 2])]);
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let outputs = evaluate(&lowered)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+
+    let actual: Vec<_> = outputs
+        .outputs
+        .iter()
+        .flat_map(|(_, elements)| elements)
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    let expected: Vec<String> = (0..4)
+        .map(|i| format!("((mask[{i}] != 0) ? a[{i}] : 0)"))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
 // iota over one and two free dimensions, and range_select under concrete bounds with its row
 // maxima and under a symbolic bound.
 #[test]

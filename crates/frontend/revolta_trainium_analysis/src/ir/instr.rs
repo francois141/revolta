@@ -31,7 +31,7 @@ pub enum LoweredInstr {
     /// `copied_where` (nonzero, or zero under `reverse_pred=True`), else left as it was.
     CopyPredicated {
         dst: TensorRegion,
-        src: TensorRegion,
+        src: CopySource,
         predicate: TensorRegion,
         copied_where: Copied,
     },
@@ -332,6 +332,13 @@ impl DynamicRows {
         let [partitions, _] = self.index.tile_extents();
         [row % partitions, row / partitions]
     }
+}
+
+/// What `tensor_copy_predicated` copies: a tile's elements, or one number to every element.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopySource {
+    Tile(TensorRegion),
+    Constant(Scalar),
 }
 
 /// What a DMA does with an out-of-bounds index, from its `oob_mode=`.

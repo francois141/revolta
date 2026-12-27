@@ -10,9 +10,9 @@ use revolta_expr::arithmetic::same_value;
 use revolta_expr::symbolic_full::{ExprArena, ExprId, ExprNode, Real, Signedness, Type, Width};
 
 use crate::ir::{
-    Accumulation, ActivationFunc, ArithOp, Comparison, Copied, DynamicRows, ElementOp, Index,
-    InstrId, IntegerOp, LoweredInstr, LoweredKernel, MatmulPass, Order, OutOfBounds, Reduction,
-    RowBase, ScalarOperand, Shape, Sign, TensorId, TensorRegion,
+    Accumulation, ActivationFunc, ArithOp, Comparison, Copied, CopySource, DynamicRows, ElementOp,
+    Index, InstrId, IntegerOp, LoweredInstr, LoweredKernel, MatmulPass, Order, OutOfBounds,
+    Reduction, RowBase, ScalarOperand, Shape, Sign, TensorId, TensorRegion,
 };
 
 use super::EvalError;
@@ -593,7 +593,13 @@ impl<'a> Interpreter<'a> {
                 copied_where,
             } => {
                 for at in elements(dst) {
-                    let value = self.read(instr, src, at)?;
+                    let value = match src {
+                        CopySource::Tile(src) => self.read(instr, src, at)?,
+                        CopySource::Constant(value) => self
+                            .arena
+                            .float_from_f64(value.get())
+                            .expect("a Scalar is finite"),
+                    };
                     let old = self.read(instr, dst, at)?;
                     let flag = self.read(instr, predicate, at)?;
                     let chosen = self.predicated(flag, *copied_where, value, old);
