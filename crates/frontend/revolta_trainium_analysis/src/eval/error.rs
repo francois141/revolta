@@ -36,7 +36,8 @@ pub enum EvalError {
         extent: u64,
     },
 
-    /// Two rows a DMA scatters to one element, whose writes land in no specified order.
+    /// Two rows a DMA scatters to one element with values not shown equal, whose writes land
+    /// in no specified order.
     ScatteredTwice {
         instr: InstrId,
         tensor: String,
@@ -143,7 +144,7 @@ impl fmt::Display for EvalError {
                 index,
             } => write!(
                 f,
-                "instruction {}: two rows are scattered to `{tensor}{index}`, in no specified order",
+                "instruction {}: two rows scatter values not shown equal to `{tensor}{index}`, in no specified order",
                 instr.0
             ),
             Self::IndirectReadings {

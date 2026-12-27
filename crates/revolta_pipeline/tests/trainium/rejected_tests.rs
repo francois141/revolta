@@ -174,6 +174,42 @@ fn a_gather_whose_partition_groups_read_other_offsets_is_an_error() {
         }
     );
 }
+// Two rows a DMA scatters to one element land in no specified order: an error unless the
+// rows hold the same value.
+#[test]
+fn a_scatter_of_two_rows_to_one_place_needs_equal_values() {
+    let shapes: [(&str, &[u64]); 2] = [("x", &[3, 2]), ("places", &[2, 1])];
+    let scattered = |second| {
+        let call = KernelCall {
+            contents: &[("places", &[1, 1])],
+            constants: &[("second", Constant::Int(second))],
+            ..KernelCall::new(&shapes)
+        };
+        let path = common::trainium::fixtures_dir().join("execution_error/duplicate_scatter.py");
+        let kernel = common::trainium::tracer()
+            .trace(&path, &[], "kernel", &call)
+            .unwrap();
+        evaluate(&lower_kernel(&kernel).unwrap())
+    };
+    let outputs = scattered(0)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+    let out = &outputs.outputs.last().unwrap().1;
+    let rows: Vec<_> = out
+        .iter()
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    assert_eq!(rows, ["x[0]", "x[1]", "x[0]", "x[1]", "x[4]", "x[5]"]);
+    assert_eq!(
+        scattered(2).unwrap_err(),
+        EvalError::ScatteredTwice {
+            instr: InstrId(4),
+            tensor: "out".into(),
+            index: Index(vec![1, 0]),
+        }
+    );
+}
 #[test]
 fn a_gather_offset_outside_its_data_or_not_concrete_is_an_error() {
     let mut beyond = [0; 16];

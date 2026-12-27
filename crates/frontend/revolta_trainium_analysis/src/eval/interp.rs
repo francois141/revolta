@@ -2,10 +2,11 @@
 //! of its operands, with values as expressions of an `ExprArena`.
 //! Arguments are laid out row-major in HBM, so their symbols and outputs use offsets.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use id_collections::IdVec;
 use revolta_expr::FullOutputs;
+use revolta_expr::arithmetic::same_value;
 use revolta_expr::symbolic_full::{ExprArena, ExprId, ExprNode, Real, Signedness, Type, Width};
 
 use crate::ir::{
@@ -453,17 +454,21 @@ impl<'a> Interpreter<'a> {
                 let moved = positions.iter().flatten().cloned().collect();
                 self.dynamic.insert(instr, moved);
                 let sources: Vec<Index> = indices(instr, src, &self.tensors)?.collect();
-                let mut written = BTreeSet::new();
+                let mut written = BTreeMap::new();
                 for (source, position) in sources.into_iter().zip(positions) {
                     let Some(index) = position else { continue };
-                    if !written.insert(index.clone()) {
-                        return Err(EvalError::ScatteredTwice {
-                            instr,
-                            tensor: self.tensors[rows.tensor.tensor].name().to_string(),
-                            index,
-                        });
-                    }
                     let value = self.element(instr, src.tensor, &source)?;
+                    match written.insert(index.clone(), value) {
+                        Some(earlier) if same_value(&self.arena, earlier, value) => continue,
+                        Some(_) => {
+                            return Err(EvalError::ScatteredTwice {
+                                instr,
+                                tensor: self.tensors[rows.tensor.tensor].name().to_string(),
+                                index,
+                            });
+                        }
+                        None => {}
+                    }
                     writes.push(Write {
                         tensor: rows.tensor.tensor,
                         index,
