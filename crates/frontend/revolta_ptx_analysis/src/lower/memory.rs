@@ -4,7 +4,7 @@
 use crate::frontend::ascii::AsciiSliceExt;
 use crate::frontend::ast::{
     self, AddressBase, CpAsyncInstr, CpAsyncWaitGroupInstr, CvtaInstr, FromAscii, LdInstr,
-    MapaInstr, MemSemantics, MovInstr, Operand as AstOperand, ScalarType,
+    MapaInstr, MemSemantics, MovInstr, Operand as AstOperand, RedInstr, ScalarType,
     SharedStateSpaceQualifier, StInstr, StateSpace, VecWidth,
 };
 use crate::frontend::instr_parse::is_cache_perf_hint;
@@ -14,7 +14,8 @@ use crate::ir::symbols::{
     LOCAL_GENERIC_BASE, PARAM_GENERIC_BASE, ParamLayout, RegId, SHARED_GENERIC_BASE,
 };
 use crate::ir::{
-    AddressSpace, BinOp, CpAsyncSrcSize, LoweredInstr, MemSpace, Operand, Predicate, UnaryOp,
+    AddressSpace, BinOp, CpAsyncSrcSize, LoweredInstr, MemSpace, Operand, Predicate, Reduction,
+    UnaryOp,
 };
 
 use super::context::{LocalParamSlot, LoweringContext, unsupported};
@@ -410,6 +411,40 @@ pub(super) fn lower_store(
         predicate,
     )?;
     Ok(())
+}
+
+pub(super) fn lower_reduction(
+    ctx: &mut LoweringContext,
+    red: &RedInstr,
+    predicate: Option<Predicate>,
+) -> LowerResult<()> {
+    let instr = match red {
+        RedInstr {
+            semantics: MemSemantics::Relaxed | MemSemantics::Release,
+            scope: None | Some(ast::MemScope::Gpu),
+            space: space @ (None | Some(StateSpace::Global)),
+            op,
+            ty,
+            addr: AstOperand::Address(addr),
+            src,
+        } if let Some(reduction) = Reduction::new(*op, *ty) => {
+            let src = ctx.resolve_operand_typed(src)?;
+            ctx.check_operand_type(&src, *ty, reduction.name())?;
+
+            LoweredInstr::Reduce {
+                reduction,
+                space: ctx.convert_access_space(*space, "red")?,
+                base: ctx.resolve_address(addr)?,
+                offset: ctx.get_address_offset(addr),
+                src: src.operand,
+            }
+        }
+        _ => LoweredInstr::UnmodeledAtomic {
+            instruction: format!("Red({red:?})"),
+        },
+    };
+
+    ctx.emit(instr, predicate)
 }
 
 /// Lower `cp.async`: `dst` is always `.shared` and `src` always `.global`

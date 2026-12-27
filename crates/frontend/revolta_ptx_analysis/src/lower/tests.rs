@@ -19,6 +19,39 @@ fn ascii(s: &str) -> AsciiString {
 }
 
 #[test]
+fn reductions_require_supported_types_and_modifiers() {
+    for instruction in [
+        "red.global.add.f16",
+        "red.global.add.bf16x2",
+        "red.global.add.noftz.u32",
+        "red.global.and.noftz.f16",
+    ] {
+        let error = lower_body(&format!("{instruction} [%rd0], 1;")).unwrap_err();
+        assert!(
+            matches!(error, LowerError::UnsupportedInstruction { .. }),
+            "{instruction}"
+        );
+    }
+
+    for instruction in [
+        "red.global.add.s64",
+        "red.global.max.f32",
+        "red.global.and.u32",
+        "red.global.inc.u32",
+        "red.shared.add.u32",
+    ] {
+        let program = lower_body(&format!("{instruction} [%rd0], 1;")).unwrap();
+        assert!(
+            matches!(
+                program.instruction(InstrId(0)),
+                Some(LoweredInstr::UnmodeledAtomic { .. })
+            ),
+            "{instruction}"
+        );
+    }
+}
+
+#[test]
 fn test_lowering_context_creation() {
     let ctx = LoweringContext::new();
     assert_eq!(ctx.current_pc(), InstrId::from_index(0));

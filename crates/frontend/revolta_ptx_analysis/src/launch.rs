@@ -55,6 +55,8 @@ struct RawLaunch {
     cluster: Option<Dims>,
     #[serde(default)]
     dynamic_shared_bytes: u64,
+    #[serde(default)]
+    contains_neutral_element_initially: Vec<String>,
     max_instructions: Option<u64>,
     #[serde(default)]
     arrays: Vec<launch::Array>,
@@ -94,6 +96,7 @@ impl PtxAnalysisConfig {
         }
 
         config.dynamic_shared_bytes = raw.dynamic_shared_bytes;
+        config.contains_neutral_element_initially = raw.contains_neutral_element_initially;
 
         if let Some(max) = raw.max_instructions {
             config.max_instructions = max;
@@ -456,6 +459,26 @@ mod tests {
 
         assert_eq!(config.global_values, [("G".to_string(), 3)]);
         assert_eq!(config.float_arrays.len(), 2);
+    }
+
+    #[test]
+    fn neutral_elements_require_an_existing_output() {
+        for kind in ["in", "inout", "index"] {
+            let launch = serde_json::json!({
+                "block": 1,
+                "arrays": [{"name": "a", "kind": kind, "dtype": "u32", "len": 1}],
+                "contains_neutral_element_initially": ["a"]
+            });
+            let error = config(&launch.to_string()).unwrap_err();
+            assert!(error.contains("'a' must name an output array"), "{error}");
+        }
+
+        let error =
+            config(r#"{"block":1,"contains_neutral_element_initially":["missing"]}"#).unwrap_err();
+        assert!(
+            error.contains("'missing' must name an output array"),
+            "{error}"
+        );
     }
 
     #[test]

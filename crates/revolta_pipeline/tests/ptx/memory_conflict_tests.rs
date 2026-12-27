@@ -755,3 +755,34 @@ fn test_mbarrier_skip_wait_access_before_blocking_wait() {
     );
     assert_exchange_races(&ws);
 }
+
+#[test]
+fn reductions_with_different_operations_or_signedness_do_not_commute() {
+    for other in ["red.global.max.u32", "red.global.min.s32", "st.global.u32"] {
+        let module = parse(&format!(
+            ".version 8.6
+             .target sm_100a
+             .address_size 64
+             .visible .entry k(.param .u64 out) {{
+                 .reg .b64 %rd;
+                 .reg .pred %p;
+                 ld.param.u64 %rd, [out];
+                 setp.eq.u32 %p, %tid.x, 0;
+                 @%p red.global.min.u32 [%rd], 7;
+                 @!%p {other} [%rd], 0xffffffff;
+                 ret;
+             }}"
+        ));
+        let mut config = out_only_config(4, 1);
+        config.block_dim = (2, 1, 1);
+        config.contains_neutral_element_initially.push("out".into());
+
+        let ws = conflicts(&module, config);
+        assert_any(&ws, other, |w| {
+            w.kind == ConflictKind::WriteWrite
+                && w.location.space == Space::Global
+                && w.earlier == Side::plain(0, Write)
+                && w.later == Side::plain(1, Write)
+        });
+    }
+}

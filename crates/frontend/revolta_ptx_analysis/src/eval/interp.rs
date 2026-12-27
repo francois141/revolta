@@ -240,7 +240,7 @@ struct MemRegions {
 pub struct Interpreter<'p> {
     pub(in crate::eval) program: &'p LoweredProgram,
     pub(in crate::eval) arena: ExprArena,
-    config: PtxAnalysisConfig,
+    pub(in crate::eval) config: PtxAnalysisConfig,
     pub(in crate::eval) n_threads: u32,
     /// Shared `Undefined` node returned for reads of never-written
     /// registers (see `read_reg`).
@@ -2213,10 +2213,30 @@ impl<'p> Interpreter<'p> {
                 return Err(EvalError::TrapReached { thread: t, pc });
             }
 
+            LoweredInstr::Reduce {
+                reduction,
+                space,
+                base,
+                offset,
+                src,
+            } => {
+                let addr = self.effective_addr(t, pc, base, *offset)?;
+                let (space, addr) = resolve_space(*space, addr);
+
+                if space != MemSpace::Global {
+                    return Err(EvalError::Unsupported {
+                        pc,
+                        what: format!("{} on {space:?} memory", reduction.name()),
+                    });
+                }
+
+                self.reduce_global(t, pc, addr, *reduction, src)?;
+            }
+
             LoweredInstr::UnmodeledAtomic { instruction } => {
                 return Err(EvalError::Unsupported {
                     pc,
-                    what: format!("an atomic ({instruction}): atomics are not modeled"),
+                    what: format!("unsupported atomic instruction: {instruction}"),
                 });
             }
         }

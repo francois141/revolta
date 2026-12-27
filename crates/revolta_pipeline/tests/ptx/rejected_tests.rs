@@ -1813,3 +1813,82 @@ fn test_vote_sync_with_an_exited_mask_lane() {
         other => panic!("expected a warp mismatch, got {other:?}"),
     }
 }
+
+#[test]
+fn reductions_require_a_matching_neutral_output() {
+    let module = parse(
+        ".version 8.6
+         .target sm_100a
+         .address_size 64
+         .visible .entry k(.param .u64 out) {
+             .reg .b64 %rd;
+             ld.param.u64 %rd, [out];
+             red.gpu.global.add.f32 [%rd], 0f3f800000;
+             ret;
+         }",
+    );
+
+    let declared = ["out"].as_slice();
+    for (dtype, neutral_outputs) in [
+        ("f32", &[][..]),
+        ("u32", declared),
+        ("f64", declared),
+        ("b16", declared),
+        ("u8", declared),
+    ] {
+        let launch = serde_json::json!({
+            "block": 1,
+            "arrays": [{"name": "out", "kind": "out", "dtype": dtype, "len": 4}],
+            "params": [{"ptr": "out"}],
+            "contains_neutral_element_initially": neutral_outputs
+        });
+        let config = PtxAnalysisConfig::from_launch(launch.as_object().unwrap()).unwrap();
+
+        let error = run_kernel(&module, None, config).unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                AnalysisError::Eval(EvalError::Unsupported { what, .. })
+                    if what.contains("red.add.f32") && what.contains("contains_neutral_element_initially")
+            ),
+            "{dtype}: {error}"
+        );
+    }
+}
+
+#[test]
+fn packed_reductions_require_a_whole_aligned_pair() {
+    use revolta_ptx_analysis::frontend::ast::ScalarType;
+
+    let module = parse(
+        ".version 8.6
+         .target sm_100a
+         .address_size 64
+         .visible .entry k(.param .u64 out) {
+             .reg .b64 %rd;
+             ld.param.u64 %rd, [out];
+             red.global.add.noftz.f16x2 [%rd], 0;
+             ret;
+         }",
+    );
+    let mut config = out_only_config(2, 1);
+
+    config.float_arrays.push(("out".into(), ScalarType::F16));
+    config.contains_neutral_element_initially.push("out".into());
+
+    assert!(matches!(
+        run_kernel(&module, None, config.clone()),
+        Err(AnalysisError::Eval(EvalError::OutOfBounds { width: 4, .. }))
+    ));
+
+    config.arrays[0].len = 2;
+    config.arrays[0].base += 2;
+
+    assert!(matches!(
+        run_kernel(&module, None, config),
+        Err(AnalysisError::Eval(EvalError::Misaligned {
+            required: 4,
+            ..
+        }))
+    ));
+}

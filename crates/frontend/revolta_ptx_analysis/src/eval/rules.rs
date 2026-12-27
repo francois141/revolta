@@ -31,6 +31,8 @@ use crate::eval::fence::FenceKind;
 use crate::eval::record::Proxy;
 use crate::eval::tensor_map_table::TENSOR_MAP_BYTES;
 use crate::eval::value::MbarrierId;
+use crate::frontend::ast::ScalarType;
+use crate::ir::{BinOp, Reduction};
 
 const PROXY_FENCE: &str = "proxy fence";
 const TENSOR_MAP_FENCE: &str = "tensor-map fence";
@@ -104,6 +106,7 @@ struct Barrier {
 #[derive(Debug)]
 pub(in crate::eval) struct Rules {
     pub(in crate::eval) mbarrier_writes: CommutingGroupId,
+    reductions: HashMap<(BinOp, ScalarType), CommutingGroupId>,
     global: ProxyFences,
     shared: ProxyFences,
     tensor_map: ThroughKeys,
@@ -122,6 +125,7 @@ impl Rules {
         };
         Rules {
             mbarrier_writes: graph.commuting_group("mbarrier", "mbarrier"),
+            reductions: HashMap::new(),
             global: ProxyFences::declare(graph),
             shared: ProxyFences::declare(graph),
             tensor_map: graph.add_check(TENSOR_MAP_FENCE, release_then_acquire, Scope::Address),
@@ -130,6 +134,18 @@ impl Rules {
             allocations: Vec::new(),
             barriers: HashMap::new(),
         }
+    }
+
+    pub(in crate::eval) fn reduction_group(
+        &mut self,
+        graph: &mut GraphBuilder,
+        reduction: Reduction,
+    ) -> CommutingGroupId {
+        let key = (reduction.operation(), reduction.element_type());
+        *self
+            .reductions
+            .entry(key)
+            .or_insert_with(|| graph.commuting_group(reduction.name(), "global"))
     }
 
     fn proxy_fences(&self, space: Space) -> Option<&ProxyFences> {

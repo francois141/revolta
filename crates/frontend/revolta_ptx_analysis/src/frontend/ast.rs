@@ -268,7 +268,7 @@ pub enum TopLevelItem {
 // =============================================================================
 
 /// Fundamental PTX types
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScalarType {
     // Signed integers
     S8,

@@ -2924,3 +2924,110 @@ fn test_prmt_of_zero_extended_bytes() {
     ];
     analyze!("success/prmt_of_zero_extended_bytes", config);
 }
+
+#[test]
+fn global_reductions_from_neutral_elements() {
+    for (op, dtype, a, b, expected) in [
+        ("add.u32", "u32", "0xffffffff", "3", "2"),
+        ("add.s32", "s32", "-7", "12", "5"),
+        ("add.u64", "u64", "0xffffffffffffffff", "4", "3"),
+        ("add.f32", "f32", "0f3f800000", "0f40000000", "3"),
+        (
+            "add.f64",
+            "f64",
+            "0d3ff0000000000000",
+            "0d4000000000000000",
+            "3",
+        ),
+        ("add.noftz.f16", "f16", "0x3c00", "0x4000", "3"),
+        ("add.noftz.bf16", "bf16", "0x3f80", "0x4000", "3"),
+        ("min.u32", "u32", "0xffffffff", "5", "5"),
+        ("min.s32", "s32", "-7", "5", "4294967289"),
+        ("min.u64", "u64", "0xffffffffffffffff", "5", "5"),
+        ("min.s64", "s64", "-7", "5", "-7"),
+        ("max.u32", "u32", "0xffffffff", "5", "4294967295"),
+        ("max.s32", "s32", "-7", "-9", "4294967289"),
+        ("max.u64", "u64", "0x100000000", "5", "4294967296"),
+        ("max.s64", "s64", "-7", "-9", "-7"),
+        ("and.b32", "b32", "6", "3", "2"),
+        ("and.b64", "b64", "0x100000006", "0x100000003", "4294967298"),
+        ("or.b32", "b32", "6", "3", "7"),
+        ("or.b64", "b64", "0x100000006", "3", "4294967303"),
+        ("xor.b32", "b32", "6", "3", "5"),
+        ("xor.b64", "b64", "0x100000006", "3", "4294967301"),
+    ] {
+        let launch = serde_json::json!({
+            "block": 2,
+            "arrays": [{"name": "out", "kind": "out", "dtype": dtype, "len": 1}],
+            "params": [{"ptr": "out"}],
+            "contains_neutral_element_initially": ["out"]
+        });
+        let config = PtxAnalysisConfig::from_launch(launch.as_object().unwrap()).unwrap();
+        let module = parse(&format!(
+            ".version 8.6
+             .target sm_100a
+             .address_size 64
+             .visible .entry k(.param .u64 out) {{
+                 .reg .b64 %rd;
+                 .reg .pred %p;
+                 ld.param.u64 %rd, [out];
+                 setp.eq.u32 %p, %tid.x, 0;
+                 @%p red.global.{op} [%rd], {a};
+                 @!%p red.release.gpu.global.{op} [%rd], {b};
+                 ret;
+             }}"
+        ));
+
+        let output = run_kernel(&module, None, config).unwrap_or_else(|e| panic!("{op}: {e}"));
+        assert_eq!(display_output(&output, "out", 0), expected, "{op}");
+    }
+}
+
+#[test]
+fn packed_bf16_reductions_sum_symbolic_inputs() {
+    let launch = serde_json::json!({
+        "block": 2,
+        "arrays": [
+            {"name": "in", "kind": "in", "dtype": "bf16", "len": 4},
+            {"name": "out", "kind": "out", "dtype": "bf16", "len": 2}
+        ],
+        "params": [{"ptr": "in"}, {"ptr": "out"}],
+        "contains_neutral_element_initially": ["out"]
+    });
+    let config = PtxAnalysisConfig::from_launch(launch.as_object().unwrap()).unwrap();
+    analyze!("success/packed_bf16_reduction", config);
+}
+
+#[test]
+fn packed_reductions_accumulate_each_half_independently() {
+    use revolta_ptx_analysis::frontend::ast::ScalarType;
+
+    for (ty, dtype, pair, one) in [
+        (ScalarType::F16, "f16", "0x40003c00", "0x3c00"),
+        (ScalarType::Bf16, "bf16", "0x40003f80", "0x3f80"),
+    ] {
+        let mut config = out_only_config(2, 2);
+        config.block_dim = (2, 1, 1);
+        config.float_arrays.push(("out".into(), ty));
+        config.contains_neutral_element_initially.push("out".into());
+
+        let module = parse(&format!(
+            ".version 8.6
+             .target sm_100a
+             .address_size 64
+             .visible .entry k(.param .u64 out) {{
+                 .reg .b64 %rd;
+                 .reg .b32 %r;
+                 ld.param.u64 %rd, [out];
+                 mov.b32 %r, {pair};
+                 red.gpu.global.add.noftz.{dtype}x2 [%rd], %r;
+                 red.relaxed.gpu.global.add.noftz.{dtype} [%rd+2], {one};
+                 ret;
+             }}"
+        ));
+
+        let output = run_kernel(&module, None, config).unwrap();
+        assert_eq!(display_output(&output, "out", 0), "2");
+        assert_eq!(display_output(&output, "out", 1), "6");
+    }
+}

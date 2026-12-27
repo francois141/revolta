@@ -49,7 +49,7 @@ use mbarrier::{
 use memory::{
     lower_cp_async, lower_cp_async_mbarrier_arrive, lower_cp_async_wait_all,
     lower_cp_async_wait_group, lower_cvta, lower_ld_global_nc, lower_load, lower_mapa, lower_mov,
-    lower_store,
+    lower_reduction, lower_store,
 };
 use tcgen05::{
     lower_tcgen05_alloc, lower_tcgen05_commit, lower_tcgen05_cp, lower_tcgen05_dealloc,
@@ -379,6 +379,7 @@ fn lower_parsed_instruction(
         ParsedInstruction::Mov(mov) => lower_mov(ctx, mov, predicate),
         ParsedInstruction::Ld(ld) => lower_load(ctx, ld, predicate),
         ParsedInstruction::St(st) => lower_store(ctx, st, predicate),
+        ParsedInstruction::Red(red) => lower_reduction(ctx, red, predicate),
         ParsedInstruction::CpAsync(cp) => lower_cp_async(ctx, cp, predicate),
         ParsedInstruction::CpAsyncCommitGroup => {
             ctx.emit(LoweredInstr::CpAsyncCommitGroup, predicate)
@@ -452,7 +453,7 @@ fn lower_parsed_instruction(
         ParsedInstruction::Griddepcontrol(_) => ctx.emit(LoweredInstr::Nop, predicate),
         // Reaching a trap during evaluation is an analysis error
         ParsedInstruction::Trap => ctx.emit(LoweredInstr::Trap, predicate),
-        ParsedInstruction::Atom(_) | ParsedInstruction::Red(_) => ctx.emit(
+        ParsedInstruction::Atom(_) => ctx.emit(
             LoweredInstr::UnmodeledAtomic {
                 instruction: format!("{instr:?}"),
             },

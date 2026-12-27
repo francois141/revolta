@@ -3,6 +3,7 @@
 //! instruction formats.
 
 pub mod mma;
+mod reduction;
 pub mod source_map;
 pub mod symbols;
 pub mod tcgen05;
@@ -23,6 +24,7 @@ use crate::ir::tcgen05::{
 };
 use crate::ir::tensor_map::{TensorLoadMode, TensormapFieldWrite};
 use crate::ir::types::RegCounts;
+pub use reduction::Reduction;
 pub use revolta_expr::symbolic_full::IntegerRounding;
 
 /// Instruction index (program counter)
@@ -121,7 +123,7 @@ pub enum CmpOp {
 }
 
 /// Binary arithmetic/logic operations
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BinOp {
     // Arithmetic
     Add,
@@ -1082,8 +1084,15 @@ pub enum LoweredInstr {
     /// Abort execution. Reaching this during evaluation is an analysis error.
     Trap,
 
-    /// An `atom` or `red`. Atomics are not modeled, so executing one stops the run as
-    /// unsupported; a kernel whose launch never reaches one is analyzed in full.
+    Reduce {
+        reduction: Reduction,
+        space: AddressSpace,
+        base: Operand,
+        offset: i64,
+        src: Operand,
+    },
+
+    /// Unsupported atomics stop the run only if executed.
     UnmodeledAtomic { instruction: String },
 
     /// No operation (placeholder)
@@ -1245,6 +1254,7 @@ define_instr_kinds!(
     MbarrierWaitParity,
     MbarrierWaitOnce,
     Trap,
+    Reduce,
     UnmodeledAtomic,
     Nop,
 );

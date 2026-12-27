@@ -1,10 +1,12 @@
 //! Analysis configuration: launch dimensions, parameter values, and the
 //! input/output arrays that define the kernel's memory interface.
 
+use crate::frontend::ast::ScalarType;
 use crate::ir::tensor_map::{
     Im2colBox, TensorElemType, TensorFillMode, TensorInterleaveLayout, TensorSwizzleAtomicity,
     TensorSwizzleMode,
 };
+use crate::ir::types::ScalarTypeExt;
 
 /// Value bound to a kernel parameter, positional by `ParamId` order.
 #[derive(Debug, Clone)]
@@ -147,6 +149,10 @@ impl ArrayDef {
     pub fn size_bytes(&self) -> u64 {
         self.elem_width * self.len
     }
+
+    fn contains_address(&self, addr: u64) -> bool {
+        addr >= self.base && addr - self.base < self.size_bytes()
+    }
 }
 
 /// Full configuration for analyzing one kernel.
@@ -166,6 +172,8 @@ pub struct PtxAnalysisConfig {
     pub global_values: Vec<(String, i64)>,
     /// Size of dynamic (extern) shared memory in bytes
     pub dynamic_shared_bytes: u64,
+    /// Outputs whose unwritten elements hold the identity of their first PTX reduction.
+    pub contains_neutral_element_initially: Vec<String>,
     /// Abort analysis after this many executed instructions
     pub max_instructions: u64,
     /// Concrete 32-bit words of input arrays, by name: the AMD frontend reads them, and the PTX
@@ -173,7 +181,7 @@ pub struct PtxAnalysisConfig {
     pub array_contents: Vec<(String, Vec<u32>)>,
     /// The float element type of arrays declared with a float dtype, by name: a concrete bit
     /// pattern stored to such an output (a masked logit's `0xff800000`) reads back as that float
-    pub float_arrays: Vec<(String, crate::frontend::ast::ScalarType)>,
+    pub float_arrays: Vec<(String, ScalarType)>,
 }
 
 impl PtxAnalysisConfig {
@@ -186,6 +194,7 @@ impl PtxAnalysisConfig {
             arrays: Vec::new(),
             global_values: Vec::new(),
             dynamic_shared_bytes: 0,
+            contains_neutral_element_initially: Vec::new(),
             max_instructions: 2_000_000_000,
             array_contents: Vec::new(),
             float_arrays: Vec::new(),
@@ -200,10 +209,48 @@ impl PtxAnalysisConfig {
         self.arrays.iter().find(|a| a.name == name)
     }
 
+    pub(crate) fn is_neutral_output(&self, addr: u64, ty: ScalarType) -> bool {
+        let Some(array) = self
+            .arrays
+            .iter()
+            .find(|array| array.contains_address(addr))
+        else {
+            return false;
+        };
+
+        let declared_neutral = self
+            .contains_neutral_element_initially
+            .contains(&array.name);
+
+        let width_matches = array.elem_width == ty.size_bytes() as u64;
+
+        let float_type_matches = match self.float_type(&array.name) {
+            Some(float_type) => ty.is_float() && ty == float_type,
+            None => !ty.is_float(),
+        };
+
+        declared_neutral && width_matches && float_type_matches
+    }
+
+    fn float_type(&self, name: &str) -> Option<ScalarType> {
+        self.float_arrays
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|&(_, ty)| ty)
+    }
+
     /// Reject configs whose identities are ambiguous: duplicate array/`sym:`
     /// names or overlapping ranges would silently conflate distinct values.
     /// Overlap with the module-global window is checked in `Interpreter::new`.
     pub fn validate(&self) -> Result<(), String> {
+        for name in &self.contains_neutral_element_initially {
+            if self.array(name).map(|a| a.kind) != Some(ArrayKind::Output) {
+                return Err(format!(
+                    "contains_neutral_element_initially: '{name}' must name an output array"
+                ));
+            }
+        }
+
         // Per-array checks first, so the pairwise pass below may safely
         // form `base + size_bytes()` for every array.
         for a in &self.arrays {

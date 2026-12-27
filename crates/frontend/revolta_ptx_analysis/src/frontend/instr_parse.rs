@@ -3437,19 +3437,18 @@ fn parse_red(
     let noftz = mp.try_consume(ascii("noftz"));
     let ty = mp.require_scalar_type()?;
 
-    // noftz only valid for add/min/max operations with half-precision types
-    if noftz {
-        let is_half_type = matches!(
+    let half = matches!(
+        ty,
+        ScalarType::F16 | ScalarType::F16x2 | ScalarType::Bf16 | ScalarType::Bf16x2
+    );
+    if half && op == RedOp::Add && !noftz {
+        return Err(InstrParseError::MissingModifier(ascii("noftz")));
+    }
+    if noftz && !(half && matches!(op, RedOp::Add | RedOp::Min | RedOp::Max)) {
+        return Err(InstrParseError::InvalidModifierForType {
+            modifier: "noftz",
             ty,
-            ScalarType::F16 | ScalarType::F16x2 | ScalarType::Bf16 | ScalarType::Bf16x2
-        );
-        let is_valid_op = matches!(op, RedOp::Add | RedOp::Min | RedOp::Max);
-        if !is_valid_op || !is_half_type {
-            return Err(InstrParseError::InvalidModifierForType {
-                modifier: "noftz",
-                ty,
-            });
-        }
+        });
     }
 
     let [addr, src] = expect_operands(operands)?;

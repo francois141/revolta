@@ -20,6 +20,7 @@ mod mbarrier;
 mod memory;
 mod param_space;
 mod record;
+mod reduction;
 mod rules;
 mod schedule;
 mod tcgen05;
