@@ -18,6 +18,9 @@ use super::interp::DynamicAccesses;
 /// partition holds, so `partition * PARTITION_STRIDE + byte` never wraps into the next.
 pub const PARTITION_STRIDE: u64 = 1 << 32;
 
+/// The partitions each GpSimd core spans; `nonzero_with_count` uses the first of each.
+pub const GPSIMD_PARTITIONS: u64 = 16;
+
 /// The address space an access's runs are in. Only placed tiles share one, since only
 /// `address=` can put two tensors over the same storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +132,10 @@ fn accesses(kernel: &LoweredKernel, instruction: &LoweredInstr) -> Vec<Access> {
         | LoweredInstr::Iota { dst, .. } => {
             vec![access(Mode::Write, dst)]
         }
+        LoweredInstr::NonzeroWithCount { dst, src, .. } => vec![
+            gpsimd_rows(kernel, Mode::Read, src),
+            gpsimd_rows(kernel, Mode::Write, dst),
+        ],
         LoweredInstr::Gather { dst, data, index } => vec![
             access(Mode::Read, data),
             access(Mode::Read, index),
@@ -325,11 +332,31 @@ fn merged(mut starts: Vec<Range<u64>>) -> Vec<Range<u64>> {
 }
 
 fn footprint(kernel: &LoweredKernel, mode: Mode, region: &TensorRegion) -> Access {
-    let tensor = &kernel.tensors[region.tensor];
+    indexed_footprint(kernel, mode, region.tensor, elements(region))
+}
+
+/// The rows of `region` at partitions 0, 16, ..., 112, the only ones a GpSimd core reads
+/// or writes in `nonzero_with_count`.
+fn gpsimd_rows(kernel: &LoweredKernel, mode: Mode, region: &TensorRegion) -> Access {
+    let rows = region
+        .shape
+        .indices()
+        .filter(|local| local.0[0] % GPSIMD_PARTITIONS == 0)
+        .map(|local| region.element(&local));
+    indexed_footprint(kernel, mode, region.tensor, rows)
+}
+
+fn indexed_footprint(
+    kernel: &LoweredKernel,
+    mode: Mode,
+    tensor_id: TensorId,
+    indices: impl Iterator<Item = Index>,
+) -> Access {
+    let tensor = &kernel.tensors[tensor_id];
     let (location, starts): (Location, Vec<Range<u64>>) = match tensor.address {
         Some(address) => (
             Location::Placed(tensor.memory),
-            elements(region)
+            indices
                 .map(|index| {
                     let (partition, bytes) = alias::element_bytes(tensor, &index)
                         .expect("a placed tensor's element covers bytes");
@@ -339,8 +366,8 @@ fn footprint(kernel: &LoweredKernel, mode: Mode, region: &TensorRegion) -> Acces
                 .collect(),
         ),
         None => (
-            Location::Elements(region.tensor),
-            elements(region)
+            Location::Elements(tensor_id),
+            indices
                 .map(|index| {
                     let offset = tensor.shape.offset(&index);
                     offset..offset + 1
@@ -350,7 +377,7 @@ fn footprint(kernel: &LoweredKernel, mode: Mode, region: &TensorRegion) -> Acces
     };
     Access {
         mode,
-        tensor: region.tensor,
+        tensor: tensor_id,
         location,
         runs: merged(starts),
     }

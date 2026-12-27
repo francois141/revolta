@@ -293,6 +293,45 @@ fn nl_dtypes_key_tables_as_their_names() {
     assert_eq!(actual, ["x[0]", "x[1]", "x[2]", "x[3]", "0", "0"]);
 }
 
+// Test that `nonzero_with_count` lists the nonzero positions of partitions 0 and 16 plus the
+// offset, pads them and counts them, as nki 0.8.1's docs give it, and needs concrete values.
+#[test]
+fn nonzero_with_count_lists_and_counts_the_nonzero_positions() {
+    let path = common::trainium::fixtures_dir().join("success/nonzero_with_count.py");
+    let mut x = [0; 68];
+    x[1..3].copy_from_slice(&[5, 7]);
+    x[64..68].copy_from_slice(&[0, 0, 0, 3]);
+    let shapes: [(&str, &[u64]); 1] = [("x", &[17, 4])];
+    let run = |contents| {
+        let call = KernelCall {
+            contents,
+            ..KernelCall::new(&shapes)
+        };
+        let kernel = common::trainium::tracer()
+            .trace(&path, &[], "kernel", &call)
+            .unwrap();
+        evaluate(&revolta_trainium_analysis::lower_kernel(&kernel).unwrap())
+    };
+    let given: [(&str, &[u64]); 1] = [("x", &x)];
+    let outputs = run(&given)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+    let out = &outputs.outputs.last().unwrap().1;
+    let values: Vec<_> = out
+        .iter()
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    assert_eq!(
+        values,
+        ["3", "4", "-1", "-1", "2", "5", "-1", "-1", "-1", "1"]
+    );
+    assert!(matches!(
+        run(&[]).unwrap_err(),
+        EvalError::NotConcrete { tensor, .. } if tensor == "tile"
+    ));
+}
+
 // Test that a `double_row` matmul adds the products of its partitions and of both its rows, and
 // that `dma_compute` adds its two sources.
 #[test]

@@ -247,6 +247,34 @@ fn lower_instruction(
             })
         }
 
+        "nonzero_with_count" => {
+            let ([dst, src], [index_offset, padding]) = operands_with_optional(
+                instruction,
+                &["dst", "src"],
+                &["index_offset", "padding_val"],
+            )?;
+            let [dst, src] = [scope.tile(dst, "dst")?, scope.tile(src, "src")?];
+            let [partitions, free] = src.region.tile_extents();
+            if dst.region.tile_extents() != [partitions, free + 1] {
+                let (tensor, shape) = dst.described();
+                return Err(StatementError::ResultShape {
+                    tensor,
+                    shape,
+                    expected: Shape(vec![partitions, free + 1]),
+                });
+            }
+            let padding = match padding {
+                None => -1,
+                given => signed_integer(given, "padding_val")?,
+            };
+            Ok(LoweredInstr::NonzeroWithCount {
+                dst: dst.region,
+                src: src.region,
+                index_offset: signed_integer(index_offset, "index_offset")?,
+                padding,
+            })
+        }
+
         "range_select" => {
             let (
                 [dst, on_true, comp_op0, comp_op1, bound0, bound1],
@@ -1099,6 +1127,14 @@ fn integer(operand: Option<&Operand>, keyword: &'static str) -> Result<i64, Stat
             i64::try_from(*value).map_err(|_| StatementError::NotAnInteger { keyword })
         }
         Some(_) => Err(StatementError::NotAnInteger { keyword }),
+    }
+}
+
+/// `integer`, or a negative integer, which the tracer passes as a scalar.
+fn signed_integer(operand: Option<&Operand>, keyword: &'static str) -> Result<i64, StatementError> {
+    match operand {
+        Some(Operand::Scalar(value)) if value.get().fract() == 0.0 => Ok(value.get() as i64),
+        operand => integer(operand, keyword),
     }
 }
 

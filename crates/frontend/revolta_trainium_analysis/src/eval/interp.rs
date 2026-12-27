@@ -17,6 +17,7 @@ use crate::ir::{
 
 use super::EvalError;
 use super::alias;
+use super::footprint::GPSIMD_PARTITIONS;
 use super::tensor::TensorState;
 
 /// Run `kernel` and return, in parameter order, each argument it wrote, then the tensor it
@@ -487,6 +488,29 @@ impl<'a> Interpreter<'a> {
                     writes.push(Write::at(dst, [c, m * first + a], value));
                 }
             }
+            LoweredInstr::NonzeroWithCount {
+                dst,
+                src,
+                index_offset,
+                padding,
+            } => {
+                let [partitions, free] = src.tile_extents();
+                for partition in (0..partitions).step_by(GPSIMD_PARTITIONS as usize) {
+                    let mut row = Vec::new();
+                    for element in 0..free {
+                        if self.nonzero(instr, src, [partition, element])? {
+                            row.push(index_offset + element as i64);
+                        }
+                    }
+                    let count = row.len() as i64;
+                    row.resize(free as usize, *padding);
+                    row.push(count);
+                    for (element, value) in row.into_iter().enumerate() {
+                        let value = self.arena.int(value);
+                        writes.push(Write::at(dst, [partition, element as u64], value));
+                    }
+                }
+            }
             LoweredInstr::Iota {
                 dst,
                 pattern,
@@ -679,6 +703,25 @@ impl<'a> Interpreter<'a> {
             tensor: self.tensors[rows.index.tensor].name().to_string(),
             index: rows.index.tile_index(partition, column),
             extent: rows.extent,
+        }
+    }
+
+    /// Whether `region`'s element at `at` is a nonzero number; an error unless it is concrete.
+    fn nonzero(
+        &mut self,
+        instr: InstrId,
+        region: &TensorRegion,
+        at: [u64; 2],
+    ) -> Result<bool, EvalError> {
+        let value = self.read(instr, region, at)?;
+        match self.arena.value_node(value) {
+            ExprNode::IntConst(value) => Ok(*value != 0),
+            ExprNode::RealConst(value) => Ok(*value != Real::zero()),
+            _ => Err(EvalError::NotConcrete {
+                instr,
+                tensor: self.tensors[region.tensor].name().to_string(),
+                index: region.tile_index(at[0], at[1]),
+            }),
         }
     }
 

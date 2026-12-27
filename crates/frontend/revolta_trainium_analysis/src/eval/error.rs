@@ -71,6 +71,13 @@ pub enum EvalError {
         index: Index,
     },
 
+    /// An element an instruction branches on whose value is not a concrete number.
+    NotConcrete {
+        instr: InstrId,
+        tensor: String,
+        index: Index,
+    },
+
     /// Elements of a tensor the kernel allocates and returns that nothing wrote, from
     /// `first` on in row-major order.
     UnwrittenOutput {
@@ -98,6 +105,7 @@ impl EvalError {
             | Self::IndirectReadings { instr, .. }
             | Self::NotIdentity { instr, .. }
             | Self::RegisterValue { instr, .. }
+            | Self::NotConcrete { instr, .. }
             | Self::ElementCountOverflow { instr, .. } => Some(*instr),
             Self::UnwrittenOutput { .. } => None,
         }
@@ -187,6 +195,15 @@ impl fmt::Display for EvalError {
                     instr.0
                 ),
             },
+            Self::NotConcrete {
+                instr,
+                tensor,
+                index,
+            } => write!(
+                f,
+                "instruction {}: `{tensor}{index}` is not a concrete number",
+                instr.0
+            ),
             Self::UnwrittenOutput {
                 tensor,
                 first,

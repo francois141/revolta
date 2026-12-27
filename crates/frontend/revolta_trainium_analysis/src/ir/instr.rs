@@ -48,6 +48,15 @@ pub enum LoweredInstr {
         offset: i64,
         channel_multiplier: i64,
     },
+    /// `nonzero_with_count` on partitions 0, 16, ..., 112: each row of `dst` holds the free
+    /// positions of the nonzero elements of `src`'s row plus `index_offset`, then
+    /// `padding`, then their count. Other partitions of `dst` are left as they were.
+    NonzeroWithCount {
+        dst: TensorRegion,
+        src: TensorRegion,
+        index_offset: i64,
+        padding: i64,
+    },
     /// `range_select`: `dst[p, f]` is `on_true[p, f]` where `range_start + f` satisfies
     /// both `comparisons` against `bounds[0][p]` and `bounds[1][p]`, else `on_false`, with
     /// an optional reduction of each partition's result.
@@ -248,6 +257,7 @@ impl LoweredInstr {
             LoweredInstr::Shuffle { .. } => "nc_stream_shuffle",
             LoweredInstr::CopyPredicated { .. } => "tensor_copy_predicated",
             LoweredInstr::Iota { .. } => "iota",
+            LoweredInstr::NonzeroWithCount { .. } => "nonzero_with_count",
             LoweredInstr::RangeSelect { .. } => "range_select",
             LoweredInstr::CoreBarrier { .. } => "core_barrier",
         }

@@ -156,6 +156,17 @@ impl fmt::Display for LoweredKernel {
                     let expr = format!("{}({data})", func.name());
                     write!(f, "  {}", reduced(region(dst), expr, reduce.as_ref()))?
                 }
+                LoweredInstr::NonzeroWithCount {
+                    dst,
+                    src,
+                    index_offset,
+                    padding,
+                } => write!(
+                    f,
+                    "  {} = nonzero_with_count({}, index_offset={index_offset}, padding_val={padding})",
+                    region(dst),
+                    region(src)
+                )?,
                 LoweredInstr::Iota {
                     dst,
                     pattern,
