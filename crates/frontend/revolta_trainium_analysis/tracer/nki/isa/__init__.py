@@ -116,6 +116,18 @@ POSITIONAL = {
         "reduce_op",
         "reduce_res",
     ),
+    "tensor_scalar_reduce": (
+        "dst",
+        "data",
+        "op0",
+        "operand0",
+        "reduce_op",
+        "reduce_res",
+        "reverse0",
+        "reduce_cmd",
+        "reduce_init",
+        "reduce_res_negate",
+    ),
     "reciprocal": ("dst", "data"),
     "tensor_copy_predicated": ("dst", "src", "predicate", "reverse_pred"),
     "select_reduce": (

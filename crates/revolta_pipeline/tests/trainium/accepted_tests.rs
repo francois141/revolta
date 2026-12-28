@@ -312,6 +312,31 @@ fn range_select_without_reduce_cmd_resets_its_accumulator() {
     );
 }
 
+// Test a tensor_scalar_reduce whose dst comes by position, as NKI's signature allows.
+#[test]
+fn tensor_scalar_reduce_takes_its_operands_by_position() {
+    let path = common::trainium::fixtures_dir().join("success/tensor_scalar_reduce_positional.py");
+    let call = KernelCall::new(&[("x", &[2, 2])]);
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let outputs = evaluate(&lowered)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+
+    let (_, elements) = &outputs.outputs[0];
+    let actual: Vec<_> = elements
+        .iter()
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    assert_eq!(
+        actual,
+        ["max((x[0] * 2), (x[1] * 2))", "max((x[2] * 2), (x[3] * 2))"]
+    );
+}
+
 // Test the `log`, `sign` and `silu_dx` activations, `silu_dx` the derivative of `silu`.
 #[test]
 fn log_sign_and_silu_dx_activations_apply_their_functions() {
