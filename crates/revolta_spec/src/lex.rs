@@ -73,6 +73,8 @@ pub struct Token {
 pub enum LexErrorKind {
     UnexpectedChar(char),
     InvalidNumber(String),
+    /// A backquoted name with no closing backquote.
+    UnterminatedName,
 }
 
 impl fmt::Display for LexErrorKind {
@@ -80,6 +82,7 @@ impl fmt::Display for LexErrorKind {
         match self {
             LexErrorKind::UnexpectedChar(c) => write!(f, "unexpected character '{}'", c),
             LexErrorKind::InvalidNumber(s) => write!(f, "invalid number literal '{}'", s),
+            LexErrorKind::UnterminatedName => write!(f, "a backquoted name has no closing '`'"),
         }
     }
 }
@@ -161,6 +164,21 @@ impl<'a> Lexer<'a> {
         TokenKind::Ident(self.src[start..self.pos].to_string())
     }
 
+    /// A backquoted name, any text but a backquote: a kernel's tensor named `helper[0].out`.
+    fn lex_quoted_ident(&mut self, start: usize) -> Result<TokenKind, Locate<LexErrorKind>> {
+        let Some(len) = self.src[start + 1..].find('`') else {
+            return Err(Locate {
+                path: None,
+                span: Some(Span::new(start, self.src.len())),
+                error: LexErrorKind::UnterminatedName,
+            });
+        };
+        self.pos = start + 1 + len + 1;
+        Ok(TokenKind::Ident(
+            self.src[start + 1..start + 1 + len].to_string(),
+        ))
+    }
+
     /// `=`, a comparison, or `!` alone (an error): the longest operator at `start`.
     fn lex_operator(&mut self, start: usize) -> Result<TokenKind, Locate<LexErrorKind>> {
         let followed_by_equals = self.peek_byte_at(1) == Some(b'=');
@@ -204,6 +222,7 @@ impl<'a> Lexer<'a> {
                     error: e,
                 })?,
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.lex_ident(),
+                b'`' => self.lex_quoted_ident(start)?,
                 b'[' => {
                     self.pos += 1;
                     TokenKind::LBracket

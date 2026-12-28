@@ -43,3 +43,13 @@ fn unwritten_inside_an_expression_is_an_error() {
         "{error:?}"
     );
 }
+
+#[test]
+fn a_backquoted_name_names_an_array_that_is_no_identifier() {
+    let source = "dim N; array x[N]; array `helper[0].out`[N]; `helper[0].out`[i] = x[i] + 1;";
+    let dims = HashMap::from([("N".to_string(), 2)]);
+    let outputs = extract_expressions_from_spec(source, &dims).expect("the spec unfolds");
+    assert_eq!(outputs.outputs[0].0, "helper[0].out");
+    let unterminated = extract_expressions_from_spec("dim N; array `x[N];", &dims);
+    assert!(format!("{unterminated:?}").contains("UnterminatedName"));
+}
