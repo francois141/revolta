@@ -283,6 +283,35 @@ fn fori_loop_bodies_load_registers_from_rows_of_their_iteration() {
     assert_eq!(actual, ["x[5]", "x[1]", "x[2]"]);
 }
 
+// Test a range_select that leaves out reduce_cmd: it resets its accumulator by default.
+#[test]
+fn range_select_without_reduce_cmd_resets_its_accumulator() {
+    let path = common::trainium::fixtures_dir().join("success/range_select_default_reduce_cmd.py");
+    let call = KernelCall::new(&[("x", &[2, 3])]);
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let outputs = evaluate(&lowered)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+
+    let (_, elements) = &outputs.outputs[0];
+    let actual: Vec<_> = elements
+        .iter()
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    let fill = "-340282346638528860000000000000000000000";
+    assert_eq!(
+        actual,
+        [
+            format!("max(max(x[0], x[1]), {fill})"),
+            format!("max(max(x[3], x[4]), {fill})"),
+        ]
+    );
+}
+
 // Test the `log`, `sign` and `silu_dx` activations, `silu_dx` the derivative of `silu`.
 #[test]
 fn log_sign_and_silu_dx_activations_apply_their_functions() {

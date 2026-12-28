@@ -322,8 +322,8 @@ fn lower_instruction(
                 bounds.push(bound.region);
             }
             let reduce = match (reduce_op, reduce_res, reduce_cmd) {
-                (Some(op), Some(res), Some(cmd)) => {
-                    reset_reduce(cmd)?;
+                (Some(op), Some(res), cmd) => {
+                    cmd.map(reset_reduce).transpose()?;
                     Some(reduction(op, res, &dst, scope)?)
                 }
                 (None, None, _) => None,
