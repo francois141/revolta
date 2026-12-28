@@ -168,7 +168,10 @@ fn the_aliased_tiles_kernel_is_rejected_unless_aliases_are_shared() {
         evaluate(&lowered),
         Err(EvalError::ClobberedRead { .. })
     ));
-    let outputs = evaluate_sharing_aliases(&lowered).unwrap();
+    let outputs = evaluate_sharing_aliases(&lowered)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
     let mut rendered = String::new();
     for (array, elements) in &outputs.outputs {
         for &(index, value) in elements {

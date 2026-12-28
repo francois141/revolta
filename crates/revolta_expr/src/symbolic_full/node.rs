@@ -1,7 +1,6 @@
-//! The full language's nodes, and the arena that stores them with each node's value.
+//! Unfolded expression nodes, machine types, and the arena tracking each node's folded value.
 
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use id_collections::{IdVec, id_type};
 
@@ -9,26 +8,8 @@ use super::prmt::PrmtSelector;
 use crate::symbolic_simplified;
 
 pub use crate::concrete_real_arithmetic::{IntegerRounding, NanError, Real, RealRepr};
+pub use crate::symbolic_simplified::SymbolId;
 
-static SYMBOL_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-/// A machine symbol's identity, unique within the process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SymbolId(pub u64);
-
-impl SymbolId {
-    pub fn fresh() -> Self {
-        Self(SYMBOL_COUNTER.fetch_add(1, Ordering::SeqCst))
-    }
-}
-
-impl fmt::Display for SymbolId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "s{}", self.0)
-    }
-}
-
-/// A width in bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Width(pub u16);
 
@@ -38,20 +19,17 @@ pub enum Signedness {
     Unsigned,
 }
 
-/// The machine type an operation computes in, as its frontend's instruction states it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Type {
-    /// A real with no machine width: a spec's value, or an NKI element (dtypes are not modelled).
+    /// Mathematical real with no machine width.
     Real,
     Float(Width),
     Int(Signedness, Width),
-    /// Untyped bits, as PTX's `.b32` or AMD's `_b32` operations read them.
     Bits(Width),
     Pred,
 }
 
 impl Type {
-    /// The machine width of a typed value; `None` for a real or a predicate.
     pub fn width(self) -> Option<Width> {
         match self {
             Type::Float(width) | Type::Int(_, width) | Type::Bits(width) => Some(width),
@@ -60,27 +38,21 @@ impl Type {
     }
 }
 
-/// A handle to a node of a full [`ExprArena`].
 #[id_type(serde = true)]
 pub struct ExprId(pub u32);
 
-/// A handle to a string of a full [`ExprArena`]'s string table.
 #[id_type(serde = true)]
 pub struct StringId(pub u32);
 
-/// One operation exactly as a frontend performed it. The variants are
-/// [`symbolic_simplified::ExprNode`]'s plus the base-2 forms that lowering rewrites
-/// into natural ones.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprNode {
     IntConst(i64),
     RealConst(Real),
     BoolConst(bool),
-    /// A fresh unknown with no launch-config identity.
+    /// Fresh unknown value with no launch-config identity.
     Symbol(SymbolId),
-    /// A launch-config symbolic parameter (`sym:NAME`), by config name.
+    /// Launch-config symbolic parameter (`sym:NAME`).
     ParamSymbol(StringId),
-    /// Element `index` of the launch-config input array named `array`.
     InputElement {
         array: StringId,
         index: u64,
@@ -94,25 +66,19 @@ pub enum ExprNode {
     Neg(ExprId),
 
     Exp(ExprId),
-    /// `2^a`.
     Exp2(ExprId),
     Log(ExprId),
-    /// `log2(a)`.
     Log2(ExprId),
     Sqrt(ExprId),
     Rcp(ExprId),
     Erf(ExprId),
-    /// PyTorch's tanh approximation of GELU.
     Gelu(ExprId),
     Tanh(ExprId),
-    /// `1 / sqrt(a)`.
     Rsqrt(ExprId),
-    /// `1 / (1 + e^-a)`.
     Sigmoid(ExprId),
 
     Max(ExprId, ExprId),
     Min(ExprId, ExprId),
-    /// The median of three values.
     Median3(ExprId, ExprId, ExprId),
     Abs(ExprId),
     Sign(ExprId),
@@ -124,13 +90,11 @@ pub enum ExprNode {
     BitOr(ExprId, ExprId),
     BitXor(ExprId, ExprId),
     BitNot(ExprId),
-    /// Population count of an integer word: the number of its set bits.
     Popc(ExprId),
     Shl(ExprId, ExprId),
     Shr(ExprId, ExprId),
     LShr(ExprId, ExprId),
-    /// PTX's `prmt` of the 32-bit words `a` and `b`: each result byte is the byte of `a` or `b`
-    /// that `selector` names. Lowered to the shifts and masks that move each byte.
+    /// Select four bytes from two 32-bit words according to `selector`.
     Prmt {
         a: ExprId,
         b: ExprId,
@@ -149,11 +113,9 @@ pub enum ExprNode {
     Not(ExprId),
 
     Select(ExprId, ExprId, ExprId),
-    /// The magnitude of the first operand with the sign of the second.
     Copysign(ExprId, ExprId),
     ToFloat(ExprId),
     Fma(ExprId, ExprId, ExprId),
-    /// `array[index]` of a launch-config input array.
     SymbolicRead {
         array: StringId,
         index: ExprId,
@@ -163,8 +125,7 @@ pub enum ExprNode {
 }
 
 impl ExprNode {
-    /// Call `f` on every child, in operand order.
-    pub fn for_each_child(&self, mut f: impl FnMut(ExprId)) {
+    pub fn for_each_child(&self, mut visit: impl FnMut(ExprId)) {
         use ExprNode::*;
         match self {
             IntConst(_)
@@ -176,65 +137,68 @@ impl ExprNode {
             | Discarded
             | Undefined => {}
 
-            Neg(a)
-            | Exp(a)
-            | Exp2(a)
-            | Log(a)
-            | Log2(a)
-            | Sqrt(a)
-            | Rcp(a)
-            | Erf(a)
-            | Gelu(a)
-            | Tanh(a)
-            | Rsqrt(a)
-            | Sigmoid(a)
-            | Abs(a)
-            | Sign(a)
-            | RoundEven(a)
-            | Trunc(a)
-            | Floor(a)
-            | BitNot(a)
-            | Popc(a)
-            | Not(a)
-            | ToFloat(a)
-            | SymbolicRead { index: a, .. } => f(*a),
+            Neg(operand)
+            | Exp(operand)
+            | Exp2(operand)
+            | Log(operand)
+            | Log2(operand)
+            | Sqrt(operand)
+            | Rcp(operand)
+            | Erf(operand)
+            | Gelu(operand)
+            | Tanh(operand)
+            | Rsqrt(operand)
+            | Sigmoid(operand)
+            | Abs(operand)
+            | Sign(operand)
+            | RoundEven(operand)
+            | Trunc(operand)
+            | Floor(operand)
+            | BitNot(operand)
+            | Popc(operand)
+            | Not(operand)
+            | ToFloat(operand)
+            | SymbolicRead { index: operand, .. } => visit(*operand),
 
-            Add(a, b)
-            | Sub(a, b)
-            | Mul(a, b)
-            | Div(a, b)
-            | Rem(a, b)
-            | Max(a, b)
-            | Min(a, b)
-            | BitAnd(a, b)
-            | BitOr(a, b)
-            | BitXor(a, b)
-            | Shl(a, b)
-            | Shr(a, b)
-            | LShr(a, b)
-            | Eq(a, b)
-            | Ne(a, b)
-            | Lt(a, b)
-            | Le(a, b)
-            | Gt(a, b)
-            | Ge(a, b)
-            | And(a, b)
-            | Or(a, b)
-            | Copysign(a, b)
-            | Prmt { a, b, .. } => {
-                f(*a);
-                f(*b);
+            Add(left, right)
+            | Sub(left, right)
+            | Mul(left, right)
+            | Div(left, right)
+            | Rem(left, right)
+            | Max(left, right)
+            | Min(left, right)
+            | BitAnd(left, right)
+            | BitOr(left, right)
+            | BitXor(left, right)
+            | Shl(left, right)
+            | Shr(left, right)
+            | LShr(left, right)
+            | Eq(left, right)
+            | Ne(left, right)
+            | Lt(left, right)
+            | Le(left, right)
+            | Gt(left, right)
+            | Ge(left, right)
+            | And(left, right)
+            | Or(left, right)
+            | Copysign(left, right)
+            | Prmt {
+                a: left, b: right, ..
+            } => {
+                visit(*left);
+                visit(*right);
             }
 
-            Select(a, b, c) | Fma(a, b, c) | Median3(a, b, c) => {
-                f(*a);
-                f(*b);
-                f(*c);
+            Select(first, second, third)
+            | Fma(first, second, third)
+            | Median3(first, second, third) => {
+                visit(*first);
+                visit(*second);
+                visit(*third);
             }
         }
     }
 
-    /// Whether this is an int, real or bool constant.
     pub(super) fn is_constant(&self) -> bool {
         matches!(
             self,
@@ -242,28 +206,26 @@ impl ExprNode {
         )
     }
 
-    /// The `StringId` this node references, if any.
     fn string_id(&self) -> Option<StringId> {
         match self {
-            ExprNode::ParamSymbol(sid)
-            | ExprNode::InputElement { array: sid, .. }
-            | ExprNode::SymbolicRead { array: sid, .. } => Some(*sid),
+            ExprNode::ParamSymbol(string_id)
+            | ExprNode::InputElement {
+                array: string_id, ..
+            }
+            | ExprNode::SymbolicRead {
+                array: string_id, ..
+            } => Some(*string_id),
             _ => None,
         }
     }
 }
 
-/// The nodes a frontend built, never folded, plus each node's *value*: the node lowering
-/// makes of it when that is a constant, one of its operands or an input element. Execution
-/// decides addresses, branches and modelled cases on values; lowering reads the nodes.
+/// Unfolded expression nodes paired with each node's collapsed value.
 pub struct ExprArena {
     pub(super) nodes: IdVec<ExprId, ExprNode>,
     pub(crate) strings: IdVec<StringId, String>,
-    /// Each operation's type; `None` for an atom.
     pub(super) types: IdVec<ExprId, Option<Type>>,
-    /// Each node's value, the node itself unless lowering replaces it.
     pub(super) values: IdVec<ExprId, ExprId>,
-    /// Working space of [`ExprArena::value`]'s evaluation, empty between operations.
     pub(super) scratch: symbolic_simplified::ExprArena,
 }
 
@@ -278,57 +240,55 @@ impl ExprArena {
         }
     }
 
-    /// The type of the operation `id`; `None` for an atom.
-    pub fn ty(&self, id: ExprId) -> Option<Type> {
-        self.types[id]
+    /// Machine type of an operation node, or `None` for an atom.
+    pub fn ty(&self, expr_id: ExprId) -> Option<Type> {
+        self.types[expr_id]
     }
 
-    /// The node exactly as built.
-    pub fn node(&self, id: ExprId) -> &ExprNode {
-        &self.nodes[id]
+    pub fn node(&self, expr_id: ExprId) -> &ExprNode {
+        &self.nodes[expr_id]
     }
 
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
 
-    pub fn string(&self, id: StringId) -> &str {
-        &self.strings[id]
+    pub fn string(&self, string_id: StringId) -> &str {
+        &self.strings[string_id]
     }
 
-    /// The node `id` evaluates to: a constant, an operand or an input element lowering
-    /// replaces it with, else `id` itself.
-    pub fn value(&self, id: ExprId) -> ExprId {
-        self.values[id]
+    /// Collapsed constant, operand, or `InputElement` node ID for `expr_id`, or `expr_id` itself.
+    pub fn value(&self, expr_id: ExprId) -> ExprId {
+        self.values[expr_id]
     }
 
-    /// The node of [`Self::value`].
-    pub fn value_node(&self, id: ExprId) -> &ExprNode {
-        self.node(self.value(id))
+    pub fn value_node(&self, expr_id: ExprId) -> &ExprNode {
+        self.node(self.value(expr_id))
     }
 
-    /// Check that every node's children precede it and every `StringId` is in range.
     pub fn validate(&self) -> Result<(), String> {
-        for (id, node) in self.nodes.as_slice().iter().enumerate() {
-            let mut bad_child = None;
-            node.for_each_child(|child| {
-                if id_collections::Id::to_index(child) as usize >= id && bad_child.is_none() {
-                    bad_child = Some(child);
+        for (node_index, node) in self.nodes.as_slice().iter().enumerate() {
+            let mut invalid_child = None;
+            node.for_each_child(|child_id| {
+                if id_collections::Id::to_index(child_id) as usize >= node_index
+                    && invalid_child.is_none()
+                {
+                    invalid_child = Some(child_id);
                 }
             });
-            if let Some(child) = bad_child {
+            if let Some(child_id) = invalid_child {
                 return Err(format!(
-                    "node {id} references child expression {}, but children must precede \
+                    "node {node_index} references child expression {}, but children must precede \
                      their parents",
-                    id_collections::Id::to_index(child),
+                    id_collections::Id::to_index(child_id),
                 ));
             }
-            if let Some(sid) = node.string_id()
-                && id_collections::Id::to_index(sid) as usize >= self.strings.len()
+            if let Some(string_id) = node.string_id()
+                && id_collections::Id::to_index(string_id) as usize >= self.strings.len()
             {
                 return Err(format!(
-                    "node {id} references string {} but the arena has {} strings",
-                    id_collections::Id::to_index(sid),
+                    "node {node_index} references string {} but the arena has {} strings",
+                    id_collections::Id::to_index(string_id),
                     self.strings.len()
                 ));
             }
@@ -336,100 +296,94 @@ impl ExprArena {
         Ok(())
     }
 
-    /// The value as a concrete i64; real constants coerce through the nearest f64 with `as`
-    /// semantics (truncating, saturating).
-    pub fn as_i64(&self, id: ExprId) -> Option<i64> {
-        match self.value_node(id) {
-            ExprNode::IntConst(v) => Some(*v),
-            ExprNode::RealConst(v) => Some(v.to_f64() as i64),
-            ExprNode::BoolConst(b) => Some(i64::from(*b)),
+    /// Read a concrete constant as `i64`, truncating real constants via `f64 as i64`.
+    pub fn as_i64(&self, expr_id: ExprId) -> Option<i64> {
+        match self.value_node(expr_id) {
+            ExprNode::IntConst(value) => Some(*value),
+            ExprNode::RealConst(value) => Some(value.to_f64() as i64),
+            ExprNode::BoolConst(value) => Some(i64::from(*value)),
             _ => None,
         }
     }
 
-    /// The value as an integer constant, without coercing float or bool constants.
-    pub fn as_int_const(&self, id: ExprId) -> Option<i64> {
-        match self.value_node(id) {
-            ExprNode::IntConst(v) => Some(*v),
+    pub fn as_int_const(&self, expr_id: ExprId) -> Option<i64> {
+        match self.value_node(expr_id) {
+            ExprNode::IntConst(value) => Some(*value),
             _ => None,
         }
     }
 
-    /// The value as a concrete u64 (see [`Self::as_i64`] for the real-constant coercion).
-    pub fn as_u64(&self, id: ExprId) -> Option<u64> {
-        match self.value_node(id) {
-            ExprNode::IntConst(v) => Some(*v as u64),
-            ExprNode::RealConst(v) => Some(v.to_f64() as u64),
-            ExprNode::BoolConst(b) => Some(u64::from(*b)),
+    pub fn as_u64(&self, expr_id: ExprId) -> Option<u64> {
+        match self.value_node(expr_id) {
+            ExprNode::IntConst(value) => Some(*value as u64),
+            ExprNode::RealConst(value) => Some(value.to_f64() as u64),
+            ExprNode::BoolConst(value) => Some(u64::from(*value)),
             _ => None,
         }
     }
 
-    /// The value as the nearest f64 (a diagnostic approximation).
-    pub fn as_f64(&self, id: ExprId) -> Option<f64> {
-        match self.value_node(id) {
-            ExprNode::IntConst(v) => Some(*v as f64),
-            ExprNode::RealConst(v) => Some(v.to_f64()),
+    pub fn as_f64(&self, expr_id: ExprId) -> Option<f64> {
+        match self.value_node(expr_id) {
+            ExprNode::IntConst(value) => Some(*value as f64),
+            ExprNode::RealConst(value) => Some(value.to_f64()),
             _ => None,
         }
     }
 
-    /// The value as a concrete bool.
-    pub fn as_bool(&self, id: ExprId) -> Option<bool> {
-        match self.value_node(id) {
-            ExprNode::BoolConst(b) => Some(*b),
-            ExprNode::IntConst(v) => Some(*v != 0),
+    pub fn as_bool(&self, expr_id: ExprId) -> Option<bool> {
+        match self.value_node(expr_id) {
+            ExprNode::BoolConst(value) => Some(*value),
+            ExprNode::IntConst(value) => Some(*value != 0),
             _ => None,
         }
     }
 
-    /// Whether the value is an int, real or bool constant.
-    pub fn is_concrete(&self, id: ExprId) -> bool {
-        self.value_node(id).is_constant()
+    pub fn is_concrete(&self, expr_id: ExprId) -> bool {
+        self.value_node(expr_id).is_constant()
     }
 
-    pub fn is_undefined(&self, id: ExprId) -> bool {
-        matches!(self.value_node(id), ExprNode::Undefined)
+    pub fn is_undefined(&self, expr_id: ExprId) -> bool {
+        matches!(self.value_node(expr_id), ExprNode::Undefined)
     }
 
-    /// For every node, whether its value is or is built from `Undefined`: a node that folds to
-    /// an earlier one (`select` of a concrete condition) depends as that one does. One pass,
-    /// since children and values are pushed before the nodes that use them.
     pub fn undefined_dependence(&self) -> IdVec<ExprId, bool> {
-        let mut depends: IdVec<ExprId, bool> = IdVec::new();
-        for (id, node) in self.nodes.iter() {
-            let value = self.value(id);
-            let any = if value != id {
-                depends[value]
+        let mut depends_on_undefined: IdVec<ExprId, bool> = IdVec::new();
+        for (node_id, node) in self.nodes.iter() {
+            let value_id = self.value(node_id);
+            // Follow the collapsed value so dead branches of concrete `Select`s are ignored.
+            let has_undefined = if value_id != node_id {
+                depends_on_undefined[value_id]
             } else {
-                let mut any = matches!(node, ExprNode::Undefined);
-                node.for_each_child(|child| any |= depends[child]);
-                any
+                let mut child_has_undefined = matches!(node, ExprNode::Undefined);
+                node.for_each_child(|child_id| {
+                    child_has_undefined |= depends_on_undefined[child_id];
+                });
+                child_has_undefined
             };
-            let _ = depends.push(any);
+            let _ = depends_on_undefined.push(has_undefined);
         }
-        depends
+        depends_on_undefined
     }
 
     pub(super) fn push_operation(
         &mut self,
         node: ExprNode,
-        ty: Type,
+        op_type: Type,
         value: Option<ExprId>,
     ) -> ExprId {
-        self.push(node, Some(ty), value)
+        self.push(node, Some(op_type), value)
     }
 
     pub(super) fn atom(&mut self, node: ExprNode) -> ExprId {
         self.push(node, None, None)
     }
 
-    fn push(&mut self, node: ExprNode, ty: Option<Type>, value: Option<ExprId>) -> ExprId {
-        let id = self.nodes.push(node);
-        let type_slot = self.types.push(ty);
-        let value_slot = self.values.push(value.unwrap_or(id));
-        debug_assert!(type_slot == id && value_slot == id);
-        id
+    fn push(&mut self, node: ExprNode, op_type: Option<Type>, value: Option<ExprId>) -> ExprId {
+        let node_id = self.nodes.push(node);
+        let type_slot = self.types.push(op_type);
+        let value_slot = self.values.push(value.unwrap_or(node_id));
+        debug_assert!(type_slot == node_id && value_slot == node_id);
+        node_id
     }
 }
 

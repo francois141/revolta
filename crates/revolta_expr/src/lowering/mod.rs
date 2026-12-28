@@ -1,6 +1,4 @@
-//! The forms lowering writes an operation in: the simplified constructor of its kind, or, for
-//! the operations the simplified language lacks or a type-directed idiom, the real form it
-//! denotes. Each module holds one family; `lower_operation` dispatches on the node kind.
+//! Type-aware operation lowering from [`crate::symbolic_full`] to [`crate::symbolic_simplified`].
 
 mod base2;
 mod bit_delta_pattern;
@@ -11,19 +9,56 @@ mod word_bits;
 
 use id_collections::IdVec;
 
-use crate::lower::Lowering;
+use crate::lower::{LowerError, Lowering};
 use crate::symbolic_full as full;
 use crate::symbolic_simplified as simplified;
 
-pub(crate) use bit_delta_pattern::lower_packed_sign_bit;
+/// Lower a typed operation node in `source`, recognizing multi-node packed sign-bit extractions
+/// and enforcing 32-bit widths on operations that stay uninterpreted bitwise.
+pub(crate) fn lower_typed_operation(
+    target: &mut simplified::ExprArena,
+    source: &full::ExprArena,
+    node_id: full::ExprId,
+    op_type: full::Type,
+    lower_child: impl Fn(full::ExprId) -> simplified::ExprId + Copy,
+    lowering: Lowering,
+) -> Result<simplified::ExprId, LowerError> {
+    let lowered = match bit_delta_pattern::lower_packed_sign_bit(
+        source,
+        node_id,
+        target,
+        lower_child,
+    ) {
+        Some(packed_bit) => packed_bit,
+        None => lower_operation(
+            target,
+            source.node(node_id),
+            op_type,
+            lower_child,
+            &source.strings,
+            lowering,
+        )
+        .expect("typed full-IR node must be an operation"),
+    };
 
-/// An operation rebuilt in `target` with its simplified constructor over `child`'s lowering
-/// of each operand; `None` for an atom, whose strings belong to the caller.
+    if let Some(operation) = opaque_bitwise_op_name(target.node(lowered))
+        && !is_word32(op_type)
+    {
+        return Err(LowerError::BitwiseWidth {
+            operation,
+            ty: op_type,
+        });
+    }
+
+    Ok(lowered)
+}
+
+/// Lower a single operation node over pre-lowered operand children, returning `None` for atoms.
 pub(crate) fn lower_operation(
     target: &mut simplified::ExprArena,
     node: &full::ExprNode,
-    ty: full::Type,
-    child: impl Fn(full::ExprId) -> simplified::ExprId,
+    op_type: full::Type,
+    lower_child: impl Fn(full::ExprId) -> simplified::ExprId,
     strings: &IdVec<full::StringId, String>,
     lowering: Lowering,
 ) -> Option<simplified::ExprId> {
@@ -38,101 +73,143 @@ pub(crate) fn lower_operation(
         | Discarded
         | Undefined => return None,
 
-        Add(a, b) => target.add(child(a), child(b)),
-        Sub(a, b) => target.sub(child(a), child(b)),
-        Mul(a, b) => match lowering {
-            Lowering::Folded => base2::lower_mul(target, child(a), child(b)),
-            Lowering::Exact => target.mul(child(a), child(b)),
+        Add(left, right) => target.add(lower_child(left), lower_child(right)),
+        Sub(left, right) => target.sub(lower_child(left), lower_child(right)),
+        Mul(left, right) => match lowering {
+            Lowering::Folded => base2::lower_mul(target, lower_child(left), lower_child(right)),
+            Lowering::Exact => target.mul(lower_child(left), lower_child(right)),
         },
-        Div(a, b) => target.div(child(a), child(b)),
-        Rem(a, b) => target.rem(child(a), child(b)),
-        Neg(a) => target.neg(child(a)),
-        Exp(a) => target.exp(child(a)),
-        Exp2(a) => match lowering {
-            Lowering::Folded => base2::lower_exp2(target, child(a)),
-            Lowering::Exact => base2::lower_exp2_exact(target, child(a)),
+        Div(left, right) => target.div(lower_child(left), lower_child(right)),
+        Rem(left, right) => target.rem(lower_child(left), lower_child(right)),
+        Neg(operand) => target.neg(lower_child(operand)),
+        Exp(operand) => target.exp(lower_child(operand)),
+        Exp2(operand) => match lowering {
+            Lowering::Folded => base2::lower_exp2(target, lower_child(operand)),
+            Lowering::Exact => base2::lower_exp2_exact(target, lower_child(operand)),
         },
-        Log(a) => target.log(child(a)),
-        Log2(a) => match lowering {
-            Lowering::Folded => base2::lower_log2(target, child(a)),
-            Lowering::Exact => base2::lower_log2_exact(target, child(a)),
+        Log(operand) => target.log(lower_child(operand)),
+        Log2(operand) => match lowering {
+            Lowering::Folded => base2::lower_log2(target, lower_child(operand)),
+            Lowering::Exact => base2::lower_log2_exact(target, lower_child(operand)),
         },
-        Sqrt(a) => target.sqrt(child(a)),
-        Rcp(a) => functions::lower_rcp(target, child(a)),
-        Erf(a) => target.erf(child(a)),
-        Gelu(a) => target.gelu(child(a)),
-        Tanh(a) => functions::lower_tanh(target, child(a)),
-        Rsqrt(a) => {
-            let root = target.sqrt(child(a));
+        Sqrt(operand) => target.sqrt(lower_child(operand)),
+        Rcp(operand) => functions::lower_rcp(target, lower_child(operand)),
+        Erf(operand) => target.erf(lower_child(operand)),
+        Gelu(operand) => target.gelu(lower_child(operand)),
+        Tanh(operand) => functions::lower_tanh(target, lower_child(operand)),
+        Rsqrt(operand) => {
+            let root = target.sqrt(lower_child(operand));
             functions::lower_rcp(target, root)
         }
-        Sigmoid(a) => functions::lower_sigmoid(target, child(a)),
-        Median3(a, b, c) => functions::lower_median3(target, child(a), child(b), child(c)),
+        Sigmoid(operand) => functions::lower_sigmoid(target, lower_child(operand)),
+        Median3(first, second, third) => functions::lower_median3(
+            target,
+            lower_child(first),
+            lower_child(second),
+            lower_child(third),
+        ),
         Copysign(magnitude, sign) => {
-            functions::lower_copysign(target, child(magnitude), child(sign))
+            functions::lower_copysign(target, lower_child(magnitude), lower_child(sign))
         }
-        Max(a, b) => target.max(child(a), child(b)),
-        Min(a, b) => target.min(child(a), child(b)),
-        Abs(a) => target.abs(child(a)),
-        Sign(a) => target.sign(child(a)),
-        RoundEven(a) => target.round_even(child(a)),
-        Trunc(a) => target.trunc(child(a)),
-        Floor(a) => target.floor(child(a)),
-        BitAnd(a, b) => {
-            let (a, b) = (child(a), child(b));
-            match sign_mask::masked_float_operand(target, ty, a, b, full::FloatSignMask::Magnitude)
-            {
-                Some(x) => target.abs(x),
-                None => target.bit_and(a, b),
+        Max(left, right) => target.max(lower_child(left), lower_child(right)),
+        Min(left, right) => target.min(lower_child(left), lower_child(right)),
+        Abs(operand) => target.abs(lower_child(operand)),
+        Sign(operand) => target.sign(lower_child(operand)),
+        RoundEven(operand) => target.round_even(lower_child(operand)),
+        Trunc(operand) => target.trunc(lower_child(operand)),
+        Floor(operand) => target.floor(lower_child(operand)),
+        BitAnd(left, right) => {
+            let (lowered_left, lowered_right) = (lower_child(left), lower_child(right));
+            match sign_mask::masked_float_operand(
+                target,
+                op_type,
+                lowered_left,
+                lowered_right,
+                full::FloatSignMask::Magnitude,
+            ) {
+                Some(float_operand) => target.abs(float_operand),
+                None => target.bit_and(lowered_left, lowered_right),
             }
         }
-        BitOr(a, b) => target.bit_or(child(a), child(b)),
-        BitXor(a, b) => {
-            let (a, b) = (child(a), child(b));
-            match sign_mask::masked_float_operand(target, ty, a, b, full::FloatSignMask::SignBit) {
-                Some(x) => target.neg(x),
-                None => target.bit_xor(a, b),
+        BitOr(left, right) => target.bit_or(lower_child(left), lower_child(right)),
+        BitXor(left, right) => {
+            let (lowered_left, lowered_right) = (lower_child(left), lower_child(right));
+            match sign_mask::masked_float_operand(
+                target,
+                op_type,
+                lowered_left,
+                lowered_right,
+                full::FloatSignMask::SignBit,
+            ) {
+                Some(float_operand) => target.neg(float_operand),
+                None => target.bit_xor(lowered_left, lowered_right),
             }
         }
-        BitNot(a) => target.bit_not(child(a)),
-        Popc(a) => target.popc(child(a)),
-        Shl(a, b) => target.shl(child(a), child(b)),
-        Shr(a, b) => target.shr(child(a), child(b)),
-        LShr(a, b) => target.lshr(child(a), child(b)),
-        Prmt { a, b, selector } => prmt::lower_prmt(target, child(a), child(b), selector),
-        Eq(a, b) => target.eq(child(a), child(b)),
-        Ne(a, b) => target.ne(child(a), child(b)),
-        Lt(a, b) => target.lt(child(a), child(b)),
-        Le(a, b) => target.le(child(a), child(b)),
-        Gt(a, b) => target.gt(child(a), child(b)),
-        Ge(a, b) => target.ge(child(a), child(b)),
-        And(a, b) => target.and(child(a), child(b)),
-        Or(a, b) => target.or(child(a), child(b)),
-        Not(a) => target.not(child(a)),
-        Select(c, t, e) => target.select(child(c), child(t), child(e)),
-        ToFloat(a) => target.to_float(child(a)),
-        Fma(a, b, c) => functions::lower_fma(target, child(a), child(b), child(c)),
-        SymbolicRead { array, index } => target.symbolic_read(&strings[array], child(index)),
+        BitNot(operand) => target.bit_not(lower_child(operand)),
+        Popc(operand) => target.popc(lower_child(operand)),
+        Shl(left, right) => target.shl(lower_child(left), lower_child(right)),
+        Shr(left, right) => target.shr(lower_child(left), lower_child(right)),
+        LShr(left, right) => target.lshr(lower_child(left), lower_child(right)),
+        Prmt { a, b, selector } => {
+            prmt::lower_prmt(target, lower_child(a), lower_child(b), selector)
+        }
+        Eq(left, right) => target.eq(lower_child(left), lower_child(right)),
+        Ne(left, right) => target.ne(lower_child(left), lower_child(right)),
+        Lt(left, right) => target.lt(lower_child(left), lower_child(right)),
+        Le(left, right) => target.le(lower_child(left), lower_child(right)),
+        Gt(left, right) => target.gt(lower_child(left), lower_child(right)),
+        Ge(left, right) => target.ge(lower_child(left), lower_child(right)),
+        And(left, right) => target.and(lower_child(left), lower_child(right)),
+        Or(left, right) => target.or(lower_child(left), lower_child(right)),
+        Not(operand) => target.not(lower_child(operand)),
+        Select(condition, true_branch, false_branch) => target.select(
+            lower_child(condition),
+            lower_child(true_branch),
+            lower_child(false_branch),
+        ),
+        ToFloat(operand) => target.to_float(lower_child(operand)),
+        Fma(first, second, third) => functions::lower_fma(
+            target,
+            lower_child(first),
+            lower_child(second),
+            lower_child(third),
+        ),
+        SymbolicRead { array, index } => {
+            target.symbolic_read(&strings[array], lower_child(index))
+        }
     })
 }
 
-/// Whether `ty` is a 32-bit word: `.b32`, or a 32-bit integer (`shr.u32`, `shr.s32`).
-pub(crate) fn is_word32(ty: full::Type) -> bool {
+fn opaque_bitwise_op_name(node: &simplified::ExprNode) -> Option<&'static str> {
+    use simplified::ExprNode::*;
+    Some(match node {
+        BitAnd(..) => "and",
+        BitOr(..) => "or",
+        BitXor(..) => "xor",
+        BitNot(_) => "not",
+        Shl(..) => "shl",
+        Shr(..) => "shr",
+        LShr(..) => "lshr",
+        Popc(_) => "popc",
+        _ => return None,
+    })
+}
+
+fn is_word32(op_type: full::Type) -> bool {
     matches!(
-        ty,
+        op_type,
         full::Type::Bits(full::Width(32)) | full::Type::Int(_, full::Width(32))
     )
 }
 
-/// The `width` bits of `word` from bit `offset` up, `(word >> offset) & (2^width - 1)`.
 fn extract_bitfield(
     target: &mut simplified::ExprArena,
     word: simplified::ExprId,
     offset: u32,
     width: u32,
 ) -> simplified::ExprId {
-    let offset = target.int(i64::from(offset));
-    let shifted = target.lshr(word, offset);
-    let mask = target.int((1 << width) - 1);
-    target.bit_and(shifted, mask)
+    let shift_amount = target.int(i64::from(offset));
+    let shifted_word = target.lshr(word, shift_amount);
+    let bit_mask = target.int((1 << width) - 1);
+    target.bit_and(shifted_word, bit_mask)
 }

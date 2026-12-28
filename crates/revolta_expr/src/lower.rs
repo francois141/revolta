@@ -1,22 +1,18 @@
-//! Lowering from the full language to `symbolic_simplified`: every node rebuilt with the
-//! simplified constructors, which fold constants exactly, in the forms
-//! [`crate::lowering`] writes each operation in.
+//! Lower reachable full-IR output expressions into constant-folded simplified expressions.
 
 use std::collections::HashMap;
 use std::fmt;
 
 use id_collections::{Count, IdVec};
 
-use crate::lowering::{is_word32, lower_operation, lower_packed_sign_bit};
+use crate::lowering::lower_typed_operation;
 use crate::outputs::{FullOutputs, SymbolicOutputs};
 use crate::symbolic_full as full;
 use crate::symbolic_simplified as simplified;
 
-/// Why outputs cannot be lowered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LowerError {
-    /// A bitwise operation that stays bitwise, and so opaque to the decision procedure, of a
-    /// type other than a 32-bit word: one opaque atom denotes one function only at one width.
+    /// Opaque bitwise operations require 32-bit word operands so each operator has one width.
     BitwiseWidth {
         operation: &'static str,
         ty: full::Type,
@@ -24,10 +20,10 @@ pub enum LowerError {
 }
 
 impl fmt::Display for LowerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LowerError::BitwiseWidth { operation, ty } => write!(
-                f,
+                formatter,
                 "the bitwise operation {operation} has type {ty:?}, but only 32-bit words are \
                  supported"
             ),
@@ -37,167 +33,132 @@ impl fmt::Display for LowerError {
 
 impl std::error::Error for LowerError {}
 
-/// How lowering reads the base-2 operations kernels use for `exp` and `log`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Lowering {
-    /// `2^(v * log2(e))` and `log2(v) * ln 2`, with float32 constants, as the exact `exp(v)` and
-    /// `log(v)` they approximate, and `ln 2` as the reciprocal of float32's `log2(e)`: what the
-    /// decision procedure needs to see a compiler's `exp` as a spec's.
+    /// Fold f32-rounded base-2 `exp` and `log` idioms into natural `exp` and `log`.
     #[default]
     Folded,
-    /// `2^a` as `exp(a * log 2)` and `log2(a)` as `log(a) / log 2` with the real `log 2`, and no
-    /// constant read as another: the kernel's arithmetic over the reals, for a Lean claim.
+    /// Rewrite `exp2` and `log2` using exact `log(2)` without folding rounded constants.
     Exact,
 }
 
-/// `outputs` in the simplified language: the nodes reachable from an output, lowered
-/// children first, each node the full arena already evaluated taking its value's lowering.
-/// Each machine symbol becomes a fresh simplified one and each input array keeps one string.
 pub(crate) fn lower(
-    outputs: &FullOutputs,
-    lowering: Lowering,
+    full_outputs: &FullOutputs,
+    mode: Lowering,
 ) -> Result<SymbolicOutputs, LowerError> {
-    let source = &outputs.arena;
-    let reachable = reachable(outputs);
-    let mut target = simplified::ExprArena::new();
-    let mut atoms = Atoms::default();
-    let mut lowered: IdVec<full::ExprId, Option<simplified::ExprId>> =
-        IdVec::from_count_with(reachable.count(), |_| None);
+    let full_arena = &full_outputs.arena;
+    let is_reachable = reachable_nodes(full_outputs);
+    let mut simplified_arena = simplified::ExprArena::new();
+    let mut string_map = HashMap::new();
+    let mut simplified_ids = IdVec::from_count_with(is_reachable.count(), |_| None);
 
-    for id in reachable.count() {
-        if !reachable[id] {
+    for full_id in is_reachable.count() {
+        if !is_reachable[full_id] {
             continue;
         }
-        let value = source.value(id);
-        if value != id {
-            lowered[id] = lowered[value];
-            continue;
-        }
-        let node = source.node(id);
-        let lowered_id = match atoms.lower(&mut target, id, source) {
-            Some(atom) => atom,
-            None => {
-                let child = |c: full::ExprId| lowered[c].expect("children precede their parents");
-                let ty = source.ty(id).expect("an operation has a type");
-                let lowered = match lower_packed_sign_bit(source, id, &mut target, child) {
-                    Some(lowered) => lowered,
-                    None => {
-                        lower_operation(&mut target, node, ty, child, &source.strings, lowering)
-                            .expect("a node is an atom or an operation")
-                    }
-                };
-                if let Some(operation) = bitwise_operation(target.node(lowered))
-                    && !is_word32(ty)
-                {
-                    return Err(LowerError::BitwiseWidth { operation, ty });
-                }
-                lowered
+
+        let simplified_id = match (full_arena.value(full_id), full_arena.ty(full_id)) {
+            (folded_id, _) if folded_id != full_id => {
+                simplified_ids[folded_id].expect("folded values precede their nodes")
             }
+            (_, None) => lower_atom(&mut simplified_arena, full_arena, full_id, &mut string_map),
+            (_, Some(operation_type)) => lower_typed_operation(
+                &mut simplified_arena,
+                full_arena,
+                full_id,
+                operation_type,
+                |child_id| simplified_ids[child_id].expect("children precede their parents"),
+                mode,
+            )?,
         };
-        lowered[id] = Some(lowered_id);
+        simplified_ids[full_id] = Some(simplified_id);
     }
 
-    let lowered_root = |root: full::ExprId| lowered[root].expect("every root is reachable");
-    let mut lowered_outputs = Vec::with_capacity(outputs.outputs.len());
-    for (array, elements) in &outputs.outputs {
-        let roots = elements
+    let remap_array_elements = |elements: &[(u64, full::ExprId)]| {
+        elements
             .iter()
-            .map(|&(index, root)| (index, lowered_root(root)))
-            .collect();
-        lowered_outputs.push((array.clone(), roots));
-    }
+            .map(|&(element_index, full_root)| {
+                let simplified_root =
+                    simplified_ids[full_root].expect("every output root is reachable");
+                (element_index, simplified_root)
+            })
+            .collect()
+    };
+    let simplified_outputs = full_outputs
+        .outputs
+        .iter()
+        .map(|(array_name, elements)| (array_name.clone(), remap_array_elements(elements)))
+        .collect();
 
     Ok(SymbolicOutputs {
-        arena: target,
-        outputs: lowered_outputs,
+        arena: simplified_arena,
+        outputs: simplified_outputs,
     })
 }
 
-/// The name of `node`'s operation when the decision procedure keeps it opaque as a word
-/// operation.
-fn bitwise_operation(node: &simplified::ExprNode) -> Option<&'static str> {
-    use simplified::ExprNode::*;
-    Some(match node {
-        BitAnd(..) => "and",
-        BitOr(..) => "or",
-        BitXor(..) => "xor",
-        BitNot(_) => "not",
-        Shl(..) => "shl",
-        Shr(..) => "shr",
-        LShr(..) => "lshr",
-        Popc(_) => "popc",
-        _ => return None,
-    })
-}
-
-/// Which nodes an output reaches through values, in one descending sweep: a node's children
-/// and its value precede it.
-fn reachable(outputs: &FullOutputs) -> IdVec<full::ExprId, bool> {
-    let count = u32::try_from(outputs.arena.node_count()).expect("an arena's ids are u32");
-    let mut reachable = IdVec::from_count_with(Count::from_value(count), |_| false);
-    for &(_, root) in outputs.outputs.iter().flat_map(|(_, elements)| elements) {
-        reachable[root] = true;
+fn reachable_nodes(full_outputs: &FullOutputs) -> IdVec<full::ExprId, bool> {
+    let node_count =
+        u32::try_from(full_outputs.arena.node_count()).expect("an arena's ids are u32");
+    let mut is_reachable = IdVec::from_count_with(Count::from_value(node_count), |_| false);
+    for &(_, output_root) in full_outputs
+        .outputs
+        .iter()
+        .flat_map(|(_, elements)| elements)
+    {
+        is_reachable[output_root] = true;
     }
-    for id in reachable.count().into_iter().rev() {
-        if !reachable[id] {
+
+    // Children and folded values precede their parents, so one reverse pass marks every live node.
+    for full_id in is_reachable.count().into_iter().rev() {
+        if !is_reachable[full_id] {
             continue;
         }
-        let value = outputs.arena.value(id);
-        if value == id {
-            outputs
-                .arena
-                .node(id)
-                .for_each_child(|c| reachable[c] = true);
+        let folded_id = full_outputs.arena.value(full_id);
+        if folded_id != full_id {
+            is_reachable[folded_id] = true;
         } else {
-            reachable[value] = true;
+            full_outputs
+                .arena
+                .node(full_id)
+                .for_each_child(|child_id| is_reachable[child_id] = true);
         }
     }
-    reachable
+    is_reachable
 }
 
-/// The simplified counterparts of the strings and machine symbols lowered so far.
-#[derive(Default)]
-struct Atoms {
-    strings: HashMap<full::StringId, simplified::StringId>,
-    symbols: HashMap<full::SymbolId, simplified::SymbolId>,
-}
-
-impl Atoms {
-    /// An atom's simplified node; `None` for an operation.
-    fn lower(
-        &mut self,
-        target: &mut simplified::ExprArena,
-        id: full::ExprId,
-        source: &full::ExprArena,
-    ) -> Option<simplified::ExprId> {
-        let mut string = |target: &mut simplified::ExprArena, sid: full::StringId| {
-            *self
-                .strings
-                .entry(sid)
-                .or_insert_with(|| target.intern_string(source.string(sid)))
+fn lower_atom(
+    simplified_arena: &mut simplified::ExprArena,
+    full_arena: &full::ExprArena,
+    full_id: full::ExprId,
+    string_map: &mut HashMap<full::StringId, simplified::StringId>,
+) -> simplified::ExprId {
+    let mut intern_in_simplified =
+        |arena: &mut simplified::ExprArena, full_string_id: full::StringId| {
+            *string_map
+                .entry(full_string_id)
+                .or_insert_with(|| arena.intern_string(full_arena.string(full_string_id)))
         };
-        Some(match source.node(id) {
-            full::ExprNode::IntConst(v) => target.int(*v),
-            full::ExprNode::RealConst(real) => target.real(real.clone()),
-            full::ExprNode::BoolConst(v) => target.bool_val(*v),
-            full::ExprNode::Symbol(sym) => {
-                let sym = *self
-                    .symbols
-                    .entry(*sym)
-                    .or_insert_with(simplified::SymbolId::fresh);
-                target.push(simplified::ExprNode::Symbol(sym))
-            }
-            full::ExprNode::ParamSymbol(sid) => {
-                let sid = string(target, *sid);
-                target.push(simplified::ExprNode::ParamSymbol(sid))
-            }
-            full::ExprNode::InputElement { array, index } => {
-                let array = string(target, *array);
-                target.input_element(array, *index)
-            }
-            full::ExprNode::Discarded => target.discarded(),
-            full::ExprNode::Undefined => target.undefined(),
-            _ => return None,
-        })
+
+    match full_arena.node(full_id) {
+        full::ExprNode::IntConst(int_value) => simplified_arena.int(*int_value),
+        full::ExprNode::RealConst(real_value) => simplified_arena.real(real_value.clone()),
+        full::ExprNode::BoolConst(bool_value) => simplified_arena.bool_val(*bool_value),
+        full::ExprNode::Symbol(symbol_id) => {
+            simplified_arena.push(simplified::ExprNode::Symbol(*symbol_id))
+        }
+        full::ExprNode::ParamSymbol(param_name_id) => {
+            let simplified_name_id = intern_in_simplified(simplified_arena, *param_name_id);
+            simplified_arena.push(simplified::ExprNode::ParamSymbol(simplified_name_id))
+        }
+        full::ExprNode::InputElement {
+            array: array_name_id,
+            index: element_index,
+        } => {
+            let simplified_array_id = intern_in_simplified(simplified_arena, *array_name_id);
+            simplified_arena.input_element(simplified_array_id, *element_index)
+        }
+        full::ExprNode::Discarded => simplified_arena.discarded(),
+        full::ExprNode::Undefined => simplified_arena.undefined(),
+        other => unreachable!("untyped full-IR node must be an atom, got {other:?}"),
     }
 }

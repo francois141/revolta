@@ -57,6 +57,8 @@ pub fn decode_pair_bits(
 
 #[cfg(test)]
 mod tests {
+    use revolta_expr::symbolic_full::ExprNode;
+
     use super::*;
 
     fn pc() -> InstrId {
@@ -64,12 +66,19 @@ mod tests {
         InstrId::from_index(0)
     }
 
+    fn render_real(arena: &ExprArena, id: ExprId) -> String {
+        match arena.node(id) {
+            ExprNode::RealConst(real) => real.to_string(),
+            other => panic!("expected RealConst, got {other:?}"),
+        }
+    }
+
     /// Decode the concrete integer `bits` at `ty` and render the result.
     fn decode(ty: ScalarType, bits: i64) -> EvalResult<String> {
         let mut arena = ExprArena::new();
         let e = arena.int(bits);
         let r = canon_float_operand(&mut arena, pc(), ty, e)?;
-        Ok(arena.display_expr(r))
+        Ok(render_real(&arena, r))
     }
 
     fn expect_nan_error(ty: ScalarType, bits: i64) {
@@ -130,11 +139,11 @@ mod tests {
     fn test_decode_pair_bits_low_lane_first() {
         let mut arena = ExprArena::new();
         let (lo, hi) = decode_pair_bits(&mut arena, pc(), 0x4000_3C00, ScalarType::F16).unwrap();
-        assert_eq!(arena.display_expr(lo), "1");
-        assert_eq!(arena.display_expr(hi), "2");
+        assert_eq!(render_real(&arena, lo), "1");
+        assert_eq!(render_real(&arena, hi), "2");
         let (lo, hi) = decode_pair_bits(&mut arena, pc(), 0x4038, ScalarType::E4m3).unwrap();
-        assert_eq!(arena.display_expr(lo), "1");
-        assert_eq!(arena.display_expr(hi), "2");
+        assert_eq!(render_real(&arena, lo), "1");
+        assert_eq!(render_real(&arena, hi), "2");
         match decode_pair_bits(&mut arena, pc(), 0x7E00_3C00, ScalarType::F16) {
             Err(EvalError::Unsupported { what, .. }) => assert!(what.contains("NaN"), "{what}"),
             other => panic!("expected a NaN rejection, got {other:?}"),

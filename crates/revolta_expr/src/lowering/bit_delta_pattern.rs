@@ -6,13 +6,13 @@ use super::word_bits::{Bit, BitReader, InputBit};
 use crate::symbolic_full as full;
 use crate::symbolic_simplified as simplified;
 
-pub(crate) fn lower_packed_sign_bit(
+pub(super) fn lower_packed_sign_bit(
     arena: &full::ExprArena,
-    id: full::ExprId,
+    node_id: full::ExprId,
     target: &mut simplified::ExprArena,
     lower_child: impl Fn(full::ExprId) -> simplified::ExprId,
 ) -> Option<simplified::ExprId> {
-    let full::ExprNode::BitAnd(left, right) = *arena.node(id) else {
+    let full::ExprNode::BitAnd(left, right) = *arena.node(node_id) else {
         return None;
     };
 
@@ -23,7 +23,8 @@ pub(crate) fn lower_packed_sign_bit(
     };
     let mask_value = single_bit_mask(left).or_else(|| single_bit_mask(right))?;
 
-    let Bit { constant, inputs } = BitReader::new(arena).bit(id, mask_value.trailing_zeros())?;
+    let Bit { constant, inputs } =
+        BitReader::new(arena).bit(node_id, mask_value.trailing_zeros())?;
     let mut input_bits = inputs.into_iter();
     let (Some(InputBit { word, index }), None) = (input_bits.next(), input_bits.next()) else {
         return None;

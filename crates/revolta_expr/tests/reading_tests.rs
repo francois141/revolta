@@ -1,27 +1,35 @@
 use revolta_expr::arithmetic::select;
-use revolta_expr::symbolic_full::{ExprArena, Type, Width};
+use revolta_expr::symbolic_full::{ExprArena, ExprNode, Type, Width};
 
-/// `0 < x ? x : 0` is `max(0, x)`, `x < 4 ? x : 4` is `min(4, x)` and `x == y ? y : x` is `x`,
-/// in the standard `condition ? then : otherwise` order every frontend maps its select to.
+// Test that ordering selects against constants lift to `Max` / `Min` while equality selects
+// collapse to the fallback arm.
 #[test]
-fn select_readings_give_the_clamp_and_the_redundant_arm() {
+fn select_readings_lift_constant_clamps_and_collapse_equal_arms() {
     let mut arena = ExprArena::new();
-    let f32 = Type::Float(Width(32));
-    let a = arena.intern_string("a");
-    let x = arena.input_element(a, 0);
-    let y = arena.input_element(a, 1);
+    let f32_type = Type::Float(Width(32));
+    let array_name = arena.intern_string("a");
+    let first_input = arena.input_element(array_name, 0);
+    let second_input = arena.input_element(array_name, 1);
     let zero = arena.float_from_f64(0.0).unwrap();
     let four = arena.float_from_f64(4.0).unwrap();
 
-    let positive = arena.lt(Type::Pred, zero, x);
-    let floored = select::real_arms(&mut arena, f32, positive, x, zero).unwrap();
-    assert_eq!(arena.display_expr(floored), "max(0, a[0])");
+    let is_positive = arena.lt(Type::Pred, zero, first_input);
+    let clamped_below =
+        select::real_arms(&mut arena, f32_type, is_positive, first_input, zero).unwrap();
+    assert_eq!(arena.node(clamped_below), &ExprNode::Max(zero, first_input));
 
-    let below = arena.lt(Type::Pred, x, four);
-    let capped = select::real_arms(&mut arena, f32, below, x, four).unwrap();
-    assert_eq!(arena.display_expr(capped), "min(4, a[0])");
+    let is_below_four = arena.lt(Type::Pred, first_input, four);
+    let clamped_above =
+        select::real_arms(&mut arena, f32_type, is_below_four, first_input, four).unwrap();
+    assert_eq!(arena.node(clamped_above), &ExprNode::Min(four, first_input));
 
-    let equal = arena.eq(Type::Pred, x, y);
-    assert_eq!(select::equal_arms(&arena, equal, y, x), Some(x));
-    assert_eq!(select::real_arms(&mut arena, f32, equal, y, x), None);
+    let is_equal = arena.eq(Type::Pred, first_input, second_input);
+    assert_eq!(
+        select::equal_arms(&arena, is_equal, second_input, first_input),
+        Some(first_input)
+    );
+    assert_eq!(
+        select::real_arms(&mut arena, f32_type, is_equal, second_input, first_input),
+        None
+    );
 }

@@ -1,38 +1,20 @@
-//! Expressions printed as text, bounded for heavily shared DAGs.
+//! Bounded text formatting for simplified expressions.
 
 use std::fmt::{self, Write};
 
 use super::node::{ExprArena, ExprId, ExprNode};
 
+const MAX_DISPLAY_BYTES: usize = 50 * 1024 * 1024;
+
 impl ExprArena {
-    /// Format an expression to a `String`. `fmt_expr` re-walks shared subexpressions (no memo), so
-    /// heavily shared DAGs can print exponentially large text (multi-GB for tensor-core chains);
-    /// past `MAX_DISPLAY_BYTES` this returns a short placeholder instead.
-    pub fn display_expr(&self, id: ExprId) -> String {
-        const MAX_DISPLAY_BYTES: usize = 50 * 1024 * 1024;
-
-        struct LimitedWriter {
-            buf: String,
-            remaining: usize,
-        }
-
-        impl Write for LimitedWriter {
-            fn write_str(&mut self, s: &str) -> fmt::Result {
-                if s.len() > self.remaining {
-                    return Err(fmt::Error);
-                }
-                self.remaining -= s.len();
-                self.buf.push_str(s);
-                Ok(())
-            }
-        }
-
+    /// Format an expression, returning a placeholder if unmemoized DAG expansion exceeds 50 MB.
+    pub fn display_expr(&self, expr_id: ExprId) -> String {
         let mut writer = LimitedWriter {
-            buf: String::new(),
-            remaining: MAX_DISPLAY_BYTES,
+            output: String::new(),
+            remaining_bytes: MAX_DISPLAY_BYTES,
         };
-        match self.fmt_expr(id, &mut writer) {
-            Ok(()) => writer.buf,
+        match self.write_expr(expr_id, &mut writer) {
+            Ok(()) => writer.output,
             Err(_) => format!(
                 "<expression exceeds {}MB when printed - likely heavy internal \
                  sharing in this unmemoized display path; pass --print-outputs 0 \
@@ -43,258 +25,129 @@ impl ExprArena {
         }
     }
 
-    fn fmt_expr(&self, id: ExprId, f: &mut (impl Write + ?Sized)) -> fmt::Result {
-        stacker::maybe_grow(64 * 1024, 8 * 1024 * 1024, || self.fmt_expr_inner(id, f))
+    fn write_expr(&self, expr_id: ExprId, out: &mut LimitedWriter) -> fmt::Result {
+        stacker::maybe_grow(64 * 1024, 8 * 1024 * 1024, || self.write_node(expr_id, out))
     }
 
-    fn fmt_expr_inner(&self, id: ExprId, f: &mut (impl Write + ?Sized)) -> fmt::Result {
-        match self.node(id) {
-            ExprNode::IntConst(v) => write!(f, "{}", v),
-            ExprNode::RealConst(v) => write!(f, "{}", v),
-            ExprNode::BoolConst(b) => write!(f, "{}", b),
-            ExprNode::Symbol(sid) => write!(f, "{}", sid),
-            ExprNode::ParamSymbol(sid) => write!(f, "{}", self.string(*sid)),
-            ExprNode::InputElement { array, index } => {
-                write!(f, "{}[{}]", self.string(*array), index)
+    fn write_node(&self, expr_id: ExprId, out: &mut LimitedWriter) -> fmt::Result {
+        use ExprNode::*;
+        use Notation::*;
+
+        let notation = match *self.node(expr_id) {
+            IntConst(value) => return write!(out, "{value}"),
+            RealConst(ref value) => return write!(out, "{value}"),
+            BoolConst(value) => return write!(out, "{value}"),
+            Symbol(symbol_id) => return write!(out, "{symbol_id}"),
+            ParamSymbol(name_id) => return write!(out, "{}", self.string(name_id)),
+            InputElement { array, index } => {
+                return write!(out, "{}[{index}]", self.string(array));
             }
-            ExprNode::Add(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " + ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
+            Discarded => return write!(out, "discarded"),
+            Undefined => return write!(out, "undefined"),
+            SymbolicRead { array, index } => {
+                write!(out, "{}[", self.string(array))?;
+                self.write_expr(index, out)?;
+                return write!(out, "]");
             }
-            ExprNode::Sub(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " - ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
+            Select(condition, true_branch, false_branch) => {
+                write!(out, "(")?;
+                self.write_expr(condition, out)?;
+                write!(out, " ? ")?;
+                self.write_expr(true_branch, out)?;
+                write!(out, " : ")?;
+                self.write_expr(false_branch, out)?;
+                return write!(out, ")");
             }
-            ExprNode::Mul(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " * ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
+
+            Add(left, right) => Infix("+", left, right),
+            Sub(left, right) => Infix("-", left, right),
+            Mul(left, right) => Infix("*", left, right),
+            Div(left, right) => Infix("/", left, right),
+            Rem(left, right) => Infix("%", left, right),
+            BitAnd(left, right) => Infix("&", left, right),
+            BitOr(left, right) => Infix("|", left, right),
+            BitXor(left, right) => Infix("^", left, right),
+            Shl(left, right) => Infix("<<", left, right),
+            Shr(left, right) => Infix(">>", left, right),
+            LShr(left, right) => Infix(">>>", left, right),
+            Eq(left, right) => Infix("==", left, right),
+            Ne(left, right) => Infix("!=", left, right),
+            Lt(left, right) => Infix("<", left, right),
+            Le(left, right) => Infix("<=", left, right),
+            Gt(left, right) => Infix(">", left, right),
+            Ge(left, right) => Infix(">=", left, right),
+            And(left, right) => Infix("&&", left, right),
+            Or(left, right) => Infix("||", left, right),
+
+            Neg(operand) => Prefix("-", operand),
+            BitNot(operand) => Prefix("~", operand),
+            Not(operand) => Prefix("!", operand),
+
+            Exp(operand) => UnaryCall("exp", operand),
+            Log(operand) => UnaryCall("log", operand),
+            Sqrt(operand) => UnaryCall("sqrt", operand),
+            Erf(operand) => UnaryCall("erf", operand),
+            Gelu(operand) => UnaryCall("gelu", operand),
+            Abs(operand) => UnaryCall("abs", operand),
+            Sign(operand) => UnaryCall("sign", operand),
+            RoundEven(operand) => UnaryCall("rint", operand),
+            Trunc(operand) => UnaryCall("trunc", operand),
+            Floor(operand) => UnaryCall("floor", operand),
+            Popc(operand) => UnaryCall("popc", operand),
+            ToFloat(operand) => UnaryCall("float", operand),
+
+            Max(left, right) => BinaryCall("max", left, right),
+            Min(left, right) => BinaryCall("min", left, right),
+        };
+
+        match notation {
+            Infix(operator, left, right) => {
+                write!(out, "(")?;
+                self.write_expr(left, out)?;
+                write!(out, " {operator} ")?;
+                self.write_expr(right, out)?;
+                write!(out, ")")
             }
-            ExprNode::Div(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " / ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
+            Prefix(operator, operand) => {
+                write!(out, "({operator}")?;
+                self.write_expr(operand, out)?;
+                write!(out, ")")
             }
-            ExprNode::Rem(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " % ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
+            UnaryCall(name, operand) => {
+                write!(out, "{name}(")?;
+                self.write_expr(operand, out)?;
+                write!(out, ")")
             }
-            ExprNode::Neg(a) => {
-                write!(f, "(-")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, ")")
+            BinaryCall(name, left, right) => {
+                write!(out, "{name}(")?;
+                self.write_expr(left, out)?;
+                write!(out, ", ")?;
+                self.write_expr(right, out)?;
+                write!(out, ")")
             }
-            ExprNode::Exp(a) => {
-                write!(f, "exp(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Log(a) => {
-                write!(f, "log(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Sqrt(a) => {
-                write!(f, "sqrt(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Max(a, b) => {
-                write!(f, "max(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, ", ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Min(a, b) => {
-                write!(f, "min(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, ", ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Abs(a) => {
-                write!(f, "abs(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Sign(a) => {
-                write!(f, "sign(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Erf(a) => {
-                write!(f, "erf(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, ")")
-            }
-            ExprNode::RoundEven(a) => {
-                write!(f, "rint(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Trunc(a) => {
-                write!(f, "trunc(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Floor(a) => {
-                write!(f, "floor(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, ")")
-            }
-            ExprNode::BitAnd(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " & ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
-            }
-            ExprNode::BitOr(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " | ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
-            }
-            ExprNode::BitXor(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " ^ ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
-            }
-            ExprNode::BitNot(a) => {
-                write!(f, "(~")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Popc(a) => {
-                write!(f, "popc(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Shl(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " << ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Shr(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " >> ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
-            }
-            ExprNode::LShr(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " >>> ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Eq(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " == ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Ne(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " != ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Lt(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " < ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Le(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " <= ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Gt(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " > ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Ge(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " >= ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
-            }
-            ExprNode::And(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " && ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Or(a, b) => {
-                write!(f, "(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, " || ")?;
-                self.fmt_expr(*b, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Not(a) => {
-                write!(f, "(!")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Select(c, t, e) => {
-                write!(f, "(")?;
-                self.fmt_expr(*c, f)?;
-                write!(f, " ? ")?;
-                self.fmt_expr(*t, f)?;
-                write!(f, " : ")?;
-                self.fmt_expr(*e, f)?;
-                write!(f, ")")
-            }
-            ExprNode::ToFloat(a) => {
-                write!(f, "float(")?;
-                self.fmt_expr(*a, f)?;
-                write!(f, ")")
-            }
-            ExprNode::Gelu(x) => {
-                write!(f, "gelu(")?;
-                self.fmt_expr(*x, f)?;
-                write!(f, ")")
-            }
-            ExprNode::SymbolicRead { array, index } => {
-                write!(f, "{}[", self.string(*array))?;
-                self.fmt_expr(*index, f)?;
-                write!(f, "]")
-            }
-            ExprNode::Discarded => write!(f, "discarded"),
-            ExprNode::Undefined => write!(f, "undefined"),
         }
+    }
+}
+
+enum Notation {
+    Infix(&'static str, ExprId, ExprId),
+    Prefix(&'static str, ExprId),
+    UnaryCall(&'static str, ExprId),
+    BinaryCall(&'static str, ExprId, ExprId),
+}
+
+struct LimitedWriter {
+    output: String,
+    remaining_bytes: usize,
+}
+
+impl Write for LimitedWriter {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if text.len() > self.remaining_bytes {
+            return Err(fmt::Error);
+        }
+        self.remaining_bytes -= text.len();
+        self.output.push_str(text);
+        Ok(())
     }
 }
