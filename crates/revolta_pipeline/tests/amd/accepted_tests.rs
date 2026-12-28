@@ -572,6 +572,48 @@ fn the_packed_float_ops_kernel_writes_its_expected_outputs() {
     );
 }
 
+#[test]
+fn min_max_f32_select_the_number_and_preserve_signed_zero() {
+    let out = array_of("out", 0x10000, 1, ArrayKind::Output(U32));
+    let quiet_nan = 0x7fc0_0001;
+    let number = (-5.0_f32).to_bits();
+    let neg_zero = (-0.0_f32).to_bits();
+
+    for (op, zero) in [("v_min_f32_e32", neg_zero), ("v_max_f32_e32", 0)] {
+        for (a, b, expected) in [
+            (quiet_nan, number, number),
+            (number, quiet_nan, number),
+            (quiet_nan, neg_zero, neg_zero),
+            (0, neg_zero, zero),
+            (neg_zero, 0, zero),
+            (neg_zero, neg_zero, neg_zero),
+            (0, 0, 0),
+        ] {
+            let source = amd_fixture!("success/output_constants").replacen(
+                "v_mov_b32_e32 v1, 0x7fc00000",
+                &format!("v_mov_b32_e32 v1, {b:#x}\n\t{op} v1, {a:#x}, v1"),
+                1,
+            );
+
+            let run = check_amd(
+                "success/output_constants.s",
+                &source,
+                "nan_output",
+                1,
+                &out.base.to_le_bytes(),
+                std::slice::from_ref(&out),
+            );
+
+            let words = output_words(&run.verified_outputs());
+            assert_eq!(
+                words,
+                [(0, Some(i64::from(expected)))],
+                "{op} {a:#x} {b:#x}"
+            );
+        }
+    }
+}
+
 // Test float arithmetic, source modifiers and selects against their expected expressions.
 #[test]
 fn the_float_ops_kernel_writes_its_expected_outputs() {

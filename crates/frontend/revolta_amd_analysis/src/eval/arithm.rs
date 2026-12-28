@@ -74,6 +74,31 @@ fn ternary_operand_type(op: TernaryOp) -> OperandType {
     }
 }
 
+// TODO: Move this selection to IR lowering once the full IR preserves
+// quiet NaNs and signed zeros through float operand decoding.
+fn select_min_max_f32(arena: &ExprArena, op: BinOp, left: ExprId, right: ExprId) -> Option<ExprId> {
+    let a = f32::from_bits(concrete_word(arena, left)?);
+    let b = f32::from_bits(concrete_word(arena, right)?);
+    let is_quiet_nan = |v: f32| v.is_nan() && v.to_bits() & 0x0040_0000 != 0;
+
+    if is_quiet_nan(a) && b.is_finite() {
+        return Some(right);
+    }
+    if is_quiet_nan(b) && a.is_finite() {
+        return Some(left);
+    }
+
+    if a == 0.0 && b == 0.0 {
+        return match op {
+            BinOp::MinF32 => Some(if a.is_sign_negative() { left } else { right }),
+            BinOp::MaxF32 => Some(if a.is_sign_positive() { left } else { right }),
+            _ => None,
+        };
+    }
+
+    None
+}
+
 /// `src0 op src1` in `lane`, each source read as `op`'s operand type.
 pub(super) fn evaluate_bin_op(
     arena: &mut ExprArena,
@@ -83,6 +108,15 @@ pub(super) fn evaluate_bin_op(
     src0: ModifiedSrc,
     src1: ModifiedSrc,
 ) -> Result<ExprId, EvalError> {
+    if matches!(op, BinOp::MinF32 | BinOp::MaxF32) && !src0.is_modified() && !src1.is_modified() {
+        let left = registers.read_src(arena, lane, src0.src)?;
+        let right = registers.read_src(arena, lane, src1.src)?;
+
+        if let Some(result) = select_min_max_f32(arena, op, left, right) {
+            return Ok(result);
+        }
+    }
+
     let (a, b) = match operand_type(op) {
         // Input modifiers are defined for floats only.
         OperandType::Word if src0.is_modified() || src1.is_modified() => {
