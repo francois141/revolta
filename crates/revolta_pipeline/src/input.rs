@@ -120,9 +120,7 @@ impl SpecInput {
                 // Parse inline text first so formula arguments do not hit the filesystem.
                 match Spec::parse(spec_arg, &self.dims) {
                     Ok(spec) => Ok(spec),
-                    Err(SpecBuildError::Invalid(invalid)) => {
-                        Err(PipelineError::InvalidSpec(invalid))
-                    }
+                    Err(SpecBuildError::Instantiate(err)) => Err(PipelineError::InvalidSpec(err)),
                     Err(SpecBuildError::Compile(err)) => {
                         if let Some(file_text) = read_file_if_exists(spec_arg)? {
                             return parse_spec_file(
@@ -164,7 +162,7 @@ fn parse_spec_file(
             err.span,
             None,
         ),
-        SpecBuildError::Invalid(invalid) => PipelineError::InvalidSpec(invalid),
+        SpecBuildError::Instantiate(err) => PipelineError::InvalidSpec(err),
     })
 }
 

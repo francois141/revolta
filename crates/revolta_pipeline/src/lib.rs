@@ -36,4 +36,3 @@ pub use result::{AnalyzedKernel, KernelVerification, StageTimes};
 
 pub use error::{EquivalenceFailure, LocatedParseError, PipelineError, SourcePosition};
 pub use frontend::FrontendError;
-pub use spec::InvalidSpec;

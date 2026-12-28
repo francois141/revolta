@@ -2,17 +2,10 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::fmt;
 
 use revolta_expr::SymbolicOutputs;
 use revolta_expr::lower::Lowering;
 use revolta_spec::{Instance, SpecError};
-
-#[derive(Debug)]
-pub enum InvalidSpec {
-    Instantiate(SpecError),
-    NoOutputs,
-}
 
 // Parsed specification instantiated at concrete dimensions.
 #[derive(Debug)]
@@ -23,7 +16,7 @@ pub(crate) struct Spec {
 
 pub(crate) enum SpecBuildError {
     Compile(SpecError),
-    Invalid(InvalidSpec),
+    Instantiate(SpecError),
 }
 
 pub(crate) enum IndexCheckError {
@@ -42,13 +35,9 @@ impl Spec {
     ) -> Result<Self, SpecBuildError> {
         let spec = revolta_spec::compile(spec_text).map_err(SpecBuildError::Compile)?;
         let instance = revolta_spec::instantiate(&spec, dims, &HashMap::new())
-            .map_err(|err| SpecBuildError::Invalid(InvalidSpec::Instantiate(err)))?;
+            .map_err(SpecBuildError::Instantiate)?;
 
-        let arrays: Vec<String> = instance.outputs.iter().map(|t| t.0.clone()).collect();
-        if arrays.is_empty() {
-            return Err(SpecBuildError::Invalid(InvalidSpec::NoOutputs));
-        }
-
+        let arrays = instance.outputs.iter().map(|t| t.0.clone()).collect();
         Ok(Self { instance, arrays })
     }
 
@@ -104,14 +93,3 @@ impl Spec {
         Ok(revolta_spec::unfold(&self.instance, sample)?.lower(lowering)?)
     }
 }
-
-impl fmt::Display for InvalidSpec {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Instantiate(err) => write!(f, "{err}"),
-            Self::NoOutputs => write!(f, "spec declares no output equations to check"),
-        }
-    }
-}
-
-impl std::error::Error for InvalidSpec {}

@@ -14,7 +14,7 @@ use crate::backend::{
 };
 use crate::frontend::{FrontendError, FrontendFailure};
 use crate::result::AnalyzedKernel;
-use crate::spec::{IndexCheckError, InvalidSpec};
+use crate::spec::IndexCheckError;
 
 #[derive(Debug)]
 pub enum PipelineError {
@@ -32,7 +32,7 @@ pub enum PipelineError {
         launch_spec_path: PathBuf,
     },
     Parse(Box<LocatedParseError>),
-    InvalidSpec(InvalidSpec),
+    InvalidSpec(SpecError),
     Frontend(FrontendError),
     GraphCheckFailed(Box<AnalyzedKernel>),
     EquivalenceFailed {
