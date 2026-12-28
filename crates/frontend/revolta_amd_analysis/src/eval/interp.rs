@@ -26,6 +26,7 @@ use super::arithm::{
 use super::bf16::{execute_bf16_pair_lane, execute_sdwa_lane};
 use super::buffer::load_ushort;
 use super::dot::evaluate_dot;
+use super::fma_mix::execute_fma_mix;
 use super::global::{ArrayDef, GlobalMemory, OutputArrays, OutputConflict};
 use super::launch::{WorkgroupLaunch, grid_workgroups, initialize_waves, vary_workgroup_ids};
 use super::lds::{Lds, LdsLaneAccess, LdsRace};
@@ -247,6 +248,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Mfma32x32x16Bf16 { .. }
             | LoweredInstr::Mfma16x16x32Bf16 { .. }
             | LoweredInstr::Dot { .. }
+            | LoweredInstr::FmaMix { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
@@ -545,6 +547,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::BufferStore { .. }
             | LoweredInstr::BufferLoadLds { .. }
             | LoweredInstr::Dot { .. }
+            | LoweredInstr::FmaMix { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
@@ -757,6 +760,9 @@ impl<'a> Interpreter<'a> {
             } => {
                 let result = evaluate_dot(&mut self.arena, registers, lane, *format, *srcs, *acc)?;
                 registers.write_vgpr(lane, *dst, result)
+            }
+            LoweredInstr::FmaMix { dst, srcs, output } => {
+                execute_fma_mix(&mut self.arena, registers, lane, *dst, *srcs, *output)
             }
             LoweredInstr::CvtF32F16 { dst, src, half } => {
                 let value = half.select(registers.f16_pair(&mut self.arena, lane, *src)?);

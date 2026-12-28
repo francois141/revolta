@@ -1,6 +1,7 @@
 //! Lowering parsed AMD assembly into typed instructions for symbolic execution.
 
 mod dot;
+mod fma_mix;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -937,6 +938,13 @@ fn lower_as_written(
             })
         }
         (opcode, operands) if opcode.starts_with("v_dot") => dot::lower_dot(opcode, operands),
+        ("v_fma_mix_f32" | "v_fma_mix_f32_e64", operands) => fma_mix::lower_fma_mix(operands, None),
+        ("v_fma_mixlo_f16" | "v_fma_mixlo_f16_e64", operands) => {
+            fma_mix::lower_fma_mix(operands, Some(ir::WordHalf::Low))
+        }
+        ("v_fma_mixhi_f16" | "v_fma_mixhi_f16_e64", operands) => {
+            fma_mix::lower_fma_mix(operands, Some(ir::WordHalf::High))
+        }
         ("v_cvt_f32_f16", [dst, src]) => Ok(CvtF32F16 {
             dst: single_vgpr(dst)?,
             src: single_vgpr(src)?,
@@ -1790,7 +1798,7 @@ fn lower_packed_f32<const N: usize>(
         return Err("unsupported packed f32 low-word selectors on gfx950");
     }
 
-    validate_scalar_sources::<2>(sources)?;
+    validate_at_most_one_sgpr_source::<2>(sources)?;
     let sources = sources
         .iter()
         .enumerate()
@@ -1834,7 +1842,7 @@ fn lower_packed_move(operands: &[Operand]) -> Result<LoweredInstr, &'static str>
         _ => return Err("expected only packed move source selectors"),
     };
     let sources = &operands[1..3];
-    validate_scalar_sources::<2>(sources)?;
+    validate_at_most_one_sgpr_source::<2>(sources)?;
     let select = |index: usize| -> Result<Src0, &'static str> {
         let words = packed_source_words(&sources[index])?;
         let word = words[usize::from(selectors[index])];
@@ -1850,7 +1858,9 @@ fn lower_packed_move(operands: &[Operand]) -> Result<LoweredInstr, &'static str>
     })
 }
 
-fn validate_scalar_sources<const N: usize>(sources: &[Operand]) -> Result<(), &'static str> {
+fn validate_at_most_one_sgpr_source<const N: usize>(
+    sources: &[Operand],
+) -> Result<(), &'static str> {
     let mut scalars = sources.iter().filter_map(sgprs::<N>);
     if let Some(first) = scalars.next()
         && scalars.any(|regs| regs != first)

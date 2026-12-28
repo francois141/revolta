@@ -875,6 +875,12 @@ impl WordHalf {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MixSource {
+    F32(Vop3Src),
+    F16(Vgpr, WordHalf),
+}
+
 /// The relation tested between two ordered values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CmpPredicate {
@@ -1300,6 +1306,11 @@ pub enum LoweredInstr {
         srcs: [Vop3Src; 2],
         acc: Vop3Src,
     },
+    FmaMix {
+        dst: Vgpr,
+        srcs: [MixSource; 3],
+        output: Option<WordHalf>,
+    },
     CvtF32F16 {
         dst: Vgpr,
         src: Vgpr,
@@ -1504,6 +1515,15 @@ impl LoweredInstr {
                 HalfFormat::F16 => "v_dot2_f32_f16",
                 HalfFormat::Bf16 => "v_dot2_f32_bf16",
             },
+            Self::FmaMix { output: None, .. } => "v_fma_mix_f32",
+            Self::FmaMix {
+                output: Some(WordHalf::Low),
+                ..
+            } => "v_fma_mixlo_f16",
+            Self::FmaMix {
+                output: Some(WordHalf::High),
+                ..
+            } => "v_fma_mixhi_f16",
             Self::CvtF32F16 { .. } => "v_cvt_f32_f16",
             Self::CvtF16F32 { .. } => "v_cvt_f16_f32",
             Self::CvtPkRtzF16F32 { .. } => "v_cvt_pkrtz_f16_f32",

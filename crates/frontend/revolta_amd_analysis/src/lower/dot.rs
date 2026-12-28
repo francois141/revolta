@@ -1,8 +1,8 @@
 use revolta_expr::arithmetic::encoding::HalfFormat;
 
 use super::{
-    Encoding, Operand, UNKNOWN_OPCODE, single_vgpr, validate_scalar_sources, vector_source,
-    vop3_src,
+    Encoding, Operand, UNKNOWN_OPCODE, single_vgpr, validate_at_most_one_sgpr_source,
+    vector_source, vop3_src,
 };
 use crate::inline::InlineFormat;
 use crate::ir::{LoweredInstr, Vop3Src};
@@ -59,7 +59,7 @@ pub(super) fn lower_dot(opcode: &str, operands: &[Operand]) -> Result<LoweredIns
         Encoding::E64 => packed(b)?,
     };
 
-    validate_scalar_sources::<1>(&operands[1..])?;
+    validate_at_most_one_sgpr_source::<1>(&operands[1..])?;
 
     Ok(LoweredInstr::Dot {
         format,

@@ -4,6 +4,8 @@ use revolta_expr::arithmetic::encoding::{self, FloatFormat, HalfFormat};
 use revolta_expr::symbolic_full::{ExprArena, ExprId, ExprNode, Real, Type, Width};
 use revolta_graph::StoredValue;
 
+use crate::ir::WordHalf;
+
 /// FP16 and BF16 pairs share two exact reals. Only a concrete word needs the
 /// instruction's format to decode the bits of each half.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -31,14 +33,23 @@ impl Word {
         arena: &mut ExprArena,
         format: HalfFormat,
     ) -> Option<[ExprId; 2]> {
+        let low = self.float_half(arena, format, WordHalf::Low)?;
+        let high = self.float_half(arena, format, WordHalf::High)?;
+        Some([low, high])
+    }
+
+    pub(super) fn float_half(
+        self,
+        arena: &mut ExprArena,
+        format: HalfFormat,
+        half: WordHalf,
+    ) -> Option<ExprId> {
         match self {
-            Word::Bf16 { low, high } => Some([low, high]),
+            Word::Bf16 { low, high } => Some(half.select([low, high])),
             Word::Value(value) => {
                 let bits = u32::try_from(arena.as_int_const(value)?).ok()?;
-                let format = FloatFormat::from(format);
-                let low = encoding::constant(arena, format, u64::from(bits as u16))?;
-                let high = encoding::constant(arena, format, u64::from(bits >> 16))?;
-                Some([low, high])
+                let selected = half.select([bits as u16, (bits >> 16) as u16]);
+                encoding::constant(arena, format.into(), u64::from(selected))
             }
         }
     }
