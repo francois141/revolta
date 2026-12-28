@@ -163,7 +163,7 @@ source ──parse──▶ SpecAst ──resolve──▶ Spec ──instantiat
 | `src/syntax/` | `lexer.rs` turns text into tokens and decides where statements end; `parser.rs` builds the syntax tree of `ast.rs`. No names are resolved here. |
 | `src/resolve/mod.rs` | Walks the statements: declarations, functions, definitions, and the final checks for outputs never defined and names never read. |
 | `src/resolve/scope.rs` | What each name refers to: the globals every statement sees, and the variables and arguments bound around an expression. |
-| `src/resolve/check/` | Expressions to typed terms: names resolved, shapes computed, ranges inferred. `builtin.rs` lists the builtins and reserved names; `calls.rs` checks calls to builtins and to prelude and spec functions; `methods.rs` checks `.T`, `.permute` and `.reshape`. |
+| `src/resolve/check/` | Expressions to typed terms: names resolved, shapes computed, ranges inferred. `mod.rs` holds the `Checker` and dispatches on the expression; `operators.rs` checks arithmetic, `**` and `@`; `subscripts.rs` checks positions, slices and gathers; `methods.rs` checks `.T`, `.permute` and `.reshape`; `reductions.rs` checks `sum`, `mean`, `max` and `min`; `calls.rs` checks calls to the other builtins and to prelude and spec functions; `arguments.rs` sorts a call's arguments and reads its axes; `builtin.rs` lists the builtins and reserved names. |
 | `src/resolve/term.rs` | Typed terms, and the shape rules of the operations that build them; `shape.rs` compares extents. |
 | `src/resolve/lower.rs` | A tensor-level term to the formula for one element, given an index per axis. |
 | `src/resolve/formula.rs` | Checks on a lowered formula: where `unwritten` appears, and how deeply an element's computation nests. |
