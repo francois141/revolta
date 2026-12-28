@@ -996,6 +996,18 @@ impl<'a> Parser<'a> {
                 Some((_, Token::FloatLit(f))) => {
                     Ok(Initializer::Scalar(InitValue::Float(f.value())))
                 }
+                Some((_, Token::Minus)) => match self.next()? {
+                    Some((_, Token::SIntLit(n))) => {
+                        Ok(Initializer::Scalar(InitValue::Int(-n.value())))
+                    }
+                    Some((_, Token::FloatLit(f))) => {
+                        Ok(Initializer::Scalar(InitValue::Float(-f.value())))
+                    }
+                    Some((span, tok)) => {
+                        err_at(span, ParseErrorKind::ExpectedInitializer(Some(tok)))
+                    }
+                    None => err(ParseErrorKind::ExpectedInitializer(None)),
+                },
                 Some((_, Token::Ident(s))) => {
                     // Check for symbol+offset or generic(symbol)
                     if s.raw() == ascii("generic") {
@@ -2549,6 +2561,19 @@ mod tests {
         let src = b".version 7.0\n.target sm_70\n.address_size 64";
         let module = parse_module(src).unwrap();
         assert_eq!(module.address_size, Some(AddressSize::Bits64));
+    }
+
+    #[test]
+    fn test_negative_scalar_initializer() {
+        let src = b".version 7.0\n.target sm_80\n.global .align 4 .u32 end = -2147483648;";
+        let module = parse_module(src).unwrap();
+        let Some(TopLevelItem::Variable(var)) = module.items.first() else {
+            panic!("expected a module-scope variable declaration");
+        };
+        assert!(matches!(
+            var.init,
+            Some(Initializer::Scalar(InitValue::Int(-2147483648)))
+        ));
     }
 
     #[test]
