@@ -40,7 +40,9 @@ fn full_operations_stay_unfolded_and_lower_to_folded_values() {
     .unwrap();
     assert_eq!(lowered.arena.node_count(), 1);
     assert_eq!(
-        lowered.arena.display_expr(lowered.element("out", 0).unwrap()),
+        lowered
+            .arena
+            .display_expr(lowered.element("out", 0).unwrap()),
         "a[0]"
     );
 }

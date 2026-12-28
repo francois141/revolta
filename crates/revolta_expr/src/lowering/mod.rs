@@ -23,23 +23,19 @@ pub(crate) fn lower_typed_operation(
     lower_child: impl Fn(full::ExprId) -> simplified::ExprId + Copy,
     lowering: Lowering,
 ) -> Result<simplified::ExprId, LowerError> {
-    let lowered = match bit_delta_pattern::lower_packed_sign_bit(
-        source,
-        node_id,
-        target,
-        lower_child,
-    ) {
-        Some(packed_bit) => packed_bit,
-        None => lower_operation(
-            target,
-            source.node(node_id),
-            op_type,
-            lower_child,
-            &source.strings,
-            lowering,
-        )
-        .expect("typed full-IR node must be an operation"),
-    };
+    let lowered =
+        match bit_delta_pattern::lower_packed_sign_bit(source, node_id, target, lower_child) {
+            Some(packed_bit) => packed_bit,
+            None => lower_operation(
+                target,
+                source.node(node_id),
+                op_type,
+                lower_child,
+                &source.strings,
+                lowering,
+            )
+            .expect("typed full-IR node must be an operation"),
+        };
 
     if let Some(operation) = opaque_bitwise_op_name(target.node(lowered))
         && !is_word32(op_type)
@@ -174,9 +170,7 @@ pub(crate) fn lower_operation(
             lower_child(second),
             lower_child(third),
         ),
-        SymbolicRead { array, index } => {
-            target.symbolic_read(&strings[array], lower_child(index))
-        }
+        SymbolicRead { array, index } => target.symbolic_read(&strings[array], lower_child(index)),
     })
 }
 
