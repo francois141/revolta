@@ -149,7 +149,28 @@ pub enum F16BinOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum F16Mode {
     Scalar,
-    Packed,
+    Packed {
+        low: [F16Selection; 2],
+        high: [F16Selection; 2],
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct F16Selection {
+    pub half: WordHalf,
+    pub negate: bool,
+}
+
+impl F16Selection {
+    pub const LOW: Self = Self {
+        half: WordHalf::Low,
+        negate: false,
+    };
+
+    pub const HIGH: Self = Self {
+        half: WordHalf::High,
+        negate: false,
+    };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,10 +188,10 @@ impl F16BinOp {
             (Scalar, Self::Mul) => "v_mul_f16",
             (Scalar, Self::Min) => "v_min_f16",
             (Scalar, Self::Max) => "v_max_f16",
-            (Packed, Self::Add) => "v_pk_add_f16",
-            (Packed, Self::Mul) => "v_pk_mul_f16",
-            (Packed, Self::Min) => "v_pk_min_f16",
-            (Packed, Self::Max) => "v_pk_max_f16",
+            (Packed { .. }, Self::Add) => "v_pk_add_f16",
+            (Packed { .. }, Self::Mul) => "v_pk_mul_f16",
+            (Packed { .. }, Self::Min) => "v_pk_min_f16",
+            (Packed { .. }, Self::Max) => "v_pk_max_f16",
         }
     }
 }

@@ -946,8 +946,8 @@ fn lower_as_written(
         ("v_fma_mixhi_f16" | "v_fma_mixhi_f16_e64", operands) => {
             fma_mix::lower_fma_mix(operands, Some(ir::WordHalf::High))
         }
-        (opcode, operands) if let Some((op, mode, encoding)) = f16_binary::decode(opcode) => {
-            f16_binary::lower(op, mode, encoding, operands)
+        (opcode, operands) if let Some((op, form)) = f16_binary::decode(opcode) => {
+            f16_binary::lower(op, form, operands)
         }
         ("v_cvt_f32_f16", [dst, src]) => Ok(CvtF32F16 {
             dst: single_vgpr(dst)?,
@@ -1760,6 +1760,53 @@ fn lower_cvt_from_f64(
     })
 }
 
+struct PackedModifiers<const N: usize> {
+    low: [bool; N],
+    high: [bool; N],
+    negate_low: [bool; N],
+    negate_high: [bool; N],
+}
+
+fn packed_modifiers<const N: usize>(
+    modifiers: &[Operand],
+) -> Result<PackedModifiers<N>, &'static str> {
+    let mut low = None;
+    let mut high = None;
+    let mut negate_low = None;
+    let mut negate_high = None;
+    let mut previous = None;
+
+    for modifier in modifiers {
+        let (position, slot, bits) = match modifier {
+            Operand::OpSel(bits) => (0, &mut low, bits),
+            Operand::OpSelHi(bits) => (1, &mut high, bits),
+            Operand::NegLo(bits) => (2, &mut negate_low, bits),
+            Operand::NegHi(bits) => (3, &mut negate_high, bits),
+            _ => return Err("expected packed source selectors or negation modifiers"),
+        };
+
+        let bits: [bool; N] = bits
+            .as_slice()
+            .try_into()
+            .map_err(|_| "expected one modifier bit per source")?;
+
+        if slot.replace(bits).is_some() {
+            return Err("duplicate packed source modifier");
+        }
+        if previous.is_some_and(|last| position < last) {
+            return Err("expected op_sel, op_sel_hi, neg_lo, neg_hi in order");
+        }
+        previous = Some(position);
+    }
+
+    Ok(PackedModifiers {
+        low: low.unwrap_or([false; N]),
+        high: high.unwrap_or([true; N]),
+        negate_low: negate_low.unwrap_or([false; N]),
+        negate_high: negate_high.unwrap_or([false; N]),
+    })
+}
+
 /// Resolve packed f32 sources into the words and negations used by each result.
 fn lower_packed_f32<const N: usize>(
     operands: &[Operand],
@@ -1771,31 +1818,15 @@ fn lower_packed_f32<const N: usize>(
     if operands.len() < N {
         return Err("expected one operand per packed f32 source");
     }
+
     let (sources, modifiers) = operands.split_at(N);
-    let mut low = None;
-    let mut high = None;
-    let mut negate_low = None;
-    let mut negate_high = None;
-    for modifier in modifiers {
-        let (slot, bits) = match modifier {
-            Operand::OpSel(bits) => (&mut low, bits),
-            Operand::OpSelHi(bits) => (&mut high, bits),
-            Operand::NegLo(bits) => (&mut negate_low, bits),
-            Operand::NegHi(bits) => (&mut negate_high, bits),
-            _ => return Err("expected packed source selectors or negation modifiers"),
-        };
-        let bits: [bool; N] = bits
-            .as_slice()
-            .try_into()
-            .map_err(|_| "expected one modifier bit per source")?;
-        if slot.replace(bits).is_some() {
-            return Err("duplicate packed source modifier");
-        }
-    }
-    let low = low.unwrap_or([false; N]);
-    let high = high.unwrap_or([true; N]);
-    let negate_low = negate_low.unwrap_or([false; N]);
-    let negate_high = negate_high.unwrap_or([false; N]);
+    let PackedModifiers {
+        low,
+        high,
+        negate_low,
+        negate_high,
+    } = packed_modifiers::<N>(modifiers)?;
+
     // gfx950 cannot select [0,1] for binary low results, or src1/src2 high words for FMA.
     // LLVM's validateOpSel enforces these restrictions independently of source register class.
     if (N == 2 && !low[0] && low[1]) || (N == 3 && (low[1] || low[2])) {

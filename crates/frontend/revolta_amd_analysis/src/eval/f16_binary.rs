@@ -4,7 +4,7 @@ use revolta_expr::symbolic_full::{ExprArena, ExprId, Real, Type, Width};
 use super::EvalError;
 use super::wave::WaveRegisters;
 use super::word::Word;
-use crate::ir::{F16BinOp, F16Mode, F16Source, WordHalf};
+use crate::ir::{F16BinOp, F16Mode, F16Selection, F16Source};
 
 const F16: Type = Type::Float(Width(16));
 
@@ -23,10 +23,15 @@ pub(super) fn evaluate_f16_binary(
 
     let (a, b) = (read(a)?, read(b)?);
 
-    let low = evaluate_half(arena, op, a, b, WordHalf::Low)?;
-    let high = match mode {
-        F16Mode::Scalar => arena.real(Real::zero()),
-        F16Mode::Packed => evaluate_half(arena, op, a, b, WordHalf::High)?,
+    let (low, high) = match mode {
+        F16Mode::Scalar => (
+            evaluate_half(arena, op, a, b, [F16Selection::LOW; 2])?,
+            arena.real(Real::zero()),
+        ),
+        F16Mode::Packed { low, high } => (
+            evaluate_half(arena, op, a, b, low)?,
+            evaluate_half(arena, op, a, b, high)?,
+        ),
     };
 
     Ok(Word::pack_f16(arena, low, high))
@@ -37,14 +42,22 @@ fn evaluate_half(
     op: F16BinOp,
     a: Word,
     b: Word,
-    half: WordHalf,
+    [left, right]: [F16Selection; 2],
 ) -> Result<ExprId, EvalError> {
-    let mut read = |word: Word| {
-        word.float_half(arena, HalfFormat::F16, half)
-            .ok_or(EvalError::UnsupportedInstruction)
+    let mut read = |word: Word, selection: F16Selection| -> Result<ExprId, EvalError> {
+        let value = word
+            .float_half(arena, HalfFormat::F16, selection.half)
+            .ok_or(EvalError::UnsupportedInstruction)?;
+
+        Ok(if selection.negate {
+            arena.neg(F16, value)
+        } else {
+            value
+        })
     };
 
-    let (a, b) = (read(a)?, read(b)?);
+    let a = read(a, left)?;
+    let b = read(b, right)?;
 
     Ok(match op {
         F16BinOp::Add => arena.add(F16, a, b),
@@ -57,8 +70,13 @@ fn evaluate_half(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::Vgpr;
+    use crate::ir::{Vgpr, WordHalf};
     use revolta_expr::symbolic_full::ExprNode;
+
+    const PACKED: F16Mode = F16Mode::Packed {
+        low: [F16Selection::LOW; 2],
+        high: [F16Selection::HIGH; 2],
+    };
 
     #[test]
     fn scalar_and_packed_operations_build_independent_fp16_expressions() {
@@ -80,7 +98,7 @@ mod tests {
             (F16BinOp::Min, ExprNode::Min(a, c), ExprNode::Min(b, d)),
             (F16BinOp::Max, ExprNode::Max(a, c), ExprNode::Max(b, d)),
         ] {
-            for mode in [F16Mode::Scalar, F16Mode::Packed] {
+            for mode in [F16Mode::Scalar, PACKED] {
                 let word = evaluate_f16_binary(&mut arena, &registers, 0, op, mode, srcs).unwrap();
                 let [low, high] = word.float_halves(&mut arena, HalfFormat::F16).unwrap();
                 assert_eq!(arena.node(low), &expected_low);
@@ -88,7 +106,7 @@ mod tests {
 
                 match mode {
                     F16Mode::Scalar => assert_eq!(arena.as_f64(high), Some(0.0)),
-                    F16Mode::Packed => {
+                    F16Mode::Packed { .. } => {
                         assert_eq!(arena.node(high), &expected_high);
                         assert_eq!(arena.ty(high), Some(F16));
                     }
@@ -98,7 +116,35 @@ mod tests {
     }
 
     #[test]
-    fn only_packed_operations_read_the_high_half() {
+    fn subtracting_a_broadcast_low_half_ignores_the_unused_nan() {
+        let mut arena = ExprArena::new();
+        let mut registers = WaveRegisters::default();
+        let four_and_one = arena.int(0x4400_3c00);
+        let nan_and_two = arena.int(0x7e00_4000);
+
+        registers.write_vgpr(0, Vgpr(1), four_and_one).unwrap();
+        registers.write_vgpr(0, Vgpr(2), nan_and_two).unwrap();
+
+        let subtract_low = F16Selection {
+            half: WordHalf::Low,
+            negate: true,
+        };
+        let mode = F16Mode::Packed {
+            low: [F16Selection::LOW, subtract_low],
+            high: [F16Selection::HIGH, subtract_low],
+        };
+        let srcs = [F16Source::Vgpr(Vgpr(1)), F16Source::Vgpr(Vgpr(2))];
+
+        let word =
+            evaluate_f16_binary(&mut arena, &registers, 0, F16BinOp::Add, mode, srcs).unwrap();
+        let [low, high] = word.float_halves(&mut arena, HalfFormat::F16).unwrap();
+
+        assert_eq!(arena.as_f64(low), Some(-1.0));
+        assert_eq!(arena.as_f64(high), Some(2.0));
+    }
+
+    #[test]
+    fn selecting_a_nan_half_is_unsupported() {
         let mut arena = ExprArena::new();
         let mut registers = WaveRegisters::default();
         let nan_and_two = arena.int(0x7e00_4000);
@@ -118,7 +164,7 @@ mod tests {
         assert_eq!(arena.as_f64(high), Some(0.0));
 
         assert_eq!(
-            evaluate_f16_binary(&mut arena, &registers, 0, op, F16Mode::Packed, srcs),
+            evaluate_f16_binary(&mut arena, &registers, 0, op, PACKED, srcs),
             Err(EvalError::UnsupportedInstruction)
         );
     }

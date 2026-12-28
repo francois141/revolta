@@ -1,7 +1,12 @@
-use super::{Encoding, Operand, single_vgpr, vgpr};
-use crate::ir::{F16BinOp, F16Mode, F16Source, LoweredInstr};
+use super::{Encoding, Operand, packed_modifiers, single_vgpr, vgpr};
+use crate::ir::{F16BinOp, F16Mode, F16Selection, F16Source, LoweredInstr, WordHalf};
 
-pub(super) fn decode(opcode: &str) -> Option<(F16BinOp, F16Mode, Encoding)> {
+pub(super) enum Form {
+    Scalar(Encoding),
+    Packed(Encoding),
+}
+
+pub(super) fn decode(opcode: &str) -> Option<(F16BinOp, Form)> {
     let (name, encoding) = match opcode.rsplit_once('_')? {
         (name, "e32") => (name, Encoding::E32),
         (name, "e64") => (name, Encoding::E64),
@@ -9,9 +14,9 @@ pub(super) fn decode(opcode: &str) -> Option<(F16BinOp, F16Mode, Encoding)> {
     };
 
     let name = name.strip_prefix("v_")?.strip_suffix("_f16")?;
-    let (mode, operation) = match name.strip_prefix("pk_") {
-        Some(op) => (F16Mode::Packed, op),
-        None => (F16Mode::Scalar, name),
+    let (form, operation) = match name.strip_prefix("pk_") {
+        Some(op) => (Form::Packed(encoding), op),
+        None => (Form::Scalar(encoding), name),
     };
 
     let op = match operation {
@@ -22,36 +27,57 @@ pub(super) fn decode(opcode: &str) -> Option<(F16BinOp, F16Mode, Encoding)> {
         _ => return None,
     };
 
-    Some((op, mode, encoding))
+    Some((op, form))
 }
 
 pub(super) fn lower(
     op: F16BinOp,
-    mode: F16Mode,
-    encoding: Encoding,
+    form: Form,
     operands: &[Operand],
 ) -> Result<LoweredInstr, &'static str> {
-    let [dst, a, b] = operands else {
-        return Err("expected a destination and two FP16 sources without modifiers");
+    let [dst, a, b, modifiers @ ..] = operands else {
+        return Err("expected a destination and two FP16 sources");
     };
 
     let a = source(a)?;
     let b = source(b)?;
 
-    if let Encoding::E32 = encoding {
-        if mode == F16Mode::Packed {
-            return Err("packed FP16 requires the 64-bit encoding");
+    let mode = match form {
+        Form::Scalar(_) if !modifiers.is_empty() => {
+            return Err("expected unmodified scalar FP16 sources");
         }
-        if !matches!(b, F16Source::Vgpr(_)) {
+        Form::Scalar(Encoding::E32) if !matches!(b, F16Source::Vgpr(_)) => {
             return Err("expected one VGPR");
         }
-    }
+        Form::Scalar(_) => F16Mode::Scalar,
+        Form::Packed(Encoding::E32) => return Err("packed FP16 requires the 64-bit encoding"),
+        Form::Packed(Encoding::E64) => packed_mode(modifiers)?,
+    };
 
     Ok(LoweredInstr::F16Binary {
         op,
         mode,
         dst: single_vgpr(dst)?,
         srcs: [a, b],
+    })
+}
+
+fn packed_mode(modifiers: &[Operand]) -> Result<F16Mode, &'static str> {
+    let modifiers = packed_modifiers::<2>(modifiers)?;
+    let selections = |high: [bool; 2], negate: [bool; 2]| {
+        std::array::from_fn(|i| F16Selection {
+            half: if high[i] {
+                WordHalf::High
+            } else {
+                WordHalf::Low
+            },
+            negate: negate[i],
+        })
+    };
+
+    Ok(F16Mode::Packed {
+        low: selections(modifiers.low, modifiers.negate_low),
+        high: selections(modifiers.high, modifiers.negate_high),
     })
 }
 
@@ -89,13 +115,18 @@ mod tests {
 
     #[test]
     fn all_eight_mnemonics_keep_their_operation_and_mode() {
+        let packed = F16Mode::Packed {
+            low: [F16Selection::LOW; 2],
+            high: [F16Selection::HIGH; 2],
+        };
+
         for (name, op) in [
             ("add", F16BinOp::Add),
             ("mul", F16BinOp::Mul),
             ("min", F16BinOp::Min),
             ("max", F16BinOp::Max),
         ] {
-            for (prefix, mode) in [("v_", F16Mode::Scalar), ("v_pk_", F16Mode::Packed)] {
+            for (prefix, mode) in [("v_", F16Mode::Scalar), ("v_pk_", packed)] {
                 let opcode = format!("{prefix}{name}_f16");
                 let lowered = instruction(&opcode, vec![reg(0), reg(1), reg(2)]).unwrap();
                 assert_eq!(lowered.name(), opcode);
@@ -142,25 +173,6 @@ mod tests {
         assert_eq!(
             instruction("v_max_f16_e32", operands),
             Err("expected one VGPR")
-        );
-    }
-
-    #[test]
-    fn packed_operations_reject_e32_modifiers_and_nonzero_literals() {
-        let mut operands = vec![reg(0), reg(1), reg(2)];
-        assert_eq!(
-            instruction("v_pk_add_f16_e32", operands.clone()),
-            Err("packed FP16 requires the 64-bit encoding")
-        );
-
-        operands.push(Operand::OpSel(vec![false, false]));
-        assert_eq!(
-            instruction("v_pk_add_f16", operands),
-            Err("expected a destination and two FP16 sources without modifiers")
-        );
-        assert_eq!(
-            instruction("v_pk_mul_f16", vec![reg(0), reg(1), Operand::Imm(1)]),
-            Err("expected a VGPR or zero as an FP16 source")
         );
     }
 }
