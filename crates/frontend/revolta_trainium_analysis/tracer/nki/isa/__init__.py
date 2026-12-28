@@ -279,6 +279,7 @@ class _Opcode(Member):
         for given in _matmul(**operands) if opcode == "nc_matmul" else [operands]:
             self._emit(opcode, given)
         _trace.observe(opcode, operands)
+        _trace.record_observation(opcode, operands)
         return Handle()
 
     def _emit(self, opcode, given):
@@ -309,7 +310,7 @@ def register_store(dst, src):
 def register_move(dst, src):
     if not isinstance(dst, _trace.Register):
         raise KernelError("`nisa.register_move` moves into a register")
-    dst.value = _trace.concrete(src)
+    dst.value = src.value if isinstance(src, _trace.Register) else _trace.concrete(src)
 
 
 def scalar_load(src):

@@ -257,6 +257,32 @@ fn fori_loop_runs_to_a_register_count_at_rows_of_its_iteration_value() {
     assert_eq!(actual, ["x[2]", "x[3]", "x[6]", "x[7]", "x[8]", "x[9]"]);
 }
 
+// Test registers an `nl.fori_loop` body loads from rows its iteration value selects: they
+// differ by iteration and give an inner loop its trip count and rows.
+#[test]
+fn fori_loop_bodies_load_registers_from_rows_of_their_iteration() {
+    let path = common::trainium::fixtures_dir().join("success/fori_loop_loaded_registers.py");
+    let call = KernelCall {
+        contents: &[("table", &[5, 1, 0, 1, 2, 1])],
+        ..KernelCall::new(&[("x", &[8, 1]), ("table", &[2, 3])])
+    };
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let outputs = evaluate(&lowered)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+
+    let (_, elements) = &outputs.outputs[0];
+    let actual: Vec<_> = elements
+        .iter()
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    assert_eq!(actual, ["x[5]", "x[1]", "x[2]"]);
+}
+
 // Test the `log`, `sign` and `silu_dx` activations, `silu_dx` the derivative of `silu`.
 #[test]
 fn log_sign_and_silu_dx_activations_apply_their_functions() {

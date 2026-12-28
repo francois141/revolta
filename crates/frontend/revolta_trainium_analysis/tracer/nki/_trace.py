@@ -740,6 +740,10 @@ def _dynamic(view, pattern, offset, indices):
     ]
     if more:
         raise Unsupported(f"`ap` with both `{name}` and `{more[0][0]}`")
+    if isinstance(index, Register) and isinstance(index.value, LoopValue):
+        if name != "scalar_offset":
+            raise Unsupported(f"`ap`'s `{name}` must be a tile, not a register")
+        return _scalar_offset(view, pattern, offset, dim, index.value, within=False)
     if isinstance(index, Register) and name == "scalar_offset":
         stride, _ = view.pattern_view().pattern[dim]
         start = non_negative(offset + index.value * stride, "a register's offset")
@@ -767,20 +771,20 @@ def _dynamic(view, pattern, offset, indices):
 
 
 class LoopValue:
-    """An integer function of the iteration value `i` of `nl.fori_loop` loop `loop_id`: `i`
-    combined with integers and registers by + - * // %, as the scalar engine computes it."""
+    """An integer the trace knows only per iteration of the enclosing `nl.fori_loop`s: a
+    function of their iteration values and of the registers their bodies load, combined
+    with integers by + - * // %, as the scalar engine computes it."""
 
-    def __init__(self, loop_id, of=lambda i: i):
-        self.loop_id = loop_id
-        self.of = of
+    def __init__(self, loop_id=None, of=None, deps=None):
+        self.of = (lambda env: env[loop_id]) if of is None else of
+        self.deps = frozenset([loop_id]) if deps is None else deps
 
     def _binary(self, other, op):
-        if isinstance(other, LoopValue) and other.loop_id == self.loop_id:
-            return LoopValue(self.loop_id, lambda i: op(self.of(i), other.of(i)))
-        if not (is_int(other) or isinstance(other, Register)):
+        if isinstance(other, Register):
+            other = other.value
+        if not (is_int(other) or isinstance(other, LoopValue)):
             return NotImplemented
-        value = concrete(other)
-        return LoopValue(self.loop_id, lambda i: op(self.of(i), value))
+        return combine(self, other, op)
 
     def _reflected(self, other, op):
         return self._binary(other, lambda a, b: op(b, a))
@@ -815,8 +819,12 @@ class LoopValue:
     def __rmod__(self, other):
         return self._reflected(other, operator.mod)
 
-    def at(self, values):
-        return self.of(values[self.loop_id])
+    def at(self, env):
+        if not self.deps <= env.keys():
+            raise Unsupported(
+                f"`{self!r}` is used outside the `nl.fori_loop` it varies in"
+            )
+        return self.of(env)
 
     def __index__(self):
         raise Unsupported("a `nl.fori_loop` iteration value used as a Python integer")
@@ -831,32 +839,46 @@ class LoopValue:
     __hash__ = None
 
     def __repr__(self):
-        return f"fori_loop#{self.loop_id}"
+        return "fori_loop value"
 
 
-def _scalar_offset(view, pattern, offset, dim, index):
-    """`view.ap` moved by `index`, a compile-time or loop iteration value, along `dim`."""
+def combine(lhs, rhs, op):
+    """`op` of two integers or loop values, as a loop value."""
+
+    def value(item, env):
+        return item.at(env) if isinstance(item, LoopValue) else int(item)
+
+    deps = frozenset().union(
+        *(item.deps for item in (lhs, rhs) if isinstance(item, LoopValue))
+    )
+    return LoopValue(of=lambda env: op(value(lhs, env), value(rhs, env)), deps=deps)
+
+
+def _scalar_offset(view, pattern, offset, dim, index, within=True):
+    """`view.ap` moved by `index`, a compile-time or loop iteration value, along `dim`:
+    within the extent of `dim`, or, for a register, anywhere from the tensor's start."""
     pairs = [
         [non_negative(step, "a step"), non_negative(count, "a count")]
         for step, count in pattern
     ]
     base = view.pattern_view()
     stride, extent = base.pattern[dim]
-    moved = LoopPattern(base.tensor, pairs, offset, stride, extent, index)
+    moved = LoopPattern(base.tensor, pairs, offset, stride, extent, index, within)
     return moved if isinstance(index, LoopValue) else moved.resolved({})
 
 
 class LoopPattern:
     """A view whose start moves with `nl.fori_loop` iteration values: its wire form is
-    replaced by each iteration's static pattern when the loop replays its body."""
+    replaced by each iteration's static pattern when the loop runs its body."""
 
-    def __init__(self, tensor, pattern, offset, stride, extent, index):
+    def __init__(self, tensor, pattern, offset, stride, extent, index, within=True):
         self.tensor = tensor
         self.pattern = pattern
         self.offset = offset
         self.stride = stride
         self.extent = extent
         self.index = index
+        self.within = within
 
     @property
     def shape(self):
@@ -866,12 +888,13 @@ class LoopPattern:
     def dtype(self):
         return self.tensor.dtype
 
-    def resolved(self, values):
+    def resolved(self, env):
         row = (
-            self.index.at(values)
-            if isinstance(self.index, LoopValue)
-            else int(self.index)
+            self.index.at(env) if isinstance(self.index, LoopValue) else int(self.index)
         )
+        if not self.within:
+            start = non_negative(self.offset + row * self.stride, "a register's offset")
+            return self.tensor.ap(self.pattern, start)
         if not 0 <= row < self.extent:
             raise KernelError(
                 f"`scalar_offset` {row} of `{self.tensor.name}` is outside its extent {self.extent}"
@@ -882,34 +905,93 @@ class LoopPattern:
         return {"loop_pattern": self}
 
 
-def replay_loop(statements, loop_id, values):
-    """`statements`, the body of a `nl.fori_loop` traced once, as run at each iteration
-    value of `values`: its declarations once, first, and its instructions per iteration."""
-    declarations = [s for s in statements if "instruction" not in s]
-    instructions = [s for s in statements if "instruction" in s]
-    return declarations + [
-        _at_iteration(statement, loop_id, index, value)
-        for index, value in enumerate(values)
-        for statement in instructions
-    ]
+def record_observation(opcode, operands):
+    """Keeps what `observe` needs to update the integers tiles hold at each iteration of
+    the enclosing `nl.fori_loop`s, whose bodies are traced once."""
+    if TRACE.fori_loops:
+        TRACE.body[-1]["observe"] = (opcode, dict(operands))
 
 
-def _at_iteration(wire, loop_id, index, value):
+def run_loop(loop):
+    """The statements a `nl.fori_loop` outside any other runs: the declarations of the
+    bodies it nests once, first, then each iteration's instructions, with the views and
+    values that vary by iteration resolved and the registers its bodies load bound."""
+    declarations, instructions = [], []
+    _declarations(loop, declarations)
+    _run(loop, {}, {}, instructions)
+    return declarations + instructions
+
+
+def _declarations(loop, found):
+    for statement in loop["body"]:
+        if "fori" in statement:
+            _declarations(statement["fori"], found)
+        elif "instruction" not in statement:
+            found.append(statement)
+
+
+def _run(loop, env, indices, emitted):
+    lower, upper = (
+        bound.at(env) if isinstance(bound, LoopValue) else bound
+        for bound in (loop["lower"], loop["upper"])
+    )
+    loop_id = loop["loop"]["loop_id"]
+    for index, value in enumerate(range(lower, upper, loop["step"])):
+        env[loop_id], indices[loop_id] = value, index
+        for statement in loop["body"]:
+            if "fori" in statement:
+                _run(statement["fori"], env, indices, emitted)
+            elif "instruction" in statement:
+                emitted.append(_run_instruction(statement, env, indices))
+
+
+def _run_instruction(statement, env, indices):
+    if "load" in statement:
+        _bind(*statement["load"], env)
+    instruction = _at_iteration(statement["instruction"], env, indices)
+    if "observe" in statement:
+        opcode, operands = statement["observe"]
+        observe(opcode, {key: _resolved(value, env) for key, value in operands.items()})
+    return {"instruction": instruction}
+
+
+def _resolved(value, env):
+    if isinstance(value, (LoopPattern, LoopValue)):
+        return value.resolved(env) if isinstance(value, LoopPattern) else value.at(env)
+    return value
+
+
+def _bind(src, value, env):
+    """Binds the register a body traced once took to vary to the integer a `register_load`
+    of `src` reads at this iteration, or checks the integer the trace took it to hold."""
+    values = integers(_resolved(src, env))
+    known = values[0] if values is not None and len(values) == 1 else None
+    if isinstance(value, LoopValue):
+        if known is None:
+            raise Unsupported(
+                "a register loaded from an element whose integer the trace does not know"
+            )
+        (key,) = value.deps
+        env[key] = known
+    elif known is not None and known != value:
+        raise Unsupported(
+            "a register a `nl.fori_loop` body loads holds a different integer at a later iteration"
+        )
+
+
+def _at_iteration(wire, env, indices):
     if isinstance(wire, dict):
         moved = wire.get("loop_pattern")
-        if isinstance(moved, LoopPattern) and moved.index.loop_id == loop_id:
-            return moved.resolved({loop_id: value}).wire()
+        if isinstance(moved, LoopPattern):
+            return moved.resolved(env).wire()
         held = wire.get("loop_value")
-        if isinstance(held, LoopValue) and held.loop_id == loop_id:
-            return operand("value", held.at({loop_id: value}))
-        if wire.get("loop_id") == loop_id and "kind" in wire:
-            return dict(wire, index=index)
-        return {
-            key: _at_iteration(item, loop_id, index, value)
-            for key, item in wire.items()
-        }
+        if isinstance(held, LoopValue):
+            return operand("value", held.at(env))
+        if wire.get("loop_id") in indices and "kind" in wire:
+            return dict(wire, index=indices[wire["loop_id"]])
+        return {key: _at_iteration(item, env, indices) for key, item in wire.items()}
     if isinstance(wire, list):
-        return [_at_iteration(item, loop_id, index, value) for item in wire]
+        return [_at_iteration(item, env, indices) for item in wire]
     return wire
 
 
@@ -985,8 +1067,7 @@ def is_int(value):
 
 
 def integer(value, what):
-    if isinstance(value, Register):
-        value = value.value
+    value = concrete(value) if isinstance(value, Register) else value
     if not is_int(value):
         raise KernelError(f"{what} must be an integer, not `{value!r}`")
     return int(value)
@@ -1064,12 +1145,15 @@ class Register:
     `register_load` it comes from records for lowering to check against the run."""
 
     def __init__(self, value=0):
-        self.value = concrete(value)
+        self.value = value if isinstance(value, LoopValue) else concrete(value)
 
     def _binary(self, other, op):
         if not (is_int(other) or isinstance(other, Register)):
             return NotImplemented
-        return Register(op(self.value, concrete(other)))
+        lhs, rhs = self.value, other.value if isinstance(other, Register) else other
+        if isinstance(lhs, LoopValue) or isinstance(rhs, LoopValue):
+            return Register(combine(lhs, rhs, op))
+        return Register(op(lhs, int(rhs)))
 
     def __add__(self, other):
         return self._binary(other, lambda a, b: a + b)
@@ -1116,6 +1200,10 @@ class Register:
 
 def concrete(value):
     """The integer `value` is, a register standing for the one it holds."""
+    if isinstance(value, Register) and isinstance(value.value, LoopValue):
+        raise Unsupported(
+            "a register a `nl.fori_loop` body loads is used where the trace needs its integer"
+        )
     if isinstance(value, Register):
         return value.value
     if not is_int(value):
@@ -1243,14 +1331,18 @@ def observe(opcode, operands):
 def load_register(src):
     """The integer a `register_load` of `src` reads, recorded for lowering to check."""
     values = integers(src)
-    if values is None or len(values) != 1:
+    known = values is not None and len(values) == 1
+    if not known and not TRACE.fori_loops:
         raise Unsupported(
             "a register loaded from an element whose integer the trace does not know"
         )
+    value = values[0] if known else LoopValue(("register", len(TRACE.body)))
     TRACE.instruction(
-        "register_load", {"src": src.wire(), "value": operand("value", values[0])}
+        "register_load", {"src": src.wire(), "value": operand("value", value)}
     )
-    return values[0]
+    if TRACE.fori_loops:
+        TRACE.body[-1]["load"] = (src, value)
+    return value
 
 
 # =============================================================================

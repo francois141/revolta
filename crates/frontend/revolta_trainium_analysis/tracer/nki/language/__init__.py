@@ -217,7 +217,8 @@ def static_range(*args):
 
 
 def fori_loop(lower, upper, body_fun, step=1, unroll=None):
-    """Traces `body_fun` once, as NKI does, and runs what it emitted at each iteration value."""
+    """Traces `body_fun` once, as NKI does, and runs what it emitted at each iteration value:
+    when no other `nl.fori_loop` encloses it, else as part of the enclosing loop's body."""
     if not all(
         is_int(bound) or isinstance(bound, _trace.Register) for bound in (lower, upper)
     ):
@@ -233,6 +234,14 @@ def fori_loop(lower, upper, body_fun, step=1, unroll=None):
             f"`nl.fori_loop`'s unroll must be a bool or None, not {unroll!r}"
         )
     trace = _trace.TRACE
+    bounds = [
+        bound.value if isinstance(bound, _trace.Register) else int(bound)
+        for bound in (lower, upper)
+    ]
+    outermost = not trace.fori_loops
+    if outermost:
+        _trace.concrete(lower), _trace.concrete(upper)
+        before = {name: dict(known) for name, known in trace.integers.items()}
     loop = {"loop_id": trace.next_loop, "kind": "sequential", "index": 0}
     trace.next_loop += 1
     start = len(trace.body)
@@ -243,8 +252,16 @@ def fori_loop(lower, upper, body_fun, step=1, unroll=None):
     finally:
         trace.loops.remove(loop)
         trace.fori_loops.pop()
-    values = range(_trace.concrete(lower), _trace.concrete(upper), int(step))
-    trace.body[start:] = _trace.replay_loop(trace.body[start:], loop["loop_id"], values)
+    nested = {
+        "loop": loop,
+        "lower": bounds[0],
+        "upper": bounds[1],
+        "step": int(step),
+        "body": trace.body[start:],
+    }
+    if outermost:
+        trace.integers = before
+    trace.body[start:] = _trace.run_loop(nested) if outermost else [{"fori": nested}]
 
 
 class no_reorder:
