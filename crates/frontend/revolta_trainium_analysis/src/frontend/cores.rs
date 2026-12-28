@@ -179,10 +179,14 @@ impl Renaming {
                     address.partition += u64::from(self.core.0 * Partitions::MAX);
                     address
                 });
+                let renewed_by = tile
+                    .renewed_by
+                    .map(|loop_id| LoopId(loop_id.0 + self.core.0 * ID_STRIDE));
                 Statement::Declare(TileDecl {
                     name: self.name(&tile.name),
                     dtype: self.dtype(tile.dtype),
                     address,
+                    renewed_by,
                     ..tile
                 })
             }

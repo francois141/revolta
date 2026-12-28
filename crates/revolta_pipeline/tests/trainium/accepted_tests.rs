@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use crate::common;
 
-use revolta_trainium_analysis::frontend::parse::KernelCall;
+use revolta_trainium_analysis::frontend::parse::{Constant, KernelCall};
 use revolta_trainium_analysis::{EvalError, LoweredInstr, evaluate, evaluate_sharing_aliases};
 
 // Test comparisons as elementwise ops, symbolic and concrete, whose results nki 0.8.1's
@@ -1148,4 +1148,35 @@ fn a_zero_one_matmul_checks_its_promise() {
         run(&[2, 0, 1, 1]),
         Err(EvalError::NotZeroOne { tensor, .. }) if tensor.contains("stationary")
     ));
+}
+
+// Test that a tile an `nl.fori_loop`'s body declares is a new one at each iteration, so its
+// first matmul starts a group and later ones add to it, while one declared before the loop
+// accumulates, all as nki 0.8.1's `nki.simulate` runs them.
+#[test]
+fn a_fori_loop_body_tile_is_unwritten_at_each_iteration() {
+    let path = common::trainium::fixtures_dir().join("success/fori_loop_fresh_tile.py");
+    let run = |name, squares| {
+        let constants = [("squares", Constant::Int(squares))];
+        let call = KernelCall {
+            contents: &[("x", &[0, 1, 2, 3, 4, 5, 6, 7]), ("n", &[2])],
+            constants: if name == "in_body" { &constants } else { &[] },
+            ..KernelCall::new(&[("x", &[4, 2]), ("n", &[1, 1])])
+        };
+        let kernel = common::trainium::tracer()
+            .trace(&path, &[], name, &call)
+            .unwrap();
+        let outputs = evaluate(&revolta_trainium_analysis::lower_kernel(&kernel).unwrap()).unwrap();
+        let (_, elements) = &outputs.outputs[0];
+        let values: Vec<f64> = elements
+            .iter()
+            .map(|&(_, value)| outputs.arena.as_f64(value).unwrap())
+            .collect();
+        values
+    };
+
+    let once = [4.0, 6.0, 6.0, 10.0, 52.0, 62.0, 62.0, 74.0];
+    assert_eq!(run("in_body", 1), once);
+    assert_eq!(run("in_body", 2), once.map(|value| 2.0 * value));
+    assert_eq!(run("before_loop", 0), [56.0, 68.0, 68.0, 84.0]);
 }

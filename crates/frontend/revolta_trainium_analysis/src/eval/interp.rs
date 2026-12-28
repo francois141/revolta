@@ -18,6 +18,7 @@ use crate::ir::{
 use super::EvalError;
 use super::alias;
 use super::footprint::GPSIMD_PARTITIONS;
+use super::renew::Renewals;
 use super::tensor::TensorState;
 
 /// Run `kernel` and return, in parameter order, each argument it wrote, then the tensor it
@@ -63,10 +64,16 @@ fn run(
     alias_reads: AliasReads,
 ) -> (Result<FullOutputs, EvalError>, DynamicAccesses) {
     let mut interp = Interpreter::new(kernel, alias_reads);
+    let mut renewals = Renewals::new(kernel);
     let ran = kernel
         .instructions
         .iter()
-        .try_for_each(|(instr, instruction)| interp.step(instr, instruction));
+        .try_for_each(|(instr, instruction)| {
+            for tile in renewals.entered(&kernel.origins[instr]) {
+                interp.tensors[tile].renew();
+            }
+            interp.step(instr, instruction)
+        });
     let resolved = DynamicAccesses(std::mem::take(&mut interp.dynamic));
     match ran {
         Ok(()) => (interp.finish(kernel), resolved),

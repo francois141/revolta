@@ -93,6 +93,12 @@ impl<'a> TensorState<'a> {
         Ok(self.written.get(index).copied())
     }
 
+    /// Allocated afresh: every element unwritten again.
+    pub(super) fn renew(&mut self) {
+        self.written.clear();
+        self.clobbered.clear();
+    }
+
     pub(super) fn write(&mut self, index: Index, value: ExprId) {
         self.clobbered.remove(&index);
         self.written.insert(index, value);

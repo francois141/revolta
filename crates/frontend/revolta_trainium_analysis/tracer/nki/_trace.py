@@ -65,6 +65,7 @@ class Trace:
     names: set = field(default_factory=set)
     body: list = field(default_factory=list)
     loops: list = field(default_factory=list)
+    fori_loops: list = field(default_factory=list)
     next_loop: int = 0
     no_reorder: list = field(default_factory=list)
     next_block: int = 0
@@ -1374,6 +1375,7 @@ def declare_tile(shape, dtype, buffer, address=None, name=None):
                 "dtype": wire_dtype(dtype),
                 "buffer": buffer,
                 "address": placed,
+                "renewed_by": TRACE.fori_loops[-1] if TRACE.fori_loops else None,
             }
         }
     )

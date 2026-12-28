@@ -6,6 +6,7 @@ use std::fmt;
 use id_collections::id_type;
 
 pub use crate::frontend::ast::Address;
+use crate::frontend::ast::LoopId;
 
 /// A tensor's position in its kernel's tensor set.
 #[id_type]
@@ -21,6 +22,8 @@ pub struct Tensor {
     /// An on-chip tile's place in its buffer, if `address=` gave one: tiles placed
     /// where others are alias their bytes.
     pub address: Option<Address>,
+    /// The `nl.fori_loop` whose body declares it: each iteration allocates it afresh, unwritten.
+    pub renewed_by: Option<LoopId>,
 }
 
 /// What a tensor's elements hold before an instruction writes them.

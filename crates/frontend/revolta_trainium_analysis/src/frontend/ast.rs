@@ -64,6 +64,8 @@ pub struct TileDecl {
     pub buffer: Buffer,
     /// Where `address=` places it; the compiler places a tile without one.
     pub address: Option<Address>,
+    /// The `nl.fori_loop` whose body declares it: each iteration allocates it afresh, unwritten.
+    pub renewed_by: Option<LoopId>,
 }
 
 /// A tile's place in its buffer, from `nl.ndarray(..., address=(partition, offset))`:

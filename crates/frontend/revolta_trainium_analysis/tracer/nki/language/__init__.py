@@ -214,10 +214,12 @@ def fori_loop(lower, upper, body_fun, step=1, unroll=None):
     trace.next_loop += 1
     start = len(trace.body)
     trace.loops.append(loop)
+    trace.fori_loops.append(loop["loop_id"])
     try:
         body_fun(_trace.LoopValue(loop["loop_id"]))
     finally:
         trace.loops.remove(loop)
+        trace.fori_loops.pop()
     values = range(_trace.concrete(lower), _trace.concrete(upper), int(step))
     trace.body[start:] = _trace.replay_loop(trace.body[start:], loop["loop_id"], values)
 

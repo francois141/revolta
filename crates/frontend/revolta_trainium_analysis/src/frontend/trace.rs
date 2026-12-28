@@ -329,6 +329,7 @@ struct WireTile {
     dtype: WireDtype,
     buffer: WireBuffer,
     address: Option<WireAddress>,
+    renewed_by: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -552,6 +553,7 @@ impl WireStatement {
                         offset: address.offset,
                         element_bytes: address.element_bytes,
                     }),
+                    renewed_by: tile.renewed_by.map(LoopId),
                     name: names.declare(tile.name)?,
                 })
             }

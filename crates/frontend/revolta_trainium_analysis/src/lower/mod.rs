@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use id_collections::IdVec;
 
 use crate::frontend::ast::{
-    Address, Buffer, Instruction, Kernel, Operand, RegionProblem, Scalar, Selected, Statement,
-    TensorName, resolve_region,
+    Address, Buffer, Instruction, Kernel, LoopId, Operand, RegionProblem, Scalar, Selected,
+    Statement, TensorName, resolve_region,
 };
 use crate::ir::{
     Accumulation, ActivationFunc, ArithOp, Comparison, Copied, CopySource, Descriptors,
@@ -72,7 +72,7 @@ pub fn lower_kernel(kernel: &Kernel) -> Result<LoweredKernel, LowerError> {
                 None => Initial::Argument,
                 Some(contents) => Initial::Integers(contents.clone()),
             };
-            scope.add(param.name.clone(), Memory::Hbm, shape, initial, None)
+            scope.add(param.name.clone(), Memory::Hbm, shape, initial, None, None)
         })
         .collect();
 
@@ -88,12 +88,13 @@ pub fn lower_kernel(kernel: &Kernel) -> Result<LoweredKernel, LowerError> {
                 }
                 let memory = memory(tile.buffer);
                 let (name, address) = (tile.name.clone(), tile.address);
-                scope.add(name, memory, shape, Initial::Uninitialized, address);
+                let initial = Initial::Uninitialized;
+                scope.add(name, memory, shape, initial, address, tile.renewed_by);
             }
             Statement::DeclareHbm(tensor) => {
                 let shape = Shape(tensor.shape.iter().map(|extent| extent.get()).collect());
                 let name = tensor.name.clone();
-                scope.add(name, Memory::Hbm, shape, Initial::Uninitialized, None);
+                scope.add(name, Memory::Hbm, shape, Initial::Uninitialized, None, None);
             }
             Statement::Instruction(instruction) => {
                 instructions.push(lower_instruction(instruction, &scope).map_err(at)?);
@@ -1530,6 +1531,7 @@ struct Entry {
     shape: Shape,
     initial: Initial,
     address: Option<Address>,
+    renewed_by: Option<LoopId>,
 }
 
 /// The tensors named so far. The parser guarantees every name a statement uses
@@ -1548,6 +1550,7 @@ impl Scope {
         shape: Shape,
         initial: Initial,
         address: Option<Address>,
+        renewed_by: Option<LoopId>,
     ) -> TensorId {
         let id = self.entries.push(Entry {
             name: name.clone(),
@@ -1555,6 +1558,7 @@ impl Scope {
             shape,
             initial,
             address,
+            renewed_by,
         });
         self.ids.insert(name, id);
         id
@@ -1845,6 +1849,7 @@ impl Scope {
             shape: entry.shape,
             initial: entry.initial,
             address: entry.address,
+            renewed_by: entry.renewed_by,
         })
     }
 }

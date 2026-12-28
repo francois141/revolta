@@ -2335,6 +2335,7 @@ fn declare_tile(
         dtype,
         buffer,
         address,
+        renewed_by: None,
     }));
     name
 }

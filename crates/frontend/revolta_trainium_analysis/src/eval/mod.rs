@@ -5,6 +5,7 @@ mod error;
 mod footprint;
 mod interp;
 mod record;
+mod renew;
 mod tensor;
 
 pub use error::EvalError;
