@@ -148,18 +148,26 @@ pub(super) fn execute_bf16_pair_lane(
             src0,
             src1,
         } => {
-            let value = if is_inline(src0, 0x8000_8000) {
-                src1
-            } else if is_inline(src1, 0x8000_8000) {
-                src0
+            let (mask_src, pair) = if let Some(pair) = bf16_pair(registers, lane, src1) {
+                (src0, pair)
+            } else if let Some(pair) = bf16_pair(registers, lane, src0) {
+                (src1, pair)
             } else {
                 return None;
             };
-            let [low, high] = bf16_pair(registers, lane, value)?;
-            let word = Word::Bf16 {
-                low: arena.neg(BF16, low),
-                high: arena.neg(BF16, high),
+
+            let mask = concrete_src(arena, registers, lane, mask_src)?;
+            let [low, high] = pair;
+
+            let word = match mask {
+                0 => Word::Bf16 { low, high },
+                0x8000_8000 => Word::Bf16 {
+                    low: arena.neg(BF16, low),
+                    high: arena.neg(BF16, high),
+                },
+                _ => return None,
             };
+
             Some(registers.write_vgpr_word(lane, dst, word))
         }
         // `v_lshlrev_b32 dst, 16, vN` moves the low half up, zeroing the low half: the low
