@@ -110,7 +110,7 @@ pub struct KernelCall<'a> {
     pub constants: &'a [(&'a str, Constant<'a>)],
     /// Tensor parameters whose elements the call gives, row-major, e.g. an index
     /// tensor's offsets, which must be concrete to address another tensor.
-    pub contents: &'a [(&'a str, &'a [u64])],
+    pub contents: &'a [(&'a str, &'a [i64])],
     pub tile_sizes: TileSizes,
     /// What `nisa.get_nc_version()` returns; only the tracer reads it.
     pub nc_version: NcVersion,
@@ -553,12 +553,6 @@ fn kernel(program: &Program, name: &str, call: &KernelCall) -> Result<Kernel, Pa
                         contents.len(),
                         param.name
                     );
-                }
-                if let Some(large) = contents
-                    .iter()
-                    .find(|&&value| i64::try_from(value).is_err())
-                {
-                    bail!(line, "the element {large} of `{}` is too large", param.name);
                 }
                 Some(contents.to_vec())
             }

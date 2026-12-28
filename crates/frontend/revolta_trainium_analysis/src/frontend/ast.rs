@@ -30,7 +30,7 @@ pub struct Param {
     /// The extents, outermost first.
     pub shape: Vec<NonZeroU64>,
     /// Its elements, row-major, if the call gives them: an index tensor's offsets.
-    pub contents: Option<Vec<u64>>,
+    pub contents: Option<Vec<i64>>,
 }
 
 /// The statements that remain once the parser has evaluated the kernel's integer
@@ -436,7 +436,7 @@ impl fmt::Display for Kernel {
             .map(|param| match &param.contents {
                 None => format!("{}: [{}]", param.name, extents(&param.shape)),
                 Some(contents) => {
-                    let contents: Vec<String> = contents.iter().map(u64::to_string).collect();
+                    let contents: Vec<String> = contents.iter().map(i64::to_string).collect();
                     let shape = extents(&param.shape);
                     format!("{}: [{shape}] = [{}]", param.name, contents.join(", "))
                 }

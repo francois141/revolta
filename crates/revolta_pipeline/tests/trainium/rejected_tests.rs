@@ -149,7 +149,7 @@ fn lowered_indirect_error(
     lower_kernel(&parsed)
 }
 /// The error running `two_groups` gives with `first` and `second` as its groups' offsets.
-fn two_groups_error(contents: &[(&str, &[u64])]) -> EvalError {
+fn two_groups_error(contents: &[(&str, &[i64])]) -> EvalError {
     let shapes: [(&str, &[u64]); 3] = [("a", &[32, 4]), ("first", &[16, 1]), ("second", &[16, 1])];
     let call = KernelCall {
         contents,
@@ -163,7 +163,7 @@ fn two_groups_error(contents: &[(&str, &[u64])]) -> EvalError {
 fn a_gather_whose_partition_groups_read_other_offsets_is_an_error() {
     let mut second = [0; 16];
     second[1] = 2;
-    let first: [u64; 16] = std::array::from_fn(|row| row as u64 % 4);
+    let first: [i64; 16] = std::array::from_fn(|row| row as i64 % 4);
     assert_eq!(
         two_groups_error(&[("first", &first), ("second", &second)]),
         EvalError::IndirectReadings {
@@ -232,14 +232,14 @@ fn contents_not_matching_their_tensor_are_an_error() {
     let shapes: [(&str, &[u64]); 2] = [("a", &[16, 4]), ("idx", &[16, 1])];
     for (contents, message) in [
         (
-            &[("idx", &[0u64; 15][..])][..],
+            &[("idx", &[0i64; 15][..])][..],
             "gives 15 elements for `idx`",
         ),
         (
-            &[("a", &[0u64; 64][..]), ("a", &[0u64; 64][..])][..],
+            &[("a", &[0i64; 64][..]), ("a", &[0i64; 64][..])][..],
             "given twice",
         ),
-        (&[("out", &[0u64; 1][..])][..], "not a tensor parameter"),
+        (&[("out", &[0i64; 1][..])][..], "not a tensor parameter"),
     ] {
         let call = KernelCall {
             contents,

@@ -105,7 +105,7 @@ impl fmt::Display for LoweredKernel {
             let memory = tensor.memory.name();
             write!(f, "  {}: {memory}{}", tensor.name, tensor.shape)?;
             if let Initial::Integers(contents) = &tensor.initial {
-                let contents: Vec<String> = contents.iter().map(u64::to_string).collect();
+                let contents: Vec<String> = contents.iter().map(i64::to_string).collect();
                 write!(f, " = [{}]", contents.join(", "))?;
             }
             match tensor.address {

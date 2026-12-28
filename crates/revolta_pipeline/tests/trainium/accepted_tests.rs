@@ -292,7 +292,7 @@ fn log_sign_and_silu_dx_activations_apply_their_functions() {
 #[test]
 fn a_gather_reads_an_index_tile_a_column_at_a_time() {
     let path = common::trainium::fixtures_dir().join("success/index_columns.py");
-    let rows: Vec<u64> = (0..256).map(|k| (k * 7) % 300).collect();
+    let rows: Vec<i64> = (0..256).map(|k| (k * 7) % 300).collect();
     let call = KernelCall {
         contents: &[("rows", &rows)],
         ..KernelCall::new(&[("x", &[300, 1]), ("rows", &[128, 2])])
@@ -362,7 +362,7 @@ fn nonzero_with_count_lists_and_counts_the_nonzero_positions() {
             .unwrap();
         evaluate(&revolta_trainium_analysis::lower_kernel(&kernel).unwrap())
     };
-    let given: [(&str, &[u64]); 1] = [("x", &x)];
+    let given: [(&str, &[i64]); 1] = [("x", &x)];
     let outputs = run(&given)
         .unwrap()
         .lower(revolta_expr::Lowering::Folded)
@@ -476,6 +476,30 @@ fn logical_ops_give_one_or_zero_of_their_operands_truth() {
             "((x[0] != 0) ? ((y[0] != 0) ? 0 : 1) : ((y[0] != 0) ? 1 : 0))",
         ]
     );
+}
+
+// Test that a call's contents may hold negative integers, as a lookup table's do.
+#[test]
+fn signed_contents_give_their_values() {
+    let path = common::trainium::fixtures_dir().join("success/signed_contents.py");
+    let call = KernelCall {
+        contents: &[("x", &[-3, 4])],
+        ..KernelCall::new(&[("x", &[1, 2])])
+    };
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let outputs = evaluate(&revolta_trainium_analysis::lower_kernel(&kernel).unwrap())
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+
+    let (_, elements) = &outputs.outputs[0];
+    let actual: Vec<_> = elements
+        .iter()
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    assert_eq!(actual, ["-3", "4"]);
 }
 
 // Test that a `double_row` matmul adds the products of its partitions and of both its rows, and
@@ -1072,7 +1096,7 @@ fn the_scan_kernel_parses_lowers_and_runs_as_expected() {
 }
 
 /// The first 16 offsets of `indirect.py`'s index, the gather reading its first three.
-const OFFSETS: [u64; 16] = [3, 0, 3, 1, 2, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2];
+const OFFSETS: [i64; 16] = [3, 0, 3, 1, 2, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2];
 
 #[test]
 fn the_indirect_kernel_parses_lowers_and_runs_as_expected() {
@@ -1088,7 +1112,7 @@ fn the_indirect_kernel_parses_lowers_and_runs_as_expected() {
 #[test]
 fn a_zero_one_matmul_checks_its_promise() {
     let path = common::trainium::fixtures_dir().join("success/onezero_matmul.py");
-    let run = |s: &[u64]| {
+    let run = |s: &[i64]| {
         let call = KernelCall {
             contents: &[("mask", &[1, 0, 0, 0, 0, 1]), ("s", s)],
             ..KernelCall::new(&[("x", &[2, 3]), ("mask", &[2, 3]), ("s", &[2, 2])])

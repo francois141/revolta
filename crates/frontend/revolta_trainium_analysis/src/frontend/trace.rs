@@ -310,7 +310,7 @@ struct WireKernel {
 struct WireParam {
     name: String,
     shape: Vec<u64>,
-    contents: Option<Vec<u64>>,
+    contents: Option<Vec<i64>>,
 }
 
 #[derive(Deserialize)]

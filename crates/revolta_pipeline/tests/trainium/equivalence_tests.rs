@@ -357,7 +357,7 @@ fn nki_mambas_match_specification_and_refute_dropped_carry() {
 #[test]
 fn nki_tensor_indirection_matches_specification_and_refutes_changed_offset() {
     // 32 rows and 32 offsets exercise two 16-partition groups and two 16-offset index columns.
-    let offsets: Vec<u64> = (0..32).map(|i| (i * 7) % 20).collect();
+    let offsets: Vec<i64> = (0..32).map(|i| (i * 7) % 20).collect();
     let shapes: [(&str, &[u64]); 2] = [("index_tensor", &[1, 32]), ("data_tensor", &[32, 20])];
     let call = KernelCall {
         contents: &[("index_tensor", &offsets)],
@@ -373,14 +373,14 @@ fn nki_tensor_indirection_matches_specification_and_refutes_changed_offset() {
     let spec_path = fixtures_dir().join("success/tensor_indirection.spec");
     let spec = std::fs::read_to_string(spec_path).unwrap();
 
-    let indirection_spec = |offsets: &[u64]| {
+    let indirection_spec = |offsets: &[i64]| {
         let dims = HashMap::from([
             ("DATA_P".to_string(), 32),
             ("DATA_F".to_string(), 20),
             ("INDEX_F".to_string(), 32),
             ("ONE".to_string(), 1),
         ]);
-        let values = offsets.iter().map(|&offset| offset as i64).collect();
+        let values = offsets.to_vec();
         let indices = HashMap::from([("index_tensor".to_string(), values)]);
         revolta_spec::extract_expressions_from_spec_with_indices(&spec, &dims, &indices)
             .unwrap()

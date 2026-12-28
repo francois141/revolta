@@ -51,7 +51,7 @@ pub struct TrainiumAnalysisConfig {
     /// The parameters that are not tensors.
     pub constants: Vec<(String, Argument)>,
     /// Tensor parameters whose elements the call fixes, row-major.
-    pub contents: Vec<(String, Vec<u64>)>,
+    pub contents: Vec<(String, Vec<i64>)>,
     pub tile_sizes: TileSizes,
     pub nc_version: NcVersion,
     pub policy: OrderingPolicy,
@@ -178,7 +178,7 @@ struct RawLaunch {
     #[serde(default)]
     constants: BTreeMap<String, Argument>,
     #[serde(default)]
-    contents: BTreeMap<String, Vec<u64>>,
+    contents: BTreeMap<String, Vec<i64>>,
     #[serde(default)]
     tile_sizes: BTreeMap<String, u64>,
     nc_version: Option<u32>,
@@ -291,7 +291,7 @@ impl TrainiumAnalysisConfig {
             .iter()
             .map(|(param, argument)| (param.as_str(), argument.constant()))
             .collect();
-        let contents: Vec<(&str, &[u64])> = self
+        let contents: Vec<(&str, &[i64])> = self
             .contents
             .iter()
             .map(|(param, elements)| (param.as_str(), elements.as_slice()))

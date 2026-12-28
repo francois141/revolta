@@ -642,7 +642,7 @@ fn probes() -> Vec<Probe> {
         ..KernelCall::new(&[("a", &[6, 4])])
     };
     probes.push(probe_fixture("success/pipelined_scale", &pipelined));
-    let offsets: [u64; 16] = [3, 0, 3, 1, 2, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2];
+    let offsets: [i64; 16] = [3, 0, 3, 1, 2, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2];
     let indirect = KernelCall {
         contents: &[("idx", &offsets)],
         ..KernelCall::new(&[("a", &[32, 4]), ("idx", &[16, 1])])
@@ -795,7 +795,7 @@ fn probes() -> Vec<Probe> {
     }
 
     let source = nki_sample_source("tensor_indirection_nki_kernels");
-    let offsets: Vec<u64> = (0..32).map(|i| (i * 7) % 64).collect();
+    let offsets: Vec<i64> = (0..32).map(|i| (i * 7) % 64).collect();
     let call = KernelCall {
         contents: &[("index_tensor", &offsets)],
         ..KernelCall::new(&[("index_tensor", &[1, 32]), ("data_tensor", &[128, 64])])

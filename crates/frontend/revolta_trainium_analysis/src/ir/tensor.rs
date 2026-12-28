@@ -29,7 +29,7 @@ pub enum Initial {
     /// A kernel argument's: each element is its input symbol.
     Argument,
     /// A kernel argument whose elements the call gives, row-major: an index tensor's.
-    Integers(Vec<u64>),
+    Integers(Vec<i64>),
     /// A tile's or a kernel-allocated HBM tensor's: nothing, so reading one is an error.
     Uninitialized,
 }
