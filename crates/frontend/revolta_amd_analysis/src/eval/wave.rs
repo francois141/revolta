@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use id_collections::id_type;
 use revolta_expr::arithmetic::encoding::{self, FloatFormat};
-use revolta_expr::symbolic_full::{ExprArena, ExprId, ExprNode, Type, Width};
+use revolta_expr::symbolic_full::{ExprArena, ExprId, ExprNode, Real, Type, Width};
 use revolta_graph::AsyncOpId;
 
 use crate::ir::{
@@ -670,6 +670,25 @@ impl WaveRegisters {
             for state in states.iter_mut() {
                 finish(state);
             }
+        }
+    }
+}
+
+impl WaveRegisters {
+    // The loader uses the same paired real representation for both 16-bit types.
+    // Never decode a concrete FP16 word through the BF16 decoder.
+    pub(super) fn f16_pair(
+        &self,
+        arena: &mut ExprArena,
+        lane: usize,
+        reg: Vgpr,
+    ) -> Result<[ExprId; 2], EvalError> {
+        match self.read_vgpr_word(lane, reg)? {
+            Word::Bf16 { low, high } => Ok([low, high]),
+            Word::Value(bits) if arena.as_int_const(bits) == Some(0) => {
+                Ok([arena.real(Real::zero()); 2])
+            }
+            Word::Value(_) => Err(EvalError::UnsupportedInstruction),
         }
     }
 }
