@@ -25,6 +25,7 @@ use super::arithm::{
 };
 use super::bf16::{execute_bf16_pair_lane, execute_sdwa_lane};
 use super::buffer::load_ushort;
+use super::dot::evaluate_dot;
 use super::global::{ArrayDef, GlobalMemory, OutputArrays, OutputConflict};
 use super::launch::{WorkgroupLaunch, grid_workgroups, initialize_waves, vary_workgroup_ids};
 use super::lds::{Lds, LdsLaneAccess, LdsRace};
@@ -245,6 +246,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Mfma16x16x4F32 { .. }
             | LoweredInstr::Mfma32x32x16Bf16 { .. }
             | LoweredInstr::Mfma16x16x32Bf16 { .. }
+            | LoweredInstr::Dot { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
@@ -542,6 +544,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::BufferLoad { .. }
             | LoweredInstr::BufferStore { .. }
             | LoweredInstr::BufferLoadLds { .. }
+            | LoweredInstr::Dot { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
@@ -744,6 +747,15 @@ impl<'a> Interpreter<'a> {
                 src1,
             } => {
                 let result = evaluate_bin_op(&mut self.arena, registers, lane, *op, *src0, *src1)?;
+                registers.write_vgpr(lane, *dst, result)
+            }
+            LoweredInstr::Dot {
+                dst,
+                format,
+                srcs,
+                acc,
+            } => {
+                let result = evaluate_dot(&mut self.arena, registers, lane, *format, *srcs, *acc)?;
                 registers.write_vgpr(lane, *dst, result)
             }
             LoweredInstr::CvtF32F16 { dst, src, half } => {

@@ -278,6 +278,18 @@ fn a_workgroup_smaller_than_a_wave_runs_only_its_work_items() {
     assert_eq!(copied, expected);
 }
 
+#[test]
+fn floating_dots_decode_both_formats_and_accumulate_in_f32() {
+    common::amd::check_run_on(
+        "success/dot_float",
+        1,
+        &[
+            array_of("input", 0x10000, 2, ArrayKind::Input),
+            array_of("out", 0x20000, 8, ArrayKind::Output(F32)),
+        ],
+    );
+}
+
 // Test the idioms over words of two bf16 halves against the expected outputs in bf16_ops.out.
 #[test]
 fn the_bf16_ops_kernel_writes_its_expected_outputs() {

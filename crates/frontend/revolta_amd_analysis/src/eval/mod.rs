@@ -5,6 +5,7 @@ mod bf16;
 mod buffer;
 mod declarations;
 mod divergence;
+mod dot;
 mod ds;
 mod global;
 mod grid;

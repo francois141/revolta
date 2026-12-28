@@ -31,6 +31,21 @@ impl From<F8Format> for FloatFormat {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HalfFormat {
+    F16,
+    Bf16,
+}
+
+impl From<HalfFormat> for FloatFormat {
+    fn from(format: HalfFormat) -> FloatFormat {
+        match format {
+            HalfFormat::F16 => FloatFormat::F16,
+            HalfFormat::Bf16 => FloatFormat::Bf16,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NanBits {
     pub format: FloatFormat,

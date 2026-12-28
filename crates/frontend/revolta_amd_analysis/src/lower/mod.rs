@@ -1,5 +1,7 @@
 //! Lowering parsed AMD assembly into typed instructions for symbolic execution.
 
+mod dot;
+
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -931,6 +933,7 @@ fn lower_as_written(
                 src_c: mfma_src_c16(dst, src_c)?,
             })
         }
+        (opcode, operands) if opcode.starts_with("v_dot") => dot::lower_dot(opcode, operands),
         ("v_cvt_f32_f16", [dst, src]) => Ok(CvtF32F16 {
             dst: single_vgpr(dst)?,
             src: single_vgpr(src)?,

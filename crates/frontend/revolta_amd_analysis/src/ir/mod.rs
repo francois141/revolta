@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use id_collections::{IdVec, id_type};
-use revolta_expr::arithmetic::encoding::F8Format;
+use revolta_expr::arithmetic::encoding::{F8Format, HalfFormat};
 
 pub use crate::frontend::ast::DppSelect;
 
@@ -1295,6 +1295,12 @@ pub enum LoweredInstr {
         src_b: LaneRegs<4>,
         src_c: MfmaSrcC<16>,
     },
+    Dot {
+        format: HalfFormat,
+        dst: Vgpr,
+        srcs: [Vop3Src; 2],
+        acc: Vop3Src,
+    },
     CvtF32F16 {
         dst: Vgpr,
         src: Vgpr,
@@ -1495,6 +1501,10 @@ impl LoweredInstr {
             Self::Mfma16x16x4F32 { .. } => "v_mfma_f32_16x16x4_f32",
             Self::Mfma32x32x16Bf16 { .. } => "v_mfma_f32_32x32x16_bf16",
             Self::Mfma16x16x32Bf16 { .. } => "v_mfma_f32_16x16x32_bf16",
+            Self::Dot { format, .. } => match format {
+                HalfFormat::F16 => "v_dot2_f32_f16",
+                HalfFormat::Bf16 => "v_dot2_f32_bf16",
+            },
             Self::CvtF32F16 { .. } => "v_cvt_f32_f16",
             Self::CvtF16F32 { .. } => "v_cvt_f16_f32",
             Self::CvtPkRtzF16F32 { .. } => "v_cvt_pkrtz_f16_f32",
