@@ -7,6 +7,7 @@ mod macros;
 use std::collections::BTreeMap;
 
 use super::ast::{CachePolicy, Counter, DppSelect, Instruction, Kernel, Operand, RegFile, SdwaSel};
+use crate::inline::{self, is_inline_float};
 
 /// A statement's first word and the rest.
 fn word(line: &str) -> (&str, &str) {
@@ -21,9 +22,6 @@ fn integer(text: &str) -> Option<u64> {
         None => text.parse().ok(),
     }
 }
-
-/// The inline float constants CDNA4 encodes without a literal (§6.2), as Clang prints them.
-const INLINE_FLOATS: [f32; 8] = [0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0];
 
 /// Parse a signed decimal or hexadecimal integer.
 fn signed_integer(text: &str) -> Option<i64> {
@@ -136,10 +134,8 @@ fn operand(text: &str) -> Option<Operand> {
         return Some(Operand::Abs(Box::new(source)));
     }
     if text.contains('.') {
-        let value = text.parse::<f32>().ok()?;
-        return INLINE_FLOATS
-            .contains(&value)
-            .then_some(Operand::InlineFloat(value.to_bits()));
+        let value = text.parse::<f64>().ok()?;
+        return is_inline_float(value).then_some(Operand::InlineFloat((value as f32).to_bits()));
     }
     if let Some(offset) = text.strip_prefix("offset:") {
         return signed_integer(offset).map(Operand::Offset);
@@ -261,9 +257,10 @@ impl LocalLabels {
 }
 
 fn unsupported_operand(piece: &str, line: &str) -> String {
-    if piece.contains('.') && piece.parse::<f32>().is_ok() {
+    if piece.contains('.') && piece.parse::<f64>().is_ok() {
         format!(
-            "float operand {piece:?} in {line:?} is not one of the inline constants {INLINE_FLOATS:?}"
+            "float operand {piece:?} in {line:?} is not one of the inline constants {:?}",
+            inline::float_values()
         )
     } else {
         format!("unsupported operand {piece:?} in {line:?}")
@@ -556,7 +553,7 @@ mod tests {
             parse_kernel(&kernel_source(line, ""), "test").unwrap_err(),
             format!(
                 "float operand \"1.5\" in {line:?} is not one of the inline constants \
-                 [0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0]"
+                 [0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0, 0.15915494]"
             )
         );
     }
@@ -567,6 +564,18 @@ mod tests {
              test:\n{body}\n.Lfunc_end0:\n\
              .amdhsa_kernel test\n{descriptor}\n.end_amdhsa_kernel\n"
         )
+    }
+
+    #[test]
+    fn parses_inline_constants_as_f32_bits_or_integer_words() {
+        assert_eq!(
+            operand("0.15915494"),
+            Some(Operand::InlineFloat(0x3e22_f983))
+        );
+        assert_eq!(operand("0xffffffff"), Some(Imm(0xffff_ffff)));
+        assert_eq!(operand("0x3118"), Some(Imm(0x3118)));
+        assert_eq!(operand("-0.15915494"), None);
+        assert_eq!(operand("0.15915494309189532"), None);
     }
 
     #[test]

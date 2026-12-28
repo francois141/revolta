@@ -285,7 +285,7 @@ fn floating_dots_decode_both_formats_and_accumulate_in_f32() {
         1,
         &[
             array_of("input", 0x10000, 2, ArrayKind::Input),
-            array_of("out", 0x20000, 8, ArrayKind::Output(F32)),
+            array_of("out", 0x20000, 10, ArrayKind::Output(F32)),
         ],
     );
 }

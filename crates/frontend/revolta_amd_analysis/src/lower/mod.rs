@@ -9,6 +9,7 @@ use id_collections::IdVec;
 use revolta_expr::arithmetic::encoding::F8Format;
 
 use crate::frontend::ast::{Counter, Instruction, Kernel, Operand, RegFile, SdwaSel};
+use crate::inline::{self, InlineFormat, is_inline_integer};
 use crate::ir::{
     self, Agpr, BranchCondition, BufferAddress, BufferImmOffset, BufferLoadDst, BufferStoreSrc,
     DsReadDst, DsWriteData, F64Op, F64Src, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId,
@@ -782,7 +783,9 @@ fn lower_as_written(
                 src1: vop3_src(src1)
                     .ok_or("expected a VGPR, an SGPR or an inline constant second source")?,
                 src2: match src2 {
-                    Operand::Imm(value @ -16..=64) => ir::Addend64::Inline(*value),
+                    Operand::Imm(value) if is_inline_integer(*value) => {
+                        ir::Addend64::Inline(*value)
+                    }
                     _ => {
                         ir::Addend64::Vgprs(vgprs(src2).ok_or(
                             "expected an even-aligned VGPR addend pair or an inline integer",
@@ -1664,10 +1667,12 @@ fn lower_cmp_f64(mnemonic: &str, operands: &[Operand]) -> Result<LoweredInstr, &
 /// supplies the high word (CDNA4 §6.2.1.1).
 fn f64_src(operand: &Operand, encoding: Encoding) -> Option<F64Src> {
     match operand {
+        // The f32 spelling of 1/(2π) does not encode the f64 inline constant.
+        Operand::InlineFloat(inline::INV_TWO_PI_F32) => None,
         Operand::InlineFloat(bits) => {
             Some(F64Src::Const(f64::from(f32::from_bits(*bits)).to_bits()))
         }
-        Operand::Imm(value) if (-16..=64).contains(value) => Some(F64Src::Const(*value as u64)),
+        Operand::Imm(value) if is_inline_integer(*value) => Some(F64Src::Const(*value as u64)),
         Operand::Imm(_) => match encoding {
             Encoding::E32 => word(operand).map(|bits| F64Src::Const(u64::from(bits) << 32)),
             Encoding::E64 => None,
@@ -1785,7 +1790,7 @@ fn lower_packed_f32<const N: usize>(
         return Err("unsupported packed f32 low-word selectors on gfx950");
     }
 
-    validate_packed_scalar_sources(sources)?;
+    validate_scalar_sources::<2>(sources)?;
     let sources = sources
         .iter()
         .enumerate()
@@ -1829,7 +1834,7 @@ fn lower_packed_move(operands: &[Operand]) -> Result<LoweredInstr, &'static str>
         _ => return Err("expected only packed move source selectors"),
     };
     let sources = &operands[1..3];
-    validate_packed_scalar_sources(sources)?;
+    validate_scalar_sources::<2>(sources)?;
     let select = |index: usize| -> Result<Src0, &'static str> {
         let words = packed_source_words(&sources[index])?;
         let word = words[usize::from(selectors[index])];
@@ -1845,17 +1850,18 @@ fn lower_packed_move(operands: &[Operand]) -> Result<LoweredInstr, &'static str>
     })
 }
 
-/// Packed instructions may reuse one scalar pair, but cannot read distinct scalar pairs.
-fn validate_packed_scalar_sources(sources: &[Operand]) -> Result<(), &'static str> {
-    let mut scalar_pair = None;
-    for source in sources {
-        if let Some(pair) = sgprs::<2>(source) {
-            if scalar_pair.is_some_and(|previous| previous != pair) {
-                return Err("expected at most one distinct SGPR source pair");
-            }
-            scalar_pair = Some(pair);
-        }
+fn validate_scalar_sources<const N: usize>(sources: &[Operand]) -> Result<(), &'static str> {
+    let mut scalars = sources.iter().filter_map(sgprs::<N>);
+    if let Some(first) = scalars.next()
+        && scalars.any(|regs| regs != first)
+    {
+        return Err(if N == 2 {
+            "expected at most one distinct SGPR source pair"
+        } else {
+            "expected at most one distinct SGPR source"
+        });
     }
+
     Ok(())
 }
 
@@ -1983,20 +1989,13 @@ fn lower_scalar_cmp(op: ScalarCmpOp, operands: &[Operand]) -> Result<LoweredInst
 fn scalar_sources(src0: &Operand, src1: &Operand) -> Result<(ScalarSrc, ScalarSrc), &'static str> {
     let src0 = scalar_source(src0).ok_or("expected an SGPR or a 32-bit constant first source")?;
     let src1 = scalar_source(src1).ok_or("expected an SGPR or a 32-bit constant second source")?;
-    let literal = |src: ScalarSrc| matches!(src, ScalarSrc::Const(bits) if !is_inline(bits));
+
+    let literal = |src: ScalarSrc| matches!(src, ScalarSrc::Const(bits) if !InlineFormat::F32.is_inline_word(bits));
+
     if literal(src0) && literal(src1) && src0 != src1 {
         return Err("expected at most one 32-bit literal");
     }
     Ok((src0, src1))
-}
-
-/// Whether a 32-bit operand is one of CDNA4's inline integer or float constants (§6.2).
-fn is_inline(bits: u32) -> bool {
-    let integer = bits as i32;
-    (-16..=64).contains(&integer)
-        || [0.5f32, -0.5, 1.0, -1.0, 2.0, -2.0, 4.0, -4.0]
-            .iter()
-            .any(|value| value.to_bits() == bits)
 }
 
 /// Supported 64-bit sources are register pairs, lane masks and constants. Inline integers
@@ -2017,7 +2016,7 @@ fn scalar_source64(operand: &Operand) -> Result<ScalarSrc64, &'static str> {
 
 /// Whether a 64-bit source is a constant that only a literal can encode.
 fn is_literal64(src: ScalarSrc64) -> bool {
-    matches!(src, ScalarSrc64::Const(bits) if !(-16..=64).contains(&(bits as i64)))
+    matches!(src, ScalarSrc64::Const(bits) if !is_inline_integer(bits as i64))
 }
 
 /// A SOP2 or SOPC encoding holds at most one 32-bit literal.
@@ -2042,7 +2041,7 @@ fn scalar_source64_and_word(
     let word = scalar_source(word).ok_or("expected an SGPR or a 32-bit constant count or index")?;
     if let (ScalarSrc64::Const(wide), ScalarSrc::Const(bits)) = (src, word)
         && is_literal64(src)
-        && !is_inline(bits)
+        && !InlineFormat::F32.is_inline_word(bits)
         && wide != u64::from(bits)
     {
         return Err("expected at most one 32-bit literal");
@@ -2404,16 +2403,22 @@ fn mfma_src_c16(dst: LaneRegs<16>, operand: &Operand) -> Result<MfmaSrcC<16>, &'
     Ok(MfmaSrcC::Regs(src))
 }
 
-/// Before GFX10, VOP3 takes no literal, only inline constants (LLVM 21.1.8's
-/// `validateVOPLiteral`): the integers -16 to 64 and the floats.
-fn vop3_src(operand: &Operand) -> Option<Vop3Src> {
+fn vector_source(operand: &Operand, format: InlineFormat, encoding: Encoding) -> Option<Vop3Src> {
     match operand {
-        Operand::Imm(value) if (-16..=64).contains(value) => Some(Vop3Src::Inline(*value as u32)),
-        Operand::InlineFloat(bits) => Some(Vop3Src::Inline(*bits)),
+        Operand::InlineFloat(bits) => format.encode_float(*bits).map(Vop3Src::Inline),
+        Operand::Imm(_) => {
+            let bits = word(operand)?;
+            let allowed = matches!(encoding, Encoding::E32) || format.is_inline_word(bits);
+            allowed.then_some(Vop3Src::Inline(bits))
+        }
         _ => vgpr(operand)
             .map(Vop3Src::Vgpr)
             .or_else(|| sgpr(operand).map(Vop3Src::Sgpr)),
     }
+}
+
+fn vop3_src(operand: &Operand) -> Option<Vop3Src> {
+    vector_source(operand, InlineFormat::F32, Encoding::E64)
 }
 
 /// A source and its input modifiers, written `-src`, `|src|` or `-|src|`.
@@ -2469,14 +2474,8 @@ fn unmodified(src: Vop3Src) -> ModifiedSrc {
 
 /// Only src0 of a VOP2 encoding can name an SGPR or a 32-bit literal; src1 is a VGPR.
 fn first_source(operand: &Operand) -> Result<Src0, &'static str> {
-    if let Some(bits) = constant(operand) {
-        return Ok(Src0::Const(bits));
-    }
-    if let Some(reg) = vgpr(operand) {
-        return Ok(Src0::Vgpr(reg));
-    }
-    sgpr(operand)
-        .map(Src0::Sgpr)
+    vector_source(operand, InlineFormat::F32, Encoding::E32)
+        .map(src0_from_vop3)
         .ok_or("expected a VGPR, an SGPR or a 32-bit constant first source")
 }
 
@@ -2508,7 +2507,7 @@ fn src0_words(operand: &Operand) -> Result<[Src0; 2], &'static str> {
 /// A 64-bit VOP3 source's words: a register pair or an inline integer, which sign-extends.
 fn vop3_words(operand: &Operand) -> Result<[Src0; 2], &'static str> {
     match operand {
-        Operand::Imm(value) if (-16..=64).contains(value) => Ok(constant_words(*value)),
+        Operand::Imm(value) if is_inline_integer(*value) => Ok(constant_words(*value)),
         _ => pair_words(operand).ok_or("expected a register pair or an inline integer constant"),
     }
 }

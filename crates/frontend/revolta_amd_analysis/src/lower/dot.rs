@@ -1,10 +1,10 @@
-use revolta_expr::arithmetic::encoding::{FloatFormat, HalfFormat};
-use revolta_expr::symbolic_full::Real;
+use revolta_expr::arithmetic::encoding::HalfFormat;
 
 use super::{
-    Encoding, Operand, UNKNOWN_OPCODE, first_source, is_inline, single_vgpr, vop3_from_src0,
-    vop3_src, word,
+    Encoding, Operand, UNKNOWN_OPCODE, single_vgpr, validate_scalar_sources, vector_source,
+    vop3_src,
 };
+use crate::inline::InlineFormat;
 use crate::ir::{LoweredInstr, Vop3Src};
 
 enum Form {
@@ -40,27 +40,26 @@ pub(super) fn lower_dot(opcode: &str, operands: &[Operand]) -> Result<LoweredIns
 
     let (format, acc) = match (form, encoding, rest) {
         (Form::Dot(_), Encoding::E32, _) => return Err("expected a 64-bit DOT encoding"),
-        (Form::Dot(format), Encoding::E64, [acc]) => (format, accumulator_source(acc)?),
+        (Form::Dot(format), Encoding::E64, [acc]) => {
+            let acc = vop3_src(acc).ok_or("expected a VGPR, an SGPR or an inline constant")?;
+            (format, acc)
+        }
         (Form::DotC(format), _, []) => (format, Vop3Src::Vgpr(dst)),
         _ => return Err("unsupported operand count"),
     };
 
-    let a = packed_source(format, a, encoding)?;
-    let b = match encoding {
-        Encoding::E32 => Vop3Src::Vgpr(single_vgpr(b)?),
-        Encoding::E64 => packed_source(format, b, encoding)?,
+    let packed = |src| {
+        vector_source(src, InlineFormat::Packed(format), encoding)
+            .ok_or("expected a register or inline packed constant")
     };
 
-    let mut scalars = [a, b, acc].into_iter().filter_map(|src| match src {
-        Vop3Src::Sgpr(reg) => Some(reg),
-        _ => None,
-    });
+    let a = packed(a)?;
+    let b = match encoding {
+        Encoding::E32 => Vop3Src::Vgpr(single_vgpr(b)?),
+        Encoding::E64 => packed(b)?,
+    };
 
-    if let Some(first) = scalars.next()
-        && scalars.any(|reg| reg != first)
-    {
-        return Err("expected at most one distinct SGPR source");
-    }
+    validate_scalar_sources::<1>(&operands[1..])?;
 
     Ok(LoweredInstr::Dot {
         format,
@@ -68,46 +67,6 @@ pub(super) fn lower_dot(opcode: &str, operands: &[Operand]) -> Result<LoweredIns
         srcs: [a, b],
         acc,
     })
-}
-
-fn accumulator_source(src: &Operand) -> Result<Vop3Src, &'static str> {
-    if let Some(bits) = word(src).filter(|&bits| is_inline(bits)) {
-        return Ok(Vop3Src::Inline(bits));
-    }
-
-    vop3_src(src).ok_or("expected a VGPR, an SGPR or an inline constant")
-}
-
-fn packed_source(
-    format: HalfFormat,
-    src: &Operand,
-    encoding: Encoding,
-) -> Result<Vop3Src, &'static str> {
-    if let Operand::InlineFloat(bits) = src {
-        let value =
-            Real::from_f64(f64::from(f32::from_bits(*bits))).map_err(|_| "invalid float")?;
-        let bits = FloatFormat::from(format)
-            .encode(&value)
-            .ok_or("invalid inline float")?;
-        return Ok(Vop3Src::Inline(bits as u32));
-    }
-
-    if matches!(encoding, Encoding::E32) {
-        return first_source(src).map(vop3_from_src0);
-    }
-
-    if let Some(bits) = word(src).filter(|&bits| is_inline_half(bits, format.into())) {
-        return Ok(Vop3Src::Inline(bits));
-    }
-
-    vop3_src(src).ok_or("expected a register or inline packed constant")
-}
-
-fn is_inline_half(bits: u32, format: FloatFormat) -> bool {
-    bits <= u16::MAX as u32
-        && format
-            .decode(u64::from(bits))
-            .is_some_and(|v| matches!(v.abs(), 0.5 | 1.0 | 2.0 | 4.0))
 }
 
 #[cfg(test)]
@@ -150,7 +109,8 @@ mod tests {
             let raw = Operand::Imm(bits.into());
 
             for operand in [one, raw] {
-                let src = packed_source(format, &operand, Encoding::E64).unwrap();
+                let src =
+                    vector_source(&operand, InlineFormat::Packed(format), Encoding::E64).unwrap();
                 assert_eq!(src, Vop3Src::Inline(bits));
             }
         }

@@ -5,6 +5,7 @@ pub mod frontend;
 mod analysis;
 mod error;
 mod eval;
+mod inline;
 mod ir;
 mod launch;
 mod lower;

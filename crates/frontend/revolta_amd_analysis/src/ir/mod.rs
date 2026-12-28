@@ -68,8 +68,7 @@ pub enum MfmaSrcC<const N: usize = 4> {
     Inline(u32),
 }
 
-/// A VOP3 source: a VGPR, an SGPR, or an inline integer constant whose 32 bits are the
-/// operand, so in an f32 slot `1` is a denormal (LLVM 21.1.8's `printImmediate32`).
+/// An inline source holds the encoded bits, so `1` in an f32 slot is a denormal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Vop3Src {
     Vgpr(Vgpr),

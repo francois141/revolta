@@ -26,6 +26,10 @@ dot_float:
 	v_dot2_f32_f16 v4, v4, v6, 0
 	v_dot2_f32_bf16 v5, v5, v7, 0
 	global_store_dwordx2 v0, v[4:5], s[2:3] offset:24
+
+	v_dot2_f32_f16 v4, 0x3118, 1.0, 0
+	v_dot2_f32_bf16 v5, 0.15915494, 1.0, 0
+	global_store_dwordx2 v0, v[4:5], s[2:3] offset:32
 	s_endpgm
 
 	.section .rodata,"a",@progbits

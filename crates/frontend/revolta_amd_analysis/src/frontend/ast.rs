@@ -48,9 +48,9 @@ pub enum Operand {
         first: u32,
         last: u32,
     },
-    /// An integer literal; the negative inline constants -1 to -16 are written signed.
+    /// An integer literal before the instruction determines its width.
     Imm(i64),
-    /// One of the inline float constants ±0.5, ±1.0, ±2.0 and ±4.0, as its f32 bits.
+    /// An inline float as its f32 bits.
     InlineFloat(u32),
     /// A floating-point source with its sign negated.
     Neg(Box<Operand>),
