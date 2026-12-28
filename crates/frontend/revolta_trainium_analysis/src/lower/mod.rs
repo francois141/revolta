@@ -793,12 +793,28 @@ fn lower_instruction(
         "nc_matmul" => {
             // `tile_position` and `tile_size` place the matmul on part of the Tensor engine's
             // array, which does not change its product.
-            let ([dst, stationary, moving], [accumulate, is_transpose, _, _]) =
-                operands_with_optional(
-                    instruction,
-                    &["dst", "stationary", "moving"],
-                    &["accumulate", "is_transpose", "tile_position", "tile_size"],
-                )?;
+            let (
+                [dst, stationary, moving],
+                [
+                    accumulate,
+                    is_transpose,
+                    stationary_zero_one,
+                    moving_zero_one,
+                    _,
+                    _,
+                ],
+            ) = operands_with_optional(
+                instruction,
+                &["dst", "stationary", "moving"],
+                &[
+                    "accumulate",
+                    "is_transpose",
+                    "is_stationary_onezero",
+                    "is_moving_onezero",
+                    "tile_position",
+                    "tile_size",
+                ],
+            )?;
             let pass = match is_transpose {
                 None | Some(Operand::Bool(false)) => MatmulPass::Multiply,
                 Some(Operand::Bool(true)) => MatmulPass::Transpose,
@@ -837,12 +853,24 @@ fn lower_instruction(
             if dst.flattened()? != [rows, columns] {
                 result_shape(&dst, Shape(vec![rows, columns]))?;
             }
+            let mut zero_one = Vec::new();
+            for (promise, keyword, operand) in [
+                (stationary_zero_one, "is_stationary_onezero", &stationary),
+                (moving_zero_one, "is_moving_onezero", &moving),
+            ] {
+                match promise {
+                    None | Some(Operand::None) | Some(Operand::Bool(false)) => {}
+                    Some(Operand::Bool(true)) => zero_one.push(operand.region.clone()),
+                    Some(_) => return Err(StatementError::NotABool { keyword }),
+                }
+            }
             Ok(LoweredInstr::Matmul {
                 dst: dst.region,
                 stationary: stationary.region,
                 moving: moving.region,
                 accumulation,
                 pass,
+                zero_one,
             })
         }
 

@@ -413,9 +413,13 @@ impl<'a> Interpreter<'a> {
                 moving,
                 accumulation,
                 pass,
+                zero_one,
             } => {
                 if *pass == MatmulPass::Transpose {
                     self.identity(instr, moving)?;
+                }
+                for region in zero_one {
+                    self.zero_one(instr, region)?;
                 }
                 self.matmul(instr, dst, [stationary, moving], *accumulation, &mut writes)?
             }
@@ -983,6 +987,26 @@ impl<'a> Interpreter<'a> {
             };
             if !holds {
                 return Err(EvalError::NotIdentity {
+                    instr,
+                    tensor: self.tensors[region.tensor].name().to_owned(),
+                    index: region.tile_index(p, f),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn zero_one(&mut self, instr: InstrId, region: &TensorRegion) -> Result<(), EvalError> {
+        let [zero, one] = [0, 1].map(Real::from_i64);
+        for [p, f] in elements(region) {
+            let value = self.read(instr, region, [p, f])?;
+            let holds = match self.arena.node(value) {
+                ExprNode::IntConst(value) => matches!(value, 0 | 1),
+                ExprNode::RealConst(value) => *value == zero || *value == one,
+                _ => false,
+            };
+            if !holds {
+                return Err(EvalError::NotZeroOne {
                     instr,
                     tensor: self.tensors[region.tensor].name().to_owned(),
                     index: region.tile_index(p, f),

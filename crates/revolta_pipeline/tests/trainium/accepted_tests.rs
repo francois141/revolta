@@ -1052,3 +1052,46 @@ fn the_indirect_kernel_parses_lowers_and_runs_as_expected() {
     };
     common::trainium::fixture_check("success/indirect", &[], &call);
 }
+
+// Test that a matmul whose stationary operand is promised to hold only 0s and 1s checks the
+// promise, and otherwise gives the values nki 0.8.1's `nki.simulate` gives.
+#[test]
+fn a_zero_one_matmul_checks_its_promise() {
+    let path = common::trainium::fixtures_dir().join("success/onezero_matmul.py");
+    let run = |s: &[u64]| {
+        let call = KernelCall {
+            contents: &[("mask", &[1, 0, 0, 0, 0, 1]), ("s", s)],
+            ..KernelCall::new(&[("x", &[2, 3]), ("mask", &[2, 3]), ("s", &[2, 2])])
+        };
+        let kernel = common::trainium::tracer()
+            .trace(&path, &[], "kernel", &call)
+            .unwrap();
+        evaluate(&revolta_trainium_analysis::lower_kernel(&kernel).unwrap())
+    };
+
+    let outputs = run(&[1, 0, 1, 1])
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+    let (_, elements) = &outputs.outputs[0];
+    let actual: Vec<_> = elements
+        .iter()
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            "(x[3] + 7.5)",
+            "(x[4] + x[1])",
+            "(7.5 + x[2])",
+            "x[3]",
+            "x[4]",
+            "7.5",
+        ]
+    );
+
+    assert!(matches!(
+        run(&[2, 0, 1, 1]),
+        Err(EvalError::NotZeroOne { tensor, .. }) if tensor.contains("stationary")
+    ));
+}

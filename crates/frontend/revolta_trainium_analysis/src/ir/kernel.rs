@@ -334,6 +334,7 @@ impl fmt::Display for LoweredKernel {
                     moving,
                     accumulation,
                     pass,
+                    zero_one,
                 } => {
                     let accumulate = match accumulation {
                         Accumulation::FirstOverwrites => "",
@@ -344,9 +345,13 @@ impl fmt::Display for LoweredKernel {
                         MatmulPass::Multiply => "",
                         MatmulPass::Transpose => ", is_transpose=True",
                     };
+                    let zero_one: String = zero_one
+                        .iter()
+                        .map(|operand| format!(", zero_one={}", region(operand)))
+                        .collect();
                     write!(
                         f,
-                        "  {} = matmul({}, {}{accumulate}{transpose})",
+                        "  {} = matmul({}, {}{accumulate}{transpose}{zero_one})",
                         region(dst),
                         region(stationary),
                         region(moving)

@@ -78,6 +78,14 @@ pub enum EvalError {
         index: Index,
     },
 
+    /// A matmul operand that `is_stationary_onezero` or `is_moving_onezero` promises holds
+    /// only 0s and 1s, but holds another or a symbolic value.
+    NotZeroOne {
+        instr: InstrId,
+        tensor: String,
+        index: Index,
+    },
+
     /// Elements of a tensor the kernel allocates and returns that nothing wrote, from
     /// `first` on in row-major order.
     UnwrittenOutput {
@@ -104,6 +112,7 @@ impl EvalError {
             | Self::ScatteredTwice { instr, .. }
             | Self::IndirectReadings { instr, .. }
             | Self::NotIdentity { instr, .. }
+            | Self::NotZeroOne { instr, .. }
             | Self::RegisterValue { instr, .. }
             | Self::NotConcrete { instr, .. }
             | Self::ElementCountOverflow { instr, .. } => Some(*instr),
@@ -174,6 +183,16 @@ impl fmt::Display for EvalError {
                 f,
                 "instruction {}: a transpose's moving operand `{tensor}` is not the identity at \
                  {index}",
+                instr.0
+            ),
+            Self::NotZeroOne {
+                instr,
+                tensor,
+                index,
+            } => write!(
+                f,
+                "instruction {}: matmul operand `{tensor}` is promised to hold only 0s and 1s, \
+                 not its element at {index}",
                 instr.0
             ),
             Self::RegisterValue {

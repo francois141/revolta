@@ -201,6 +201,9 @@ pub enum LoweredInstr {
         moving: TensorRegion,
         accumulation: Accumulation,
         pass: MatmulPass,
+        /// The operands `is_stationary_onezero` or `is_moving_onezero` promise hold only 0s
+        /// and 1s, which the run checks.
+        zero_one: Vec<TensorRegion>,
     },
     /// `dst[c, m, a] = data[a, m, c]`: the ends of a `[A, M, C]` region swapped, its middle
     /// dimensions (`middle` elements, flattened row-major) kept in place; a matrix's `middle`
