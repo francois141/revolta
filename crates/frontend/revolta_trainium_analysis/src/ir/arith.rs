@@ -71,6 +71,35 @@ impl IntegerOp {
     }
 }
 
+/// The logical operations of `nki.language`: each operand true where nonzero, the result 1
+/// or 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogicalOp {
+    And,
+    Or,
+    Xor,
+}
+
+impl LogicalOp {
+    pub const ALL: [Self; 3] = [Self::And, Self::Or, Self::Xor];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::And => "logical_and",
+            Self::Or => "logical_or",
+            Self::Xor => "logical_xor",
+        }
+    }
+
+    pub fn holds(self, a: bool, b: bool) -> bool {
+        match self {
+            Self::And => a && b,
+            Self::Or => a || b,
+            Self::Xor => a != b,
+        }
+    }
+}
+
 /// An op of an elementwise instruction. Only an `ArithOp` can also fold a reduction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElementOp {
@@ -78,6 +107,8 @@ pub enum ElementOp {
     /// 1 where the comparison holds, else 0.
     Compare(Comparison),
     Integer(IntegerOp),
+    /// 1 where the logical op holds of the operands' truth, else 0.
+    Logical(LogicalOp),
 }
 
 impl ElementOp {
@@ -87,6 +118,7 @@ impl ElementOp {
             Self::Arith(op) => op.name(),
             Self::Compare(comparison) => comparison.name(),
             Self::Integer(op) => op.name(),
+            Self::Logical(op) => op.name(),
         }
     }
 }

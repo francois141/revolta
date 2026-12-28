@@ -15,9 +15,9 @@ use crate::frontend::ast::{
 };
 use crate::ir::{
     Accumulation, ActivationFunc, ArithOp, Comparison, Copied, CopySource, Descriptors,
-    DynamicRows, ElementOp, Index, Initial, IntegerOp, Layout, LoweredInstr, LoweredKernel,
-    MatmulPass, Memory, Mover, Order, OutOfBounds, Reduction, RowBase, ScalarOperand, ScalarStep,
-    Selection, Shape, Sign, Tensor, TensorId, TensorRegion,
+    DynamicRows, ElementOp, Index, Initial, IntegerOp, Layout, LogicalOp, LoweredInstr,
+    LoweredKernel, MatmulPass, Memory, Mover, Order, OutOfBounds, Reduction, RowBase,
+    ScalarOperand, ScalarStep, Selection, Shape, Sign, Tensor, TensorId, TensorRegion,
 };
 
 pub use error::{LowerError, PatternProblem, StatementError};
@@ -1175,6 +1175,12 @@ fn element_op(operand: &Operand) -> Result<ElementOp, StatementError> {
         .find(|op| Some(op.name()) == language_member(operand));
     if let Some(op) = integer {
         return Ok(ElementOp::Integer(op));
+    }
+    let logical = LogicalOp::ALL
+        .into_iter()
+        .find(|op| Some(op.name()) == language_member(operand));
+    if let Some(op) = logical {
+        return Ok(ElementOp::Logical(op));
     }
     comparison(operand)
         .map(ElementOp::Compare)

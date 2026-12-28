@@ -13,7 +13,7 @@ pub use crate::frontend::ast::{
     CoreId, LoopId, LoopIteration, LoopKind, NoReorderId, Origin, Reordering, RowBase,
 };
 pub use activation::ActivationFunc;
-pub use arith::{ArithOp, ElementOp, IntegerOp};
+pub use arith::{ArithOp, ElementOp, IntegerOp, LogicalOp};
 pub use compare::Comparison;
 pub use instr::{
     Accumulation, Copied, CopySource, Descriptors, DynamicRows, InstrId, LoweredInstr, MatmulPass,

@@ -448,6 +448,36 @@ fn a_register_store_of_a_loop_value_stores_each_iteration_value() {
     assert_eq!(actual, expected);
 }
 
+// Test the logical ops, each operand true where nonzero and the result 1 or 0.
+#[test]
+fn logical_ops_give_one_or_zero_of_their_operands_truth() {
+    let path = common::trainium::fixtures_dir().join("success/logical_ops.py");
+    let call = KernelCall::new(&[("x", &[1, 1]), ("y", &[1, 1])]);
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let lowered = revolta_trainium_analysis::lower_kernel(&kernel).unwrap();
+    let outputs = evaluate(&lowered)
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+
+    let actual: Vec<_> = outputs
+        .outputs
+        .iter()
+        .flat_map(|(_, elements)| elements)
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            "((x[0] != 0) ? ((y[0] != 0) ? 1 : 0) : 0)",
+            "((x[0] != 0) ? 1 : ((y[0] != 0) ? 1 : 0))",
+            "((x[0] != 0) ? ((y[0] != 0) ? 0 : 1) : ((y[0] != 0) ? 1 : 0))",
+        ]
+    );
+}
+
 // Test that a `double_row` matmul adds the products of its partitions and of both its rows, and
 // that `dma_compute` adds its two sources.
 #[test]

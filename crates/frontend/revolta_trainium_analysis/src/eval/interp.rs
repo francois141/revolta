@@ -11,8 +11,8 @@ use revolta_expr::symbolic_full::{ExprArena, ExprId, ExprNode, Real, Signedness,
 
 use crate::ir::{
     Accumulation, ActivationFunc, ArithOp, Comparison, Copied, CopySource, DynamicRows, ElementOp,
-    Index, InstrId, IntegerOp, LoweredInstr, LoweredKernel, MatmulPass, Order, OutOfBounds,
-    Reduction, RowBase, ScalarOperand, Shape, Sign, TensorId, TensorRegion,
+    Index, InstrId, IntegerOp, LogicalOp, LoweredInstr, LoweredKernel, MatmulPass, Order,
+    OutOfBounds, Reduction, RowBase, ScalarOperand, Shape, Sign, TensorId, TensorRegion,
 };
 
 use super::EvalError;
@@ -833,7 +833,28 @@ impl<'a> Interpreter<'a> {
                 self.arena.select(Type::Real, holds, one, zero)
             }
             ElementOp::Integer(op) => self.integer(op, a, b),
+            ElementOp::Logical(op) => self.logical(op, a, b),
         }
+    }
+
+    fn logical(&mut self, op: LogicalOp, a: ExprId, b: ExprId) -> ExprId {
+        let [zero, one] = [0, 1].map(|bit| self.arena.int(bit));
+        if let (Some(a), Some(b)) = (self.arena.as_f64(a), self.arena.as_f64(b)) {
+            return if op.holds(a != 0.0, b != 0.0) {
+                one
+            } else {
+                zero
+            };
+        }
+
+        let [a, b] = [a, b].map(|value| self.arena.ne(Type::Real, value, zero));
+        let b_holds = self.arena.select(Type::Real, b, one, zero);
+        let [when_a, otherwise] = match op {
+            LogicalOp::And => [b_holds, zero],
+            LogicalOp::Or => [one, b_holds],
+            LogicalOp::Xor => [self.arena.select(Type::Real, b, zero, one), b_holds],
+        };
+        self.arena.select(Type::Real, a, when_a, otherwise)
     }
 
     fn integer(&mut self, op: IntegerOp, a: ExprId, b: ExprId) -> ExprId {
