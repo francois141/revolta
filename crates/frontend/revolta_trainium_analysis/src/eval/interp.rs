@@ -1021,7 +1021,7 @@ impl<'a> Interpreter<'a> {
         let [zero, one] = [0, 1].map(Real::from_i64);
         for [p, f] in elements(region) {
             let value = self.read(instr, region, [p, f])?;
-            let holds = match self.arena.node(value) {
+            let holds = match self.arena.value_node(value) {
                 ExprNode::IntConst(value) => matches!(value, 0 | 1),
                 ExprNode::RealConst(value) => *value == zero || *value == one,
                 _ => false,
