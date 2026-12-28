@@ -155,6 +155,25 @@ def _buffer(buffer):
     return ON_CHIP[buffer]
 
 
+def shared_constant(constant):
+    """A shared HBM tensor holding `constant`, a NumPy array or the path of a `.npy` file."""
+    import numpy
+
+    array = (
+        numpy.load(constant) if isinstance(constant, str) else numpy.asarray(constant)
+    )
+    dtype = array.dtype.name
+    if dtype not in _trace.ELEMENT_BYTES:
+        raise Unsupported(f"`nl.shared_constant` of dtype `{dtype}` is not supported")
+    values = array.astype(numpy.float64).ravel()
+    if not numpy.isfinite(values).all():
+        raise Unsupported(
+            "`nl.shared_constant` with a non-finite element is not supported"
+        )
+    shape = array.shape if array.ndim else (1,)
+    return declare_hbm(shape, dtype, "shared_constant", constant=values.tolist())
+
+
 def ds(start, size):
     start = non_negative(start, "`nl.ds`'s start")
     size = non_negative(size, "`nl.ds`'s size")
@@ -199,8 +218,12 @@ def static_range(*args):
 
 def fori_loop(lower, upper, body_fun, step=1, unroll=None):
     """Traces `body_fun` once, as NKI does, and runs what it emitted at each iteration value."""
-    if not all(is_int(bound) or isinstance(bound, _trace.Register) for bound in (lower, upper)):
-        raise Unsupported(f"`nl.fori_loop` from {lower!r} to {upper!r} is not supported")
+    if not all(
+        is_int(bound) or isinstance(bound, _trace.Register) for bound in (lower, upper)
+    ):
+        raise Unsupported(
+            f"`nl.fori_loop` from {lower!r} to {upper!r} is not supported"
+        )
     if not is_int(step) or step <= 0:
         raise KernelError(
             f"`nl.fori_loop`'s step must be a positive integer, not {step!r}"

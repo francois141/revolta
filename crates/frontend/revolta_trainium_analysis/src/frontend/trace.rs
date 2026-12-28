@@ -354,6 +354,8 @@ struct WireHbm {
     shape: Vec<u64>,
     dtype: WireDtype,
     sharing: WireSharing,
+    #[serde(default)]
+    constant: Option<Vec<f64>>,
 }
 
 #[derive(Deserialize)]
@@ -565,6 +567,11 @@ impl WireStatement {
                     WireSharing::Shared(allocation) => HbmSharing::Shared { allocation },
                     WireSharing::Private(()) => HbmSharing::Private,
                 },
+                constant: tensor
+                    .constant
+                    .map(|values| values.into_iter().map(Scalar::new).collect::<Option<_>>())
+                    .map(|values| values.ok_or_else(|| "a constant element is NaN".to_string()))
+                    .transpose()?,
             }),
             Self::Instruction(instruction) => Statement::Instruction(Instruction {
                 opcode: instruction.opcode,

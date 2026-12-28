@@ -67,6 +67,12 @@ impl<'a> TensorState<'a> {
                 let value = contents[self.tensor.shape.offset(index) as usize];
                 Ok(arena.real(Real::from_i64(value)))
             }
+            Initial::Constants(values) => {
+                let value = values[self.tensor.shape.offset(index) as usize];
+                Ok(arena
+                    .float_from_f64(value.get())
+                    .expect("a constant element is a number"))
+            }
             Initial::Uninitialized => Err(EvalError::UninitializedRead {
                 instr,
                 tensor: self.tensor.name.clone(),

@@ -94,7 +94,11 @@ pub fn lower_kernel(kernel: &Kernel) -> Result<LoweredKernel, LowerError> {
             Statement::DeclareHbm(tensor) => {
                 let shape = Shape(tensor.shape.iter().map(|extent| extent.get()).collect());
                 let name = tensor.name.clone();
-                scope.add(name, Memory::Hbm, shape, Initial::Uninitialized, None, None);
+                let initial = match &tensor.constant {
+                    None => Initial::Uninitialized,
+                    Some(values) => Initial::Constants(values.clone()),
+                };
+                scope.add(name, Memory::Hbm, shape, initial, None, None);
             }
             Statement::Instruction(instruction) => {
                 instructions.push(lower_instruction(instruction, &scope).map_err(at)?);
@@ -1837,7 +1841,7 @@ impl Scope {
             return Err(LowerError::ReturnsUnallocated(name.clone()));
         }
         match entry.initial {
-            Initial::Argument | Initial::Integers(_) => Ok(None),
+            Initial::Argument | Initial::Integers(_) | Initial::Constants(_) => Ok(None),
             Initial::Uninitialized => Ok(Some(id)),
         }
     }

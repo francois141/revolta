@@ -5,6 +5,8 @@ use std::fmt;
 
 use id_collections::id_type;
 
+use crate::frontend::ast::Scalar;
+
 pub use crate::frontend::ast::Address;
 use crate::frontend::ast::LoopId;
 
@@ -33,6 +35,8 @@ pub enum Initial {
     Argument,
     /// A kernel argument whose elements the call gives, row-major: an index tensor's.
     Integers(Vec<i64>),
+    /// An `nl.shared_constant`'s elements, row-major.
+    Constants(Vec<Scalar>),
     /// A tile's or a kernel-allocated HBM tensor's: nothing, so reading one is an error.
     Uninitialized,
 }

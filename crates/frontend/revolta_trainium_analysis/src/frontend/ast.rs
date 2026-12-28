@@ -86,6 +86,8 @@ pub struct HbmDecl {
     pub shape: Vec<NonZeroU64>,
     pub dtype: Dtype,
     pub sharing: HbmSharing,
+    /// `nl.shared_constant`'s elements, row-major.
+    pub constant: Option<Vec<Scalar>>,
 }
 
 /// Whether the cores running a kernel see one HBM tensor or have one each.
@@ -481,10 +483,15 @@ impl fmt::Display for Statement {
 
             Self::DeclareHbm(tensor) => write!(
                 f,
-                "{}: shared_hbm[{}] of {}",
+                "{}: shared_hbm[{}] of {}{}",
                 tensor.name,
                 extents(&tensor.shape),
-                tensor.dtype
+                tensor.dtype,
+                if tensor.constant.is_some() {
+                    " constant"
+                } else {
+                    ""
+                }
             ),
 
             Self::Instruction(instruction) => {

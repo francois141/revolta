@@ -1213,7 +1213,10 @@ def _results(opcode, operands):
     if opcode == "tensor_scalar":
         values = integers(operands.get("data"))
         values = _scalar_step(
-            values, operands.get("op0"), operands.get("operand0"), operands.get("reverse0")
+            values,
+            operands.get("op0"),
+            operands.get("operand0"),
+            operands.get("reverse0"),
         )
         if operands.get("op1") is not None:
             values = _scalar_step(
@@ -1244,7 +1247,9 @@ def load_register(src):
         raise Unsupported(
             "a register loaded from an element whose integer the trace does not know"
         )
-    TRACE.instruction("register_load", {"src": src.wire(), "value": operand("value", values[0])})
+    TRACE.instruction(
+        "register_load", {"src": src.wire(), "value": operand("value", values[0])}
+    )
     return values[0]
 
 
@@ -1340,20 +1345,20 @@ def extents(shape, what):
     return result
 
 
-def declare_hbm(shape, dtype, name=None, shared=True):
-    """An HBM tensor; every core sees one `shared` tensor, told apart by its `name`."""
+def declare_hbm(shape, dtype, name=None, shared=True, constant=None):
+    """An HBM tensor; every core sees one `shared` tensor, told apart by its `name`.
+    A `constant` (its elements, row-major) gives the tensor its contents."""
     shape = extents(shape, "an HBM tensor")
     tensor = Tensor(tensor_name(name), shape, "hbm", dtype)
-    TRACE.body.append(
-        {
-            "declare_hbm": {
-                "name": tensor.name,
-                "shape": shape,
-                "dtype": wire_dtype(dtype),
-                "sharing": {"shared": name or ""} if shared else {"private": None},
-            }
-        }
-    )
+    declaration = {
+        "name": tensor.name,
+        "shape": shape,
+        "dtype": wire_dtype(dtype),
+        "sharing": {"shared": name or ""} if shared else {"private": None},
+    }
+    if constant is not None:
+        declaration["constant"] = constant
+    TRACE.body.append({"declare_hbm": declaration})
     return tensor
 
 

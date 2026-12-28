@@ -502,6 +502,27 @@ fn signed_contents_give_their_values() {
     assert_eq!(actual, ["-3", "4"]);
 }
 
+// Test that `nl.shared_constant` gives an HBM tensor its elements.
+#[test]
+fn shared_constants_hold_their_elements() {
+    let path = common::trainium::fixtures_dir().join("success/shared_constant.py");
+    let call = KernelCall::new(&[("x", &[1, 2])]);
+    let kernel = common::trainium::tracer()
+        .trace(&path, &[], "kernel", &call)
+        .unwrap();
+    let outputs = evaluate(&revolta_trainium_analysis::lower_kernel(&kernel).unwrap())
+        .unwrap()
+        .lower(revolta_expr::Lowering::Folded)
+        .unwrap();
+
+    let (_, elements) = &outputs.outputs[0];
+    let actual: Vec<_> = elements
+        .iter()
+        .map(|&(_, value)| outputs.arena.display_expr(value).to_string())
+        .collect();
+    assert_eq!(actual, ["(x[0] + 1.5)", "(x[1] + -2)"]);
+}
+
 // Test that a `double_row` matmul adds the products of its partitions and of both its rows, and
 // that `dma_compute` adds its two sources.
 #[test]

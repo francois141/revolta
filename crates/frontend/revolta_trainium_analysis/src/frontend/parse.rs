@@ -2229,6 +2229,7 @@ fn declaration(
             sharing: HbmSharing::Shared {
                 allocation: name.0.clone(),
             },
+            constant: None,
         }));
         return Ok(name);
     }
