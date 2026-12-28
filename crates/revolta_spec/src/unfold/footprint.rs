@@ -1,10 +1,10 @@
 //! Which elements of each output the kernel must write, decided without building values.
 
-use crate::core::{SpecExpr, TensorName};
-use crate::error::{Context, SpecError};
+use crate::core::{Bindings, SpecExpr, TensorName};
+use crate::error::SpecError;
 use crate::instantiate::Instance;
 
-use super::evaluator::Bindings;
+use super::at_element;
 use super::integers::Integers;
 
 /// The flat indices each output writes: every element of its shape but those whose value
@@ -20,11 +20,9 @@ pub fn footprint(instance: &Instance) -> Result<Vec<(TensorName, Vec<u64>)>, Spe
         let mut written = Vec::new();
         for (flat, index) in shape.indices().enumerate() {
             let bindings = definition.bindings(&index);
-            let within = |e: SpecError| {
-                let (tensor, index) = (tensor.clone(), index.clone());
-                e.within(Context::Element { tensor, index })
-            };
-            if writes(&mut integers, &definition.body, &bindings).map_err(within)? {
+            let written_here = writes(&mut integers, &definition.body, &bindings)
+                .map_err(|e| at_element(e, tensor, &index))?;
+            if written_here {
                 written.push(flat as u64);
             }
         }

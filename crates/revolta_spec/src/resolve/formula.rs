@@ -61,35 +61,26 @@ impl ElementDepths {
     }
 
     fn value(&self, expr: &SpecExpr) -> usize {
-        let below = match expr {
-            SpecExpr::Integer(index) => self.integer(index),
-            SpecExpr::Read { tensor, indices } => self.read(tensor, indices),
-            SpecExpr::Reduce(reduction) => self
-                .integer(&reduction.start)
-                .max(self.integer(&reduction.end))
-                .max(self.value(&reduction.body)),
-            _ => expr
-                .children()
-                .into_iter()
-                .map(|child| self.value(child))
-                .max()
-                .unwrap_or(0),
+        let definition = match expr {
+            SpecExpr::Read { tensor, .. } => self.definition(tensor),
+            _ => 0,
         };
-        below + 1
+        let integers = expr.integers().into_iter().map(|index| self.integer(index));
+        let values = expr.children().into_iter().map(|child| self.value(child));
+        1 + integers.chain(values).fold(definition, usize::max)
     }
 
     fn integer(&self, expr: &IndexExpr) -> usize {
-        let below = match expr {
-            IndexExpr::Int(_) | IndexExpr::Var(_) | IndexExpr::Dim(_) => 0,
-            IndexExpr::Read { tensor, indices } => self.read(tensor, indices),
-            IndexExpr::Binary(_, left, right) => self.integer(left).max(self.integer(right)),
+        let definition = match expr {
+            IndexExpr::Read { tensor, .. } => self.definition(tensor),
+            _ => 0,
         };
-        below + 1
+        let children = expr.children().into_iter().map(|child| self.integer(child));
+        1 + children.fold(definition, usize::max)
     }
 
-    fn read(&self, tensor: &TensorName, indices: &[IndexExpr]) -> usize {
-        let index = indices.iter().map(|i| self.integer(i)).max().unwrap_or(0);
-        let element = self.0.get(tensor).copied().unwrap_or(0);
-        element.max(index)
+    /// The depth of an element of `tensor`, 0 when it is declared rather than defined.
+    fn definition(&self, tensor: &TensorName) -> usize {
+        self.0.get(tensor).copied().unwrap_or(0)
     }
 }

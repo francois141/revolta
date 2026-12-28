@@ -15,17 +15,17 @@ use std::rc::Rc;
 use revolta_common::span::Span;
 
 use crate::core::{
-    Definition, DimName, ExtentCheck, Fresh, IndexExpr, ParamName, Role, Spec, SpecExpr,
-    TensorDecl, TensorName,
+    Definition, DimName, Fresh, IndexExpr, IndexVar, ParamName, Role, Spec, SpecExpr, TensorDecl,
+    TensorName,
 };
 use crate::error::{ErrorKind, NameKind, SpecError};
 use crate::syntax::ast::{DeclKind, Expr, Ident, Parameter, SpecAst, Statement, TensorShape};
 use crate::syntax::parse;
 
-use check::{Checker, Findings, agreed_extent, reserved};
+use check::{Checker, Findings, agreed_extent, bindable};
 use formula::{ElementDepths, Target, unwritten_decidable};
 use scope::{Definedness, FunctionDef, Globals, Origin, Symbol, TensorInfo, TensorKind};
-use shape::{Extent, broadcast, render};
+use shape::{Extent, broadcast, mismatch};
 use term::{Domain, Term};
 
 const PRELUDE: &str = include_str!("prelude.rvspec");
@@ -64,9 +64,16 @@ struct Resolver {
     fresh: Fresh,
     /// The tensors and spec functions read so far.
     reads: HashSet<String>,
-    extent_checks: Vec<ExtentCheck>,
     depths: ElementDepths,
     spec: Spec,
+}
+
+/// What a definition's body gives each element: a value in terms of one variable per axis.
+struct Formula {
+    vars: Vec<IndexVar>,
+    shape: Vec<Option<Extent>>,
+    domain: Domain,
+    body: SpecExpr,
 }
 
 impl Resolver {
@@ -83,31 +90,14 @@ impl Resolver {
             extent_checks,
         } = checker.finish();
         self.reads.extend(reads);
-        self.extent_checks.extend(extent_checks);
+        self.spec.extent_checks.extend(extent_checks);
         result
     }
 
     fn statement(&mut self, statement: &Statement) -> Result<(), SpecError> {
         match statement {
-            Statement::Dims(names) => {
-                for name in names {
-                    self.declare_name(name)?;
-                    let dim = DimName(name.name.clone());
-                    self.globals.insert(&name.name, Symbol::Dim(dim.clone()));
-                    self.spec.dims.push(dim);
-                }
-                Ok(())
-            }
-            Statement::Params(names) => {
-                for name in names {
-                    self.declare_name(name)?;
-                    let param = ParamName(name.name.clone());
-                    self.globals
-                        .insert(&name.name, Symbol::Param(param.clone()));
-                    self.spec.params.push(param);
-                }
-                Ok(())
-            }
+            Statement::Dims(names) => names.iter().try_for_each(|name| self.declare_dim(name)),
+            Statement::Params(names) => names.iter().try_for_each(|name| self.declare_param(name)),
             Statement::Declare { kind, tensors } => tensors
                 .iter()
                 .try_for_each(|tensor| self.declare_tensor(*kind, tensor)),
@@ -119,13 +109,27 @@ impl Resolver {
     /// Checks that `name` is new: not reserved, not in the prelude, not declared.
     fn declare_name(&self, name: &Ident) -> Result<(), SpecError> {
         bindable(name)?;
-        match self.globals.get(&name.name) {
-            Some(_) => {
-                let kind = ErrorKind::DuplicateName(name.name.clone());
-                Err(SpecError::at(name.span, kind))
-            }
-            None => Ok(()),
+        if self.globals.get(&name.name).is_some() {
+            return Err(duplicate(name));
         }
+        Ok(())
+    }
+
+    fn declare_dim(&mut self, name: &Ident) -> Result<(), SpecError> {
+        self.declare_name(name)?;
+        let dim = DimName(name.name.clone());
+        self.globals.insert(&name.name, Symbol::Dim(dim.clone()));
+        self.spec.dims.push(dim);
+        Ok(())
+    }
+
+    fn declare_param(&mut self, name: &Ident) -> Result<(), SpecError> {
+        self.declare_name(name)?;
+        let param = ParamName(name.name.clone());
+        self.globals
+            .insert(&name.name, Symbol::Param(param.clone()));
+        self.spec.params.push(param);
+        Ok(())
     }
 
     fn declare_tensor(&mut self, kind: DeclKind, tensor: &TensorShape) -> Result<(), SpecError> {
@@ -195,21 +199,28 @@ impl Resolver {
             Some(_) => Target::Output,
             None => Target::Intermediate,
         };
-        let (definition, shape, domain) = match vars {
-            Some(vars) => self.define_elements(name, vars, declared.as_deref(), body)?,
-            None => self.define_whole(name, declared.as_deref(), body)?,
+        let formula = match vars {
+            Some(vars) => self.element_formula(name, vars, declared.as_deref(), body)?,
+            None => self.whole_formula(declared.as_deref(), body)?,
         };
 
-        if !unwritten_decidable(&definition.body, target) {
+        if !unwritten_decidable(&formula.body, target) {
             let span = body.find_name(&["unwritten"]).unwrap_or(body.span);
             return Err(SpecError::at(span, ErrorKind::MisplacedUnwritten));
         }
+        let tensor = TensorName(name.name.clone());
         self.depths
-            .record(&definition.tensor, &definition.body)
+            .record(&tensor, &formula.body)
             .map_err(|kind| SpecError::at(body.span, kind))?;
-        self.spec.definitions.push(definition);
 
-        self.mark_defined(name, target, shape, domain);
+        let extent_expr = |extent: &Option<Extent>| extent.as_ref().map(|e| e.expr().clone());
+        self.spec.definitions.push(Definition {
+            tensor,
+            vars: formula.vars,
+            shape: formula.shape.iter().map(extent_expr).collect(),
+            body: formula.body,
+        });
+        self.mark_defined(name, target, formula.shape, formula.domain);
         Ok(())
     }
 
@@ -233,8 +244,7 @@ impl Resolver {
                     return Ok(Some(shape.expect("a declared output's shape is known")));
                 }
                 (TensorKind::Declared(Role::Output) | TensorKind::Intermediate, _) => {
-                    let kind = ErrorKind::DuplicateName(name.name.clone());
-                    return Err(SpecError::at(name.span, kind));
+                    return Err(duplicate(name));
                 }
             },
         };
@@ -272,21 +282,20 @@ impl Resolver {
 
     /// `name[vars] = body`: each variable ranges over the declared axis, or, for an
     /// intermediate, over the axis it is the whole subscript of, when there is one.
-    fn define_elements(
+    fn element_formula(
         &mut self,
         name: &Ident,
         vars: &[Ident],
         declared: Option<&[Extent]>,
         body: &Expr,
-    ) -> Result<(Definition, Vec<Option<Extent>>, Domain), SpecError> {
+    ) -> Result<Formula, SpecError> {
         if let Some(shape) = declared
             && shape.len() != vars.len()
         {
-            let (tensor, rank, found) = (TensorName(name.name.clone()), shape.len(), vars.len());
             let arity = ErrorKind::DefinitionArity {
-                tensor,
-                rank,
-                found,
+                tensor: TensorName(name.name.clone()),
+                rank: shape.len(),
+                found: vars.len(),
             };
             return Err(SpecError::at(name.span, arity));
         }
@@ -294,11 +303,7 @@ impl Resolver {
         distinct_bindable(&vars.iter().collect::<Vec<_>>())?;
         let (bound, term) = self.checked(|checker| checker.with_vars(vars, body))?;
         if term.rank() != 0 {
-            let (left, right) = ("[]".to_string(), render(&term.shape));
-            return Err(SpecError::at(
-                body.span,
-                ErrorKind::ShapeMismatch { left, right },
-            ));
+            return Err(mismatch(&[], &term.shape, body.span));
         }
 
         let shape = match declared {
@@ -312,51 +317,40 @@ impl Resolver {
                 .collect::<Result<Vec<_>, _>>()?,
         };
 
-        let definition = Definition {
-            tensor: TensorName(name.name.clone()),
+        Ok(Formula {
             vars: bound.vars,
-            shape: shape
-                .iter()
-                .map(|e| e.as_ref().map(|e| e.expr().clone()))
-                .collect(),
+            shape,
+            domain: term.domain,
             body: self.lower(&term, &[], body.span)?,
-        };
-        Ok((definition, shape, term.domain))
+        })
     }
 
     /// `name = body`: a whole tensor, its shape the body's, or a declared output's when
     /// the body broadcasts to it.
-    fn define_whole(
+    fn whole_formula(
         &mut self,
-        name: &Ident,
         declared: Option<&[Extent]>,
         body: &Expr,
-    ) -> Result<(Definition, Vec<Option<Extent>>, Domain), SpecError> {
+    ) -> Result<Formula, SpecError> {
         let term = self.checked(|checker| checker.term(body))?;
         let shape = match declared {
             None => term.shape.clone(),
             Some(declared) => match broadcast(declared, &term.shape) {
                 Some(shape) if shape.len() == declared.len() => declared.to_vec(),
-                _ => {
-                    let (left, right) = (render(declared), render(&term.shape));
-                    let mismatch = ErrorKind::ShapeMismatch { left, right };
-                    return Err(SpecError::at(body.span, mismatch));
-                }
+                _ => return Err(mismatch(declared, &term.shape, body.span)),
             },
         };
 
-        let vars: Vec<_> = (0..shape.len()).map(|_| self.fresh.var("i")).collect();
+        let vars: Vec<IndexVar> = (0..shape.len()).map(|_| self.fresh.var("i")).collect();
         let index: Vec<IndexExpr> = vars.iter().cloned().map(IndexExpr::Var).collect();
-        let body = self.lower(&term, &index[index.len() - term.rank()..], body.span)?;
+        let own_axes = &index[index.len() - term.rank()..];
 
-        let definition = Definition {
-            tensor: TensorName(name.name.clone()),
+        Ok(Formula {
             vars,
-            shape: shape.iter().map(|e| Some(e.expr().clone())).collect(),
-            body,
-        };
-        let shape = shape.into_iter().map(Some).collect();
-        Ok((definition, shape, term.domain))
+            shape: shape.into_iter().map(Some).collect(),
+            domain: term.domain,
+            body: self.lower(&term, own_axes, body.span)?,
+        })
     }
 
     fn lower(
@@ -371,7 +365,7 @@ impl Resolver {
 
     /// Checks the spec as a whole: it has an output, every output is defined, and every
     /// input, intermediate and spec function is read. Errors come in source order.
-    fn finish(mut self) -> Result<Spec, SpecError> {
+    fn finish(self) -> Result<Spec, SpecError> {
         if self.spec.outputs().next().is_none() {
             return Err(ErrorKind::NoOutputs.into());
         }
@@ -405,20 +399,12 @@ impl Resolver {
             }
         }
 
-        self.spec.extent_checks = std::mem::take(&mut self.extent_checks);
         Ok(self.spec)
     }
 }
 
-/// Checks that `name` does not mean something to the language itself.
-fn bindable(name: &Ident) -> Result<(), SpecError> {
-    match reserved(&name.name) {
-        true => {
-            let kind = ErrorKind::ReservedName(name.name.clone());
-            Err(SpecError::at(name.span, kind))
-        }
-        false => Ok(()),
-    }
+fn duplicate(name: &Ident) -> SpecError {
+    SpecError::at(name.span, ErrorKind::DuplicateName(name.name.clone()))
 }
 
 /// Checks that names bound together differ, and that none is reserved.
@@ -427,8 +413,7 @@ fn distinct_bindable(names: &[&Ident]) -> Result<(), SpecError> {
     for name in names {
         bindable(name)?;
         if !seen.insert(&name.name) {
-            let kind = ErrorKind::DuplicateName(name.name.clone());
-            return Err(SpecError::at(name.span, kind));
+            return Err(duplicate(name));
         }
     }
     Ok(())

@@ -3,11 +3,11 @@
 
 use std::collections::HashMap;
 
-use crate::core::{IndexExpr, Select, SpecExpr, TensorName};
+use crate::core::{Bindings, IndexExpr, Select, SpecExpr, TensorName};
 use crate::error::SpecError;
 use crate::instantiate::Instance;
 
-use super::evaluator::{Bindings, checked_offset, within_definition};
+use super::{outside_shape, within_definition};
 
 pub(super) struct Integers<'a> {
     instance: &'a Instance,
@@ -37,9 +37,10 @@ impl<'a> Integers<'a> {
             return Ok(None);
         };
 
-        match condition.op.holds(lhs, rhs) {
-            true => Ok(Some(&select.then)),
-            false => Ok(Some(&select.otherwise)),
+        if condition.op.holds(lhs, rhs) {
+            Ok(Some(&select.then))
+        } else {
+            Ok(Some(&select.otherwise))
         }
     }
 
@@ -80,8 +81,10 @@ impl<'a> Integers<'a> {
     fn element(&mut self, tensor: &TensorName, index: &[i64]) -> Result<i64, SpecError> {
         let instance = self.instance;
         if let Some(values) = instance.indices.get(tensor) {
-            let extents = instance.tensors[tensor].shape.extents();
-            let flat = checked_offset(tensor, index, extents)?;
+            let shape = &instance.tensors[tensor].shape;
+            let flat = shape
+                .flatten(index)
+                .ok_or_else(|| outside_shape(tensor, index, shape))?;
             return Ok(values[flat as usize]);
         }
 

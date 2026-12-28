@@ -154,12 +154,12 @@ impl Lexer<'_> {
                 ErrorKind::InvalidNumber(text.to_string()),
             )
         };
-        match is_float {
-            true => match text.parse::<f64>() {
-                Ok(value) if value.is_finite() => Ok(TokenKind::Float(value)),
-                _ => Err(invalid()),
-            },
-            false => text.parse().map(TokenKind::Int).map_err(|_| invalid()),
+        if !is_float {
+            return text.parse().map(TokenKind::Int).map_err(|_| invalid());
+        }
+        match text.parse::<f64>() {
+            Ok(value) if value.is_finite() => Ok(TokenKind::Float(value)),
+            _ => Err(invalid()),
         }
     }
 

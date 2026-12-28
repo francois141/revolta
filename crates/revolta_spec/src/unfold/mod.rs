@@ -10,7 +10,7 @@ use revolta_expr::FullOutputs;
 
 use crate::core::TensorName;
 use crate::error::{Context, ErrorKind, SpecError};
-use crate::instantiate::Instance;
+use crate::instantiate::{Instance, Shape};
 
 pub use footprint::footprint;
 
@@ -44,11 +44,9 @@ pub fn unfold(instance: &Instance, sample: Sample) -> Result<FullOutputs, SpecEr
                 break;
             }
 
-            let within = |e: SpecError| {
-                let (tensor, index) = (tensor.clone(), index.clone());
-                e.within(Context::Element { tensor, index })
-            };
-            let value = evaluator.element(tensor, &index).map_err(within)?;
+            let value = evaluator
+                .element(tensor, &index)
+                .map_err(|e| at_element(e, tensor, &index))?;
             if !evaluator.arena().is_undefined(value) {
                 elements.push((flat as u64, value));
             }
@@ -66,4 +64,46 @@ pub fn unfold(instance: &Instance, sample: Sample) -> Result<FullOutputs, SpecEr
     }
 
     Ok(FullOutputs { arena, outputs })
+}
+
+/// `error`, located at `tensor[index]` unless it is located already.
+fn at_element(error: SpecError, tensor: &TensorName, index: &[i64]) -> SpecError {
+    error.within(Context::Element {
+        tensor: tensor.clone(),
+        index: index.to_vec(),
+    })
+}
+
+/// The error of reading a declared tensor at an `index` outside its shape.
+fn outside_shape(tensor: &TensorName, index: &[i64], shape: &Shape) -> SpecError {
+    let extents = shape.extents().iter().copied().map(Some).collect();
+    out_of_bounds(tensor, index, extents)
+}
+
+/// Checks that `index` lies within a defined tensor's known extents.
+fn within_definition(
+    instance: &Instance,
+    tensor: &TensorName,
+    index: &[i64],
+) -> Result<(), SpecError> {
+    let extents = &instance.defined_extents[tensor];
+    let inside = index
+        .iter()
+        .zip(extents)
+        .all(|(&i, extent)| extent.is_none_or(|extent| u64::try_from(i).is_ok_and(|i| i < extent)));
+
+    if inside {
+        Ok(())
+    } else {
+        Err(out_of_bounds(tensor, index, extents.clone()))
+    }
+}
+
+fn out_of_bounds(tensor: &TensorName, index: &[i64], shape: Vec<Option<u64>>) -> SpecError {
+    ErrorKind::IndexOutOfBounds {
+        tensor: tensor.clone(),
+        index: index.to_vec(),
+        shape,
+    }
+    .into()
 }

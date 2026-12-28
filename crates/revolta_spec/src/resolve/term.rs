@@ -1,29 +1,28 @@
 //! Checked expressions: names resolved, shapes known, sugar not yet rewritten. A term
 //! denotes a whole tensor; `lower` turns it into the formula for one element.
 
-use crate::core::{
-    BinaryOp, Comparison, DimName, IndexExpr, IndexOp, IndexVar, ParamName, ReduceOp, TensorName,
-    UnaryOp,
-};
-
 use std::rc::Rc;
 
 use revolta_common::span::Span;
 
-use crate::error::{ErrorKind, SpecError};
+use crate::core::{
+    BinaryOp, Comparison, DimName, IndexExpr, IndexOp, IndexVar, ParamName, ReduceOp, TensorName,
+    UnaryOp,
+};
+use crate::error::SpecError;
 
-use super::shape::{Extent, broadcast, render};
+use super::shape::{Extent, broadcast, mismatch};
 
 /// Whether a term's elements are integers, usable in subscripts, or values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Domain {
+pub(super) enum Domain {
     Integer,
     Value,
 }
 
 /// Terms share their parts, so a function argument read many times is not copied.
 #[derive(Debug, Clone)]
-pub(crate) struct Term {
+pub(super) struct Term {
     pub kind: Rc<TermKind>,
     pub shape: Vec<Extent>,
     pub domain: Domain,
@@ -32,7 +31,7 @@ pub(crate) struct Term {
 }
 
 impl Term {
-    pub(crate) fn new(kind: TermKind, shape: Vec<Extent>, domain: Domain) -> Self {
+    pub(super) fn new(kind: TermKind, shape: Vec<Extent>, domain: Domain) -> Self {
         Self {
             depth: kind.depth(),
             kind: Rc::new(kind),
@@ -41,16 +40,20 @@ impl Term {
         }
     }
 
-    pub(crate) fn scalar(kind: TermKind, domain: Domain) -> Self {
+    pub(super) fn scalar(kind: TermKind, domain: Domain) -> Self {
         Self::new(kind, Vec::new(), domain)
     }
 
-    pub(crate) fn rank(&self) -> usize {
+    pub(super) fn int(value: i64) -> Self {
+        Self::scalar(TermKind::Int(value), Domain::Integer)
+    }
+
+    pub(super) fn rank(&self) -> usize {
         self.shape.len()
     }
 
     /// The integer extent this term is, when it is built from dims and integers alone.
-    pub(crate) fn as_extent(&self) -> Option<Extent> {
+    pub(super) fn as_extent(&self) -> Option<Extent> {
         let expr = match self.kind.as_ref() {
             TermKind::Int(value) => IndexExpr::Int(*value),
             TermKind::Dim(dim) => IndexExpr::Dim(dim.clone()),
@@ -66,7 +69,7 @@ impl Term {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum TermKind {
+pub(super) enum TermKind {
     Int(i64),
     Real(f64),
     Param(ParamName),
@@ -171,14 +174,14 @@ impl TermKind {
 /// What a subscript reads from: a named tensor, which may be read element by element
 /// before its whole shape is known, or any other term.
 #[derive(Debug, Clone)]
-pub(crate) enum SubscriptBase {
+pub(super) enum SubscriptBase {
     Tensor(TensorName),
     Term(Box<Term>),
 }
 
 /// One subscript, taking the base's next axis.
 #[derive(Debug, Clone)]
-pub(crate) enum Item {
+pub(super) enum Item {
     /// A scalar integer: the axis is fixed and dropped.
     At(Term),
     /// `start:start + extent`: the axis is kept, shifted.
@@ -220,10 +223,8 @@ pub(super) fn permute(base: Term, axes: Vec<usize>) -> Term {
 pub(super) fn broadcast_all(terms: &[&Term], span: Span) -> Result<Vec<Extent>, SpecError> {
     let mut shape: Vec<Extent> = Vec::new();
     for term in terms {
-        shape = broadcast(&shape, &term.shape).ok_or_else(|| {
-            let (left, right) = (render(&shape), render(&term.shape));
-            SpecError::at(span, ErrorKind::ShapeMismatch { left, right })
-        })?;
+        shape =
+            broadcast(&shape, &term.shape).ok_or_else(|| mismatch(&shape, &term.shape, span))?;
     }
     Ok(shape)
 }
@@ -252,18 +253,15 @@ pub(super) fn elementwise_integer(
 
 /// `left @ right`, as `torch.matmul` without broadcasting batch axes.
 pub(super) fn matmul(left: Term, right: Term, span: Span) -> Result<Term, SpecError> {
-    let mismatch = || {
-        let (left, right) = (render(&left.shape), render(&right.shape));
-        SpecError::at(span, ErrorKind::ShapeMismatch { left, right })
-    };
+    let mismatched = || mismatch(&left.shape, &right.shape, span);
     let (l, r) = (left.rank(), right.rank());
     if l == 0 || r == 0 {
-        return Err(mismatch());
+        return Err(mismatched());
     }
 
     let inner_right = if r == 1 { 0 } else { r - 2 };
     if left.shape[l - 1] != right.shape[inner_right] {
-        return Err(mismatch());
+        return Err(mismatched());
     }
 
     let shape = match (l, r) {
@@ -273,7 +271,7 @@ pub(super) fn matmul(left: Term, right: Term, span: Span) -> Result<Term, SpecEr
         _ if l == r && left.shape[..l - 2] == right.shape[..r - 2] => {
             [&left.shape[..l - 1], &right.shape[r - 1..]].concat()
         }
-        _ => return Err(mismatch()),
+        _ => return Err(mismatched()),
     };
 
     let kind = TermKind::MatMul(Box::new(left), Box::new(right));

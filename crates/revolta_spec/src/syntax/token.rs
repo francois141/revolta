@@ -42,7 +42,7 @@ pub enum TokenKind {
 
 impl TokenKind {
     /// Whether a line ending with this token continues on the next, as no statement
-    /// ends with an operator, `=` or `,`.
+    /// ends with an operator, `=`, `,`, `:` or `.`.
     pub fn expects_more(&self) -> bool {
         matches!(self, Self::Assign | Self::Comma | Self::Colon | Self::Dot)
             || self.is_binary_operator()

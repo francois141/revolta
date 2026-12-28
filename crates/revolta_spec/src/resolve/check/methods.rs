@@ -10,7 +10,7 @@ use crate::resolve::shape::Extent;
 use crate::resolve::term::{Term, TermKind, permute};
 
 use super::Checker;
-use super::calls::{arguments, axis, literal};
+use super::arguments::{Arguments, axis, literal, miscounted};
 
 impl Checker<'_> {
     /// `base.T`, the only attribute.
@@ -22,10 +22,8 @@ impl Checker<'_> {
 
         let base = self.term(base)?;
         if base.rank() != 2 {
-            return Err(SpecError::at(
-                name.span,
-                ErrorKind::TransposeRank(base.rank()),
-            ));
+            let kind = ErrorKind::TransposeRank(base.rank());
+            return Err(SpecError::at(name.span, kind));
         }
         Ok(permute(base, vec![1, 0]))
     }
@@ -38,7 +36,7 @@ impl Checker<'_> {
         args: &[Argument],
         span: Span,
     ) -> Result<Term, SpecError> {
-        let call = arguments(&name.name, args, &[])?;
+        let call = Arguments::sorted(&name.name, args, &[], span)?;
         let listed: Vec<&Expr> = match call.positional[..] {
             [single] => match &single.kind {
                 ExprKind::Tuple(items) => items.iter().collect(),
@@ -60,16 +58,8 @@ impl Checker<'_> {
     fn permute(&mut self, base: &Expr, listed: &[&Expr], span: Span) -> Result<Term, SpecError> {
         let base = self.term(base)?;
         if listed.len() != base.rank() {
-            let (function, expected) = ("permute".to_string(), Arity::Exactly(base.rank()));
-            let found = listed.len();
-            return Err(SpecError::at(
-                span,
-                ErrorKind::ArgumentCount {
-                    function,
-                    expected,
-                    found,
-                },
-            ));
+            let expected = Arity::Exactly(base.rank());
+            return Err(miscounted("permute", expected, listed.len(), span));
         }
 
         let axes = listed

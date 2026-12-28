@@ -248,6 +248,9 @@ impl fmt::Display for ErrorKind {
         match self {
             Self::UnexpectedChar(c) => write!(f, "unexpected character '{c}'"),
             Self::InvalidNumber(text) => write!(f, "invalid number '{text}'"),
+            Self::UnexpectedToken { expected, found } => {
+                write!(f, "expected {expected}, found {found}")
+            }
             Self::WrittenTooDeep => write!(f, "the expression nests too deeply"),
             Self::InlinedTooDeep => write!(
                 f,
@@ -270,9 +273,6 @@ impl fmt::Display for ErrorKind {
                 "checking visits more than {MAX_CHECKED_EXPRESSIONS} expressions, counting a \
                  function's body once per call"
             ),
-            Self::UnexpectedToken { expected, found } => {
-                write!(f, "expected {expected}, found {found}")
-            }
             Self::UnknownName(name) => write!(f, "'{name}' is not declared or defined"),
             Self::DuplicateName(name) => write!(f, "'{name}' is declared or defined twice"),
             Self::ReservedName(name) => {

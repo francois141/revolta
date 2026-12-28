@@ -1,7 +1,6 @@
-//! Bounds on a spec's size. Every stage recurses over expressions, and functions,
-//! reshapes and reductions can multiply a formula's size, so without these a short spec
-//! could exhaust the stack, the memory or the time of any stage. Each bound is several
-//! times what the specs in this repository need.
+//! Bounds on a spec's size. Functions, reshapes and reductions can multiply a formula, so
+//! without these a short spec could exhaust the stack, memory or time of any stage. Each
+//! bound is several times what the specs in this repository need.
 
 /// How deeply brackets and unary operators nest, as the parser recurses into them.
 pub const MAX_NESTING: usize = 64;

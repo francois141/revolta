@@ -30,6 +30,11 @@ name_type!(
     /// An input, index, output or intermediate tensor.
     TensorName
 );
+name_type!(
+    /// A symbolic scalar declared with `param`, matched to a kernel parameter by name.
+    ParamName
+);
+
 /// A variable ranging over one axis: a definition's subscript or a reduction's `for`.
 /// Each binding has its own `id`, so a name bound twice gives two variables; `name` is
 /// the name the spec writes, or a hint for a variable lowering introduces.
@@ -57,10 +62,8 @@ impl Fresh {
     }
 }
 
-name_type!(
-    /// A symbolic scalar declared with `param`, matched to a kernel parameter by name.
-    ParamName
-);
+/// The value of each index variable in scope.
+pub type Bindings = HashMap<IndexVar, i64>;
 
 /// What reading an input outside its shape means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +106,7 @@ pub struct Definition {
 
 impl Definition {
     /// Each variable bound to its position in `index`, one per axis.
-    pub fn bindings(&self, index: &[i64]) -> HashMap<IndexVar, i64> {
+    pub fn bindings(&self, index: &[i64]) -> Bindings {
         self.vars
             .iter()
             .cloned()
@@ -196,33 +199,7 @@ impl IndexOp {
         };
         value.ok_or(ErrorKind::IntegerOverflow)
     }
-}
 
-/// The quotient rounded toward negative infinity, as Python's `//`.
-fn floor_div(left: i64, right: i64) -> Option<i64> {
-    let quotient = left.checked_div(right)?;
-    let inexact = quotient.checked_mul(right)? != left;
-    match inexact && (left < 0) != (right < 0) {
-        true => quotient.checked_sub(1),
-        false => Some(quotient),
-    }
-}
-
-impl IndexExpr {
-    pub fn binary(op: IndexOp, left: Self, right: Self) -> Self {
-        Self::Binary(op, Box::new(left), Box::new(right))
-    }
-
-    pub fn children(&self) -> Vec<&IndexExpr> {
-        match self {
-            Self::Int(_) | Self::Var(_) | Self::Dim(_) => Vec::new(),
-            Self::Read { indices, .. } => indices.iter().collect(),
-            Self::Binary(_, left, right) => vec![left, right],
-        }
-    }
-}
-
-impl IndexOp {
     fn symbol(self) -> &'static str {
         match self {
             Self::Add => "+",
@@ -243,6 +220,46 @@ impl IndexOp {
     }
 }
 
+/// The quotient rounded toward negative infinity, as Python's `//`.
+fn floor_div(left: i64, right: i64) -> Option<i64> {
+    let quotient = left.checked_div(right)?;
+    let inexact = quotient.checked_mul(right)? != left;
+    if inexact && (left < 0) != (right < 0) {
+        quotient.checked_sub(1)
+    } else {
+        Some(quotient)
+    }
+}
+
+impl IndexExpr {
+    pub fn binary(op: IndexOp, left: Self, right: Self) -> Self {
+        Self::Binary(op, Box::new(left), Box::new(right))
+    }
+
+    pub fn children(&self) -> Vec<&IndexExpr> {
+        match self {
+            Self::Int(_) | Self::Var(_) | Self::Dim(_) => Vec::new(),
+            Self::Read { indices, .. } => indices.iter().collect(),
+            Self::Binary(_, left, right) => vec![left, right],
+        }
+    }
+
+    fn precedence(&self) -> u8 {
+        match self {
+            Self::Binary(op, ..) => op.precedence(),
+            Self::Int(_) | Self::Var(_) | Self::Dim(_) | Self::Read { .. } => u8::MAX,
+        }
+    }
+
+    fn grouped(&self, parenthesized: bool) -> String {
+        if parenthesized {
+            format!("({self})")
+        } else {
+            self.to_string()
+        }
+    }
+}
+
 impl fmt::Display for IndexExpr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -255,24 +272,9 @@ impl fmt::Display for IndexExpr {
             }
             Self::Binary(IndexOp::Max, left, right) => write!(f, "max({left}, {right})"),
             Self::Binary(op, left, right) => {
-                let needs_parens = |child: &Self, is_right: bool| match child {
-                    Self::Binary(inner, ..) => {
-                        inner.precedence() < op.precedence()
-                            || (is_right && inner.precedence() == op.precedence())
-                    }
-                    _ => false,
-                };
-                let wrap = |child: &Self, is_right: bool| match needs_parens(child, is_right) {
-                    true => format!("({child})"),
-                    false => child.to_string(),
-                };
-                write!(
-                    f,
-                    "{} {} {}",
-                    wrap(left, false),
-                    op.symbol(),
-                    wrap(right, true)
-                )
+                let left = left.grouped(left.precedence() < op.precedence());
+                let right = right.grouped(right.precedence() <= op.precedence());
+                write!(f, "{left} {} {right}", op.symbol())
             }
         }
     }

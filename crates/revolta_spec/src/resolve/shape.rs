@@ -4,42 +4,45 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use revolta_common::span::Span;
+
 use crate::core::{IndexExpr, IndexOp};
+use crate::error::{ErrorKind, SpecError};
 use crate::limits::MAX_EXTENT_TERMS;
 
 /// One axis's size, as written and in normal form.
 #[derive(Debug, Clone)]
-pub(crate) struct Extent {
+pub(super) struct Extent {
     expr: IndexExpr,
     normal: Polynomial,
 }
 
 impl Extent {
     /// `expr`'s extent, when it is built from dims and integers alone.
-    pub(crate) fn new(expr: IndexExpr) -> Option<Self> {
+    pub(super) fn new(expr: IndexExpr) -> Option<Self> {
         let normal = Polynomial::of(&expr)?;
         Some(Self { expr, normal })
     }
 
-    pub(crate) fn int(value: i64) -> Self {
+    pub(super) fn int(value: i64) -> Self {
         Self::new(IndexExpr::Int(value)).expect("an integer is an extent")
     }
 
-    pub(crate) fn expr(&self) -> &IndexExpr {
+    pub(super) fn expr(&self) -> &IndexExpr {
         &self.expr
     }
 
     /// The extent's value, when it involves no dim.
-    pub(crate) fn constant(&self) -> Option<i64> {
+    pub(super) fn constant(&self) -> Option<i64> {
         self.normal.constant()
     }
 
-    pub(crate) fn binary(op: IndexOp, left: &Self, right: &Self) -> Self {
+    pub(super) fn binary(op: IndexOp, left: &Self, right: &Self) -> Self {
         let expr = IndexExpr::binary(op, left.expr.clone(), right.expr.clone());
         Self::new(expr).expect("extents combine into an extent")
     }
 
-    pub(crate) fn product<'a>(extents: impl IntoIterator<Item = &'a Self>) -> Self {
+    pub(super) fn product<'a>(extents: impl IntoIterator<Item = &'a Self>) -> Self {
         extents
             .into_iter()
             .fold(Self::int(1), |acc, extent| match acc.normal.constant() {
@@ -61,18 +64,29 @@ impl fmt::Display for Extent {
     }
 }
 
+/// The error of two shapes that an operation needs to match.
+pub(super) fn mismatch(left: &[Extent], right: &[Extent], span: Span) -> SpecError {
+    let (left, right) = (render(left), render(right));
+    SpecError::at(span, ErrorKind::ShapeMismatch { left, right })
+}
+
 /// A shape's rendering in errors, as `[M, N]`.
-pub(crate) fn render(shape: &[Extent]) -> String {
+fn render(shape: &[Extent]) -> String {
     let extents: Vec<String> = shape.iter().map(Extent::to_string).collect();
     format!("[{}]", extents.join(", "))
 }
 
 /// The shape of `a op b` for an elementwise `op`: the longer shape, when the shorter one
 /// equals its trailing axes. Axes of size 1 are never stretched.
-pub(crate) fn broadcast(a: &[Extent], b: &[Extent]) -> Option<Vec<Extent>> {
+pub(super) fn broadcast(a: &[Extent], b: &[Extent]) -> Option<Vec<Extent>> {
     let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
     let trailing = &long[long.len() - short.len()..];
     (trailing == short).then(|| long.to_vec())
+}
+
+/// Whether two shapes agree on every axis but `axis`.
+pub(super) fn same_except_along(axis: usize, a: &[Extent], b: &[Extent]) -> bool {
+    a.len() == b.len() && (0..a.len()).all(|other| other == axis || a[other] == b[other])
 }
 
 /// A factor that no polynomial rule simplifies: a dim, a floor division or remainder

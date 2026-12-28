@@ -5,7 +5,6 @@ use crate::core::{
     BinaryOp, Comparison, Condition, Fresh, IndexExpr, IndexOp, IndexVar, ReduceOp, Reduction,
     Select, SpecExpr, UnaryOp,
 };
-
 use crate::limits::MAX_FORMULA_NODES;
 
 use super::shape::Extent;
@@ -253,19 +252,18 @@ impl Lowering<'_> {
         let mut reduced = Vec::new();
 
         for axis in 0..arg.rank() {
-            match axes.contains(&axis) {
-                true => {
-                    let var = self.fresh.var("r");
-                    arg_index.push(IndexExpr::Var(var.clone()));
-                    reduced.push((var, arg.shape[axis].expr().clone()));
-                }
-                false => arg_index.push(kept.next().expect("one index per kept axis").clone()),
+            if axes.contains(&axis) {
+                let var = self.fresh.var("r");
+                arg_index.push(IndexExpr::Var(var.clone()));
+                reduced.push((var, &arg.shape[axis]));
+            } else {
+                arg_index.push(kept.next().expect("one index per kept axis").clone());
             }
         }
 
         let body = self.value(arg, &arg_index)?;
-        Ok(reduced.into_iter().rev().fold(body, |body, (var, end)| {
-            reduction(op, var, IndexExpr::Int(0), end, body)
+        Ok(reduced.into_iter().rev().fold(body, |body, (var, extent)| {
+            axis_reduction(op, var, extent, body)
         }))
     }
 
@@ -278,7 +276,7 @@ impl Lowering<'_> {
     ) -> Result<SpecExpr, Exhausted> {
         let k = self.fresh.var("k");
         let inner = IndexExpr::Var(k.clone());
-        let extent = left.shape[left.rank() - 1].expr().clone();
+        let extent = &left.shape[left.rank() - 1];
 
         let (left_index, right_index) = match (left.rank(), right.rank()) {
             (1, 1) => (vec![inner.clone()], vec![inner]),
@@ -305,13 +303,7 @@ impl Lowering<'_> {
             self.value(left, &left_index)?,
             self.value(right, &right_index)?,
         );
-        Ok(reduction(
-            ReduceOp::Sum,
-            k,
-            IndexExpr::Int(0),
-            extent,
-            product,
-        ))
+        Ok(axis_reduction(ReduceOp::Sum, k, extent, product))
     }
 
     /// `exp(x - max) / sum(exp(x - max))` along `axis`. The row's max appears twice, as
@@ -322,7 +314,7 @@ impl Lowering<'_> {
         axis: usize,
         index: &[IndexExpr],
     ) -> Result<SpecExpr, Exhausted> {
-        let extent = arg.shape[axis].expr().clone();
+        let extent = &arg.shape[axis];
         let along = |lowering: &mut Self, hint: &str| {
             let var = lowering.fresh.var(hint);
             let mut moved = index.to_vec();
@@ -331,26 +323,16 @@ impl Lowering<'_> {
         };
 
         let (max_var, max_body) = along(self, "m")?;
-        let row_max = reduction(
-            ReduceOp::Max,
-            max_var,
-            IndexExpr::Int(0),
-            extent.clone(),
-            max_body,
-        );
+        let row_max = axis_reduction(ReduceOp::Max, max_var, extent, max_body);
         let shifted_exp = |x: SpecExpr, row_max: SpecExpr| {
             let difference = SpecExpr::binary(BinaryOp::Sub, x, row_max);
             SpecExpr::unary(UnaryOp::Exp, difference)
         };
 
         let (sum_var, sum_body) = along(self, "s")?;
-        let total = reduction(
-            ReduceOp::Sum,
-            sum_var,
-            IndexExpr::Int(0),
-            extent,
-            shifted_exp(sum_body, self.copy(&row_max)?),
-        );
+        let shifted_row = shifted_exp(sum_body, self.copy(&row_max)?);
+        let total = axis_reduction(ReduceOp::Sum, sum_var, extent, shifted_row);
+
         let numerator = shifted_exp(self.value(arg, index)?, row_max);
         Ok(SpecExpr::binary(BinaryOp::Div, numerator, total))
     }
@@ -408,6 +390,11 @@ fn reduction(
         end,
         body,
     }))
+}
+
+/// `op(body for var in range(extent))`, over a whole axis.
+fn axis_reduction(op: ReduceOp, var: IndexVar, extent: &Extent, body: SpecExpr) -> SpecExpr {
+    reduction(op, var, IndexExpr::Int(0), extent.expr().clone(), body)
 }
 
 /// The last `rank` index expressions: a broadcast operand's own axes.

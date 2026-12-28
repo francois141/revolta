@@ -5,19 +5,17 @@ use std::collections::{BTreeSet, HashMap};
 use revolta_expr::symbolic_full::{ExprArena, ExprId, StringId, Type, Width};
 
 use crate::core::{
-    BinaryOp, Comparison, IndexExpr, IndexVar, Padding, ReduceOp, Reduction, Select, SpecExpr,
-    TensorName, UnaryOp,
+    BinaryOp, Bindings, Comparison, IndexExpr, IndexVar, Padding, ReduceOp, Reduction, Select,
+    SpecExpr, TensorName, UnaryOp,
 };
 use crate::error::{ErrorKind, SpecError};
-use crate::instantiate::{Instance, offset};
+use crate::instantiate::Instance;
 
 use super::integers::Integers;
+use super::{outside_shape, within_definition};
 
 /// Every bitwise operation of a spec is on 32-bit words.
 const WORD: Type = Type::Bits(Width(32));
-
-/// The value of each index variable in scope.
-pub(super) type Bindings = HashMap<IndexVar, i64>;
 
 /// A reduction's site, with the values of the variables it reads, so that a reduction
 /// over a row is built once per row rather than once per element. The evaluator borrows
@@ -127,7 +125,7 @@ impl<'a> Evaluator<'a> {
                 Ok(self.arena.input_element(id, flat))
             }
             None if declared.padding() == Padding::Zero => Ok(self.arena.int(0)),
-            None => Err(out_of_bounds(tensor, &index, declared.shape.extents())),
+            None => Err(outside_shape(tensor, &index, &declared.shape)),
         }
     }
 
@@ -183,20 +181,17 @@ impl<'a> Evaluator<'a> {
             return Err(ErrorKind::NegativeRangeStart { var, start }.into());
         }
 
-        let mut acc = match reduction.op {
-            ReduceOp::Sum => self.arena.int(0),
-            ReduceOp::Max => self.arena.float_from_f64(f64::NEG_INFINITY)?,
-            ReduceOp::Min => self.arena.float_from_f64(f64::INFINITY)?,
+        let (op, identity) = match reduction.op {
+            ReduceOp::Sum => (BinaryOp::Add, self.arena.int(0)),
+            ReduceOp::Max => (BinaryOp::Max, self.arena.float_from_f64(f64::NEG_INFINITY)?),
+            ReduceOp::Min => (BinaryOp::Min, self.arena.float_from_f64(f64::INFINITY)?),
         };
+
+        let mut acc = identity;
         let mut inner = bindings.clone();
         for i in start..end.max(start) {
             inner.insert(reduction.var.clone(), i);
             let term = self.value(&reduction.body, &inner)?;
-            let op = match reduction.op {
-                ReduceOp::Sum => BinaryOp::Add,
-                ReduceOp::Max => BinaryOp::Max,
-                ReduceOp::Min => BinaryOp::Min,
-            };
             acc = self.binary(op, acc, term);
         }
 
@@ -243,45 +238,6 @@ impl<'a> Evaluator<'a> {
     }
 }
 
-pub(super) fn checked_offset(
-    tensor: &TensorName,
-    index: &[i64],
-    extents: &[u64],
-) -> Result<u64, SpecError> {
-    offset(extents, index).ok_or_else(|| out_of_bounds(tensor, index, extents))
-}
-
-/// Checks that `index` lies within a defined tensor's known extents.
-pub(super) fn within_definition(
-    instance: &Instance,
-    tensor: &TensorName,
-    index: &[i64],
-) -> Result<(), SpecError> {
-    let extents = &instance.defined_extents[tensor];
-    let inside = index
-        .iter()
-        .zip(extents)
-        .all(|(&i, extent)| extent.is_none_or(|extent| u64::try_from(i).is_ok_and(|i| i < extent)));
-    match inside {
-        true => Ok(()),
-        false => Err(ErrorKind::IndexOutOfBounds {
-            tensor: tensor.clone(),
-            index: index.to_vec(),
-            shape: extents.clone(),
-        }
-        .into()),
-    }
-}
-
-fn out_of_bounds(tensor: &TensorName, index: &[i64], extents: &[u64]) -> SpecError {
-    ErrorKind::IndexOutOfBounds {
-        tensor: tensor.clone(),
-        index: index.to_vec(),
-        shape: extents.iter().copied().map(Some).collect(),
-    }
-    .into()
-}
-
 /// The variables a reduction reads from its enclosing scope.
 fn reduction_free_vars(reduction: &Reduction, out: &mut BTreeSet<IndexVar>) {
     let mut inner = BTreeSet::new();
@@ -294,39 +250,22 @@ fn reduction_free_vars(reduction: &Reduction, out: &mut BTreeSet<IndexVar>) {
 }
 
 fn value_free_vars(expr: &SpecExpr, out: &mut BTreeSet<IndexVar>) {
-    match expr {
-        SpecExpr::Int(_) | SpecExpr::Real(_) | SpecExpr::Param(_) | SpecExpr::Unwritten => {}
-        SpecExpr::Integer(index) => index_free_vars(index, out),
-        SpecExpr::Read { indices, .. } => {
-            indices.iter().for_each(|index| index_free_vars(index, out));
-        }
-        SpecExpr::Unary(_, operand) => value_free_vars(operand, out),
-        SpecExpr::Binary(_, left, right) => {
-            value_free_vars(left, out);
-            value_free_vars(right, out);
-        }
-        SpecExpr::Reduce(reduction) => reduction_free_vars(reduction, out),
-        SpecExpr::Where(select) => {
-            value_free_vars(&select.condition.lhs, out);
-            value_free_vars(&select.condition.rhs, out);
-            value_free_vars(&select.then, out);
-            value_free_vars(&select.otherwise, out);
-        }
+    if let SpecExpr::Reduce(reduction) = expr {
+        return reduction_free_vars(reduction, out);
+    }
+    for index in expr.integers() {
+        index_free_vars(index, out);
+    }
+    for child in expr.children() {
+        value_free_vars(child, out);
     }
 }
 
 fn index_free_vars(expr: &IndexExpr, out: &mut BTreeSet<IndexVar>) {
-    match expr {
-        IndexExpr::Int(_) | IndexExpr::Dim(_) => {}
-        IndexExpr::Var(var) => {
-            out.insert(var.clone());
-        }
-        IndexExpr::Read { indices, .. } => {
-            indices.iter().for_each(|index| index_free_vars(index, out));
-        }
-        IndexExpr::Binary(_, left, right) => {
-            index_free_vars(left, out);
-            index_free_vars(right, out);
-        }
+    if let IndexExpr::Var(var) = expr {
+        out.insert(var.clone());
+    }
+    for child in expr.children() {
+        index_free_vars(child, out);
     }
 }

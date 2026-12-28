@@ -47,7 +47,7 @@ fn binary_operator(kind: &TokenKind) -> Option<(u8, BinaryOperator)> {
     Some(operator)
 }
 
-fn comparison(kind: &TokenKind) -> Option<Comparison> {
+fn comparison_operator(kind: &TokenKind) -> Option<Comparison> {
     match kind {
         TokenKind::Greater => Some(Comparison::Greater),
         TokenKind::GreaterEq => Some(Comparison::GreaterEq),
@@ -158,15 +158,7 @@ impl Parser {
             "dims" if followed_by_name => Statement::Dims(self.ident_list()?),
             "param" if followed_by_name => Statement::Params(self.ident_list()?),
             "input" if followed_by_name => {
-                let padded =
-                    self.at_word("padded") && matches!(self.peek_at(1), TokenKind::Ident(_));
-                let padding = match padded {
-                    true => Padding::Zero,
-                    false => Padding::None,
-                };
-                if padded {
-                    self.bump();
-                }
+                let padding = self.padding();
                 self.declaration(DeclKind::Input(padding))?
             }
             "index" if followed_by_name => self.declaration(DeclKind::Index)?,
@@ -182,6 +174,16 @@ impl Parser {
             _ => return Err(self.unexpected("the end of the line")),
         }
         Ok(statement)
+    }
+
+    /// Like a declaration's word, `padded` stays usable as a tensor's name.
+    fn padding(&mut self) -> Padding {
+        if self.at_word("padded") && matches!(self.peek_at(1), TokenKind::Ident(_)) {
+            self.bump();
+            Padding::Zero
+        } else {
+            Padding::None
+        }
     }
 
     fn declaration(&mut self, kind: DeclKind) -> Result<Statement, SpecError> {
@@ -214,13 +216,12 @@ impl Parser {
             return Ok(Statement::Function { name, params, body });
         }
 
-        let vars = match self.eat(&TokenKind::LBracket) {
-            true => {
-                let vars = self.ident_list()?;
-                self.expect(TokenKind::RBracket)?;
-                Some(vars)
-            }
-            false => None,
+        let vars = if self.eat(&TokenKind::LBracket) {
+            let vars = self.ident_list()?;
+            self.expect(TokenKind::RBracket)?;
+            Some(vars)
+        } else {
+            None
         };
 
         self.expect(TokenKind::Assign)?;
@@ -236,9 +237,10 @@ impl Parser {
             }
 
             let name = self.ident()?;
-            let default = match self.eat(&TokenKind::Assign) {
-                true => Some(self.expr()?),
-                false => None,
+            let default = if self.eat(&TokenKind::Assign) {
+                Some(self.expr()?)
+            } else {
+                None
             };
             params.push(Parameter { name, default });
         }
@@ -255,7 +257,7 @@ impl Parser {
 
     fn comparison(&mut self) -> Result<Expr, SpecError> {
         let left = self.binary(0)?;
-        let Some(op) = comparison(&self.peek().kind) else {
+        let Some(op) = comparison_operator(&self.peek().kind) else {
             return Ok(left);
         };
 
@@ -335,6 +337,8 @@ impl Parser {
 
     fn postfix(&mut self) -> Result<Expr, SpecError> {
         let mut expr = self.atom()?;
+        let start = expr.span;
+
         let mut links = 0;
         loop {
             if matches!(
@@ -343,6 +347,7 @@ impl Parser {
             ) {
                 links = self.chained(links)?;
             }
+
             let kind = match self.peek().kind {
                 TokenKind::LBracket => {
                     self.bump();
@@ -372,7 +377,7 @@ impl Parser {
                 _ => return Ok(expr),
             };
 
-            let span = joined(expr_start(&kind), self.previous_span());
+            let span = joined(start, self.previous_span());
             expr = Expr { kind, span };
         }
     }
@@ -385,10 +390,10 @@ impl Parser {
                 _ => Some(self.expr()?),
             };
 
-            let item = match (self.eat(&TokenKind::Colon), start) {
-                (false, Some(at)) => SubscriptItem::At(at),
-                (false, None) => unreachable!("a subscript without ':' starts with an expression"),
-                (true, start) => {
+            let item = match start {
+                Some(at) if self.peek().kind != TokenKind::Colon => SubscriptItem::At(at),
+                start => {
+                    self.expect(TokenKind::Colon)?;
                     let end = match self.peek().kind {
                         TokenKind::Comma | TokenKind::RBracket => None,
                         _ => Some(self.expr()?),
@@ -448,24 +453,31 @@ impl Parser {
         let start = self.bump().span;
         let var = self.ident()?;
 
-        let range = match self.at_word("in") {
-            true => {
-                self.bump();
-                self.word("range")?;
-                self.expect(TokenKind::LParen)?;
-                let first = self.expr()?;
-                let range = match self.eat(&TokenKind::Comma) {
-                    true => ForRange::Between(first, self.expr()?),
-                    false => ForRange::To(first),
-                };
-                self.expect(TokenKind::RParen)?;
-                range
-            }
-            false => ForRange::Inferred,
+        let range = if self.at_word("in") {
+            self.bump();
+            self.explicit_range()?
+        } else {
+            ForRange::Inferred
         };
 
         let span = joined(start, self.previous_span());
         Ok(Generator { var, range, span })
+    }
+
+    /// `range(end)` or `range(start, end)`.
+    fn explicit_range(&mut self) -> Result<ForRange, SpecError> {
+        self.word("range")?;
+        self.expect(TokenKind::LParen)?;
+
+        let first = self.expr()?;
+        let range = if self.eat(&TokenKind::Comma) {
+            ForRange::Between(first, self.expr()?)
+        } else {
+            ForRange::To(first)
+        };
+
+        self.expect(TokenKind::RParen)?;
+        Ok(range)
     }
 
     fn atom(&mut self) -> Result<Expr, SpecError> {
@@ -500,15 +512,5 @@ impl Parser {
                 span: joined(start, end),
             }),
         }
-    }
-}
-
-/// Where a postfix expression starts: where its innermost base starts.
-fn expr_start(kind: &ExprKind) -> Span {
-    match kind {
-        ExprKind::Subscript { base, .. }
-        | ExprKind::Attribute { base, .. }
-        | ExprKind::Call { callee: base, .. } => base.span,
-        _ => unreachable!("only postfix expressions extend a base"),
     }
 }

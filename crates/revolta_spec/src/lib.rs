@@ -1,11 +1,6 @@
-//! Revolta's specification language: `.rvspec` source to one symbolic expression per
-//! output element. Each stage is a function of the one before:
-//!
-//! - [`syntax::parse`]: source to a syntax tree.
-//! - [`resolve`]: names, shapes and tensor-level sugar to a [`Spec`] of per-element
-//!   formulas.
-//! - [`instantiate`]: a value for every dim and index tensor.
-//! - [`unfold`]: every output element as a `revolta_expr` expression.
+//! Revolta's specification language: `.rvspec` source to one symbolic expression per output
+//! element, in stages: [`syntax::parse`] to a syntax tree, [`resolve`] to per-element formulas,
+//! [`instantiate`] at concrete sizes, and [`unfold`] into `revolta_expr` expressions.
 
 pub mod core;
 pub mod error;

@@ -1,11 +1,9 @@
 //! A resolved spec at concrete sizes: every dim given a value, every declared tensor a
 //! concrete shape, every index tensor its integers. One spec serves many sizes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use crate::core::{
-    Definition, DimName, IndexExpr, Padding, ParamName, Requirement, Role, Spec, TensorName,
-};
+use crate::core::{Definition, DimName, IndexExpr, Padding, Requirement, Role, Spec, TensorName};
 use crate::error::{Context, ErrorKind, SpecError};
 
 /// A row-major shape, flattening a multi-dimensional index as a kernel's address
@@ -14,10 +12,6 @@ use crate::error::{Context, ErrorKind, SpecError};
 pub struct Shape(Vec<u64>);
 
 impl Shape {
-    pub fn new(extents: impl Into<Vec<u64>>) -> Self {
-        Self(extents.into())
-    }
-
     pub fn extents(&self) -> &[u64] {
         &self.0
     }
@@ -32,7 +26,10 @@ impl Shape {
 
     /// The flat offset of `index`, or `None` when it lies outside the shape.
     pub fn flatten(&self, index: &[i64]) -> Option<u64> {
-        offset(&self.0, index)
+        debug_assert_eq!(index.len(), self.rank());
+        let positions = || index.iter().zip(&self.0);
+        let inside = positions().all(|(&i, &extent)| i >= 0 && (i as u64) < extent);
+        inside.then(|| positions().fold(0, |flat, (&i, &extent)| flat * extent + i as u64))
     }
 
     /// Every multi-dimensional index, in ascending flat order.
@@ -46,22 +43,6 @@ impl Shape {
             index
         })
     }
-}
-
-/// The row-major offset of `index` within `extents`, or `None` when it lies outside them.
-pub(crate) fn offset(extents: &[u64], index: &[i64]) -> Option<u64> {
-    debug_assert_eq!(index.len(), extents.len());
-    let inside = index
-        .iter()
-        .zip(extents)
-        .all(|(&i, &extent)| i >= 0 && (i as u64) < extent);
-
-    inside.then(|| {
-        index
-            .iter()
-            .zip(extents)
-            .fold(0, |flat, (&i, &extent)| flat * extent + i as u64)
-    })
 }
 
 /// A declared tensor at concrete sizes.
@@ -84,20 +65,12 @@ impl ConcreteTensor {
 #[derive(Debug, Clone)]
 pub struct Instance {
     pub dims: HashMap<DimName, i64>,
-    pub params: HashSet<ParamName>,
     pub tensors: HashMap<TensorName, ConcreteTensor>,
     pub indices: HashMap<TensorName, Vec<i64>>,
     pub definitions: HashMap<TensorName, Definition>,
     /// Each defined tensor's extents; an intermediate's axis no subscript bounds has none.
     pub defined_extents: HashMap<TensorName, Vec<Option<u64>>>,
     pub outputs: Vec<TensorName>,
-}
-
-impl Instance {
-    /// The value of an integer expression over dims alone, as an extent is.
-    pub fn size(&self, expr: &IndexExpr) -> Result<i64, SpecError> {
-        size_of(expr, &self.dims)
-    }
 }
 
 /// `spec` with each dim valued from `dims` and each index tensor's integers, row-major,
@@ -115,7 +88,6 @@ pub fn instantiate(
 
     Ok(Instance {
         dims,
-        params: spec.params.iter().cloned().collect(),
         tensors,
         indices,
         definitions: spec
@@ -162,19 +134,17 @@ fn dim_values(
     spec: &Spec,
     given: &HashMap<String, u64>,
 ) -> Result<HashMap<DimName, i64>, SpecError> {
-    spec.dims
-        .iter()
-        .map(|dim| match given.get(&dim.0) {
-            Some(&value) => {
-                match i64::try_from(value) {
-                    Ok(value) => Ok((dim.clone(), value)),
-                    Err(_) => Err(SpecError::from(ErrorKind::IntegerOverflow)
-                        .within(Context::Dim(dim.clone()))),
-                }
-            }
-            None => Err(ErrorKind::MissingDimValue(dim.clone()).into()),
-        })
-        .collect()
+    let mut values = HashMap::new();
+    for dim in &spec.dims {
+        let Some(&value) = given.get(&dim.0) else {
+            return Err(ErrorKind::MissingDimValue(dim.clone()).into());
+        };
+        let value = i64::try_from(value).map_err(|_| {
+            SpecError::from(ErrorKind::IntegerOverflow).within(Context::Dim(dim.clone()))
+        })?;
+        values.insert(dim.clone(), value);
+    }
+    Ok(values)
 }
 
 fn defined_extents(
@@ -183,30 +153,31 @@ fn defined_extents(
 ) -> Result<HashMap<TensorName, Vec<Option<u64>>>, SpecError> {
     let mut extents = HashMap::new();
     for definition in &spec.definitions {
-        let within = |e: SpecError| e.within(Context::Shape(definition.tensor.clone()));
-        let mut concrete = Vec::with_capacity(definition.shape.len());
-        for extent in &definition.shape {
-            concrete.push(match extent {
-                Some(extent) => {
-                    let extent = size_of(extent, dims).map_err(within)?;
-                    Some(non_negative(&definition.tensor, extent)?)
-                }
-                None => None,
-            });
-        }
-        extents.insert(definition.tensor.clone(), concrete);
+        let tensor = &definition.tensor;
+        let concrete = definition
+            .shape
+            .iter()
+            .map(|extent| {
+                let extent = extent.as_ref();
+                extent.map(|e| concrete_extent(tensor, e, dims)).transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        extents.insert(tensor.clone(), concrete);
     }
     Ok(extents)
 }
 
-fn non_negative(tensor: &TensorName, extent: i64) -> Result<u64, SpecError> {
-    match u64::try_from(extent) {
-        Ok(extent) => Ok(extent),
-        Err(_) => {
-            let tensor = tensor.clone();
-            Err(ErrorKind::NegativeExtent { tensor, extent }.into())
-        }
-    }
+/// The size of one axis of `tensor`.
+fn concrete_extent(
+    tensor: &TensorName,
+    extent: &IndexExpr,
+    dims: &HashMap<DimName, i64>,
+) -> Result<u64, SpecError> {
+    let extent = size_of(extent, dims).map_err(|e| e.within(Context::Shape(tensor.clone())))?;
+    u64::try_from(extent).map_err(|_| {
+        let tensor = tensor.clone();
+        ErrorKind::NegativeExtent { tensor, extent }.into()
+    })
 }
 
 fn concrete_tensors(
@@ -215,27 +186,25 @@ fn concrete_tensors(
 ) -> Result<HashMap<TensorName, ConcreteTensor>, SpecError> {
     let mut tensors = HashMap::new();
     for decl in &spec.tensors {
-        let within = |e: SpecError| e.within(Context::Shape(decl.name.clone()));
-        let mut extents = Vec::with_capacity(decl.shape.len());
-        for extent in &decl.shape {
-            let extent = size_of(extent, dims).map_err(within)?;
-            extents.push(non_negative(&decl.name, extent)?);
-        }
+        let extents = decl
+            .shape
+            .iter()
+            .map(|extent| concrete_extent(&decl.name, extent, dims))
+            .collect::<Result<Vec<_>, _>>()?;
+
         let size = extents
             .iter()
             .try_fold(1u64, |size, &extent| size.checked_mul(extent));
         if size.is_none_or(|size| size > i64::MAX as u64) {
-            return Err(within(ErrorKind::IntegerOverflow.into()));
+            let overflow = SpecError::from(ErrorKind::IntegerOverflow);
+            return Err(overflow.within(Context::Shape(decl.name.clone())));
         }
 
-        let shape = Shape::new(extents);
-        tensors.insert(
-            decl.name.clone(),
-            ConcreteTensor {
-                role: decl.role,
-                shape,
-            },
-        );
+        let tensor = ConcreteTensor {
+            role: decl.role,
+            shape: Shape(extents),
+        };
+        tensors.insert(decl.name.clone(), tensor);
     }
     Ok(tensors)
 }
