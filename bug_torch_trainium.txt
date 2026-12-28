@@ -1,0 +1,77 @@
+Bugs in the torch-neuronx NKI kernels detected by Revolta
+========================================================
+
+Repository: github.com/aws-neuron/torch-neuronx, main at b3b0a82 (2026-12-18), nki 0.8.1. Each bug was
+reported by Revolta on the original kernel, and Revolta verifies the kernel with the fix. Results were also
+checked in the AWS CPU simulator (nki.simulate), not on a Neuron device. Paths are relative to
+torch_neuronx/python_ops/torch_mlir/ops/dynamic_kernels/ unless stated otherwise.
+
+
+1. x[idx] with negative indices reads out of bounds on the dynamic NKI gather path
+----------------------------------------------------------------------------------
+Status:   Issue open.
+Issue:    https://github.com/aws-neuron/torch-neuronx/issues/1081
+Cases:    revolta_tests/trainium/torch_neuronx/gather_rows_200x8_t256_neg_bug, _neg_fixed,
+          gather_100of128x8_neg_bug
+Bug:      x[idx] on a 2-D neuron tensor [T, H] with a 1-D int32/int64 index that has negative entries
+          should count them from the end (idx + T), as PyTorch does. On the dynamic NKI path, which is
+          on by default, the kernel uses them as raw row offsets and reads outside x, without an
+          IndexError.
+Cause:    aten::index.Tensor goes to the dynamic NKI "index" entry (kDynNkiAllowList,
+          TORCH_NEURONX_USE_DYNAMIC_NKI_KERNELS on by default). _index_row_index (adapters/gather.py:29)
+          passes the raw index to gather_rows_kernel (n >= 128) or gather_kernel (padded path). These
+          NEFFs compile with --disable-internal-gather-scatter-bound-check (adapter_utils.py:19), and the
+          gather adapter runs no index check. The scatter adapter wraps and checks
+          (_check_rows_index, adapters/scatter.py:85).
+Revolta:  On gather_rows_kernel (T=256, n=200, idx[0:3] = -1, -2, -256), the indirect dma_copy aborts:
+          "idx_tile.0[0, 0] is not a concrete integer offset below 256". With the index wrapped first,
+          Revolta proves all 200 x 8 outputs equal to x[idx].
+Simulator: gather_rows and gather (pad path) both assert "Out-of-bound access: invalid indirect index
+          or negative flat address"; with the index wrapped on the host, the output equals x[idx].
+Fix:      Wrap the index in the gather adapter (torch.where(idx < 0, idx + T, idx)), as the scatter path
+          does, or decline negative indices to the default lowering.
+
+
+2. dynamic_k_matmul_kernel gives wrong results at LNC=2: every core read-modify-writes the whole output
+--------------------------------------------------------------------------------------------------------
+Status:   Issue open.
+Issue:    https://github.com/aws-neuron/torch-neuronx/issues/1082
+Cases:    revolta_tests/trainium/torch_neuronx/dmk_200x6x4_lnc2_bug, dmk_200x6x4_lnc2_fixed
+Bug:      The grad_weight aten::mm (transposed mat1, bf16) runs dynamic_k_matmul_kernel through the
+          "mm_k" entry when TORCH_NEURONX_DYNAMIC_NKI_ALLOW_LIST=0 (documented in
+          docs/environment_variables.md). At 2 logical cores, the trn2 default, the result is wrong.
+Cause:    wrappers.py:556 launches the kernel with _GRID = (get_logical_neuron_cores(),), but the kernel
+          never reads nl.program_id. Every core zero-fills the shared out and accumulates each partial
+          product by reading out, adding the PSUM tile and writing out back (_accumulate_tile, lines
+          86-99). The comment at wrappers.py:50-54 calls such kernels correct because their writes are
+          idempotent, which this read-modify-write is not.
+Revolta:  At LNC=2 (K=200, M=6, N=4), "data races (happens-before closure) FAIL": a write-write race on
+          out between one core's zero-fill and the other's accumulate store, and a read-write race
+          between one core's out read and the other's store. The N-sharded fix verifies.
+Simulator: grid 1 max |out - ref| = 0.0658, out/ref median 1.000; grid 2 max |out - ref| = 25.03,
+          median 2.001 (programs run one after the other, so the sum doubles).
+Fix:      Keep the grid at the core count (NCC_IXGM002) and shard N by nl.program_id: each core
+          zero-fills and accumulates only out[:, n_base:n_base + N // num_programs].
+
+
+3. Dynamic elementwise kernels apply the op twice for out=input at LNC=2 when H is not split
+--------------------------------------------------------------------------------------------
+Status:   Issue open.
+Issue:    https://github.com/aws-neuron/torch-neuronx/issues/1084
+Cases:    revolta_tests/trainium/torch_neuronx/add_130x5_lnc2_out_a, exp_130x5_lnc2_out_x,
+          silu_1669x8_lnc2_out_x; valid nearby cases add_130x8_out_a, add_130x8_lnc2_out_a
+Bug:      With TORCH_NEURONX_DYNAMIC_NKI_ALLOW_LIST=0, at 2 logical cores (trn2 default) and M >= 128,
+          torch.add(a, b, out=a) with an odd H, torch.exp(x, out=x) or aten.silu.out(x, out=x) apply the
+          op twice on some or all rows. Affects add, sub, mul, neg, exp, log, sigmoid, silu,
+          sigmoid_backward and silu_bwd; div already declines (adapters/div.py:110).
+Cause:    adapters/elementwise.py:144 makes the caller's out= the kernel output, so input and output
+          share storage. When H % num_programs != 0 (add_kernel.py:34-39; silu, sigmoid_backward and
+          silu_bwd never split), every core runs the whole H, and one core loads rows the other has
+          already overwritten. wrappers.py:50-54 assumes duplicate writes are idempotent.
+Revolta:  "data races (happens-before closure) FAIL": a cross-core write-read race on the shared buffer
+          (one core's dma_copy store against the other core's load). LNC=1 and split-H in-place cases
+          verify.
+Simulator: add [130, 5] out=a grid 2: 650 of 650 wrong, all rows a + 2b; add [130, 8] grid 2: exact;
+          exp [130, 5] out=x grid 2: exp(exp(x)); silu [1669, 8] out=x grid 2: 11304 of 13352 wrong.
+Fix:      Decline an out= that shares storage with an operand in the elementwise adapter when the
+          kernel does not split H, or always, as div does.
