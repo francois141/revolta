@@ -46,6 +46,8 @@ proved_equivalent! {
     added_then_subtracted_cancels: &[("N", 2)];
     /// a - a = 0.
     self_difference_is_zero: &[("N", 2)];
+    /// A select on `a - a != 0` or `a + 1 == a`: the sides differ by a constant.
+    select_on_a_constant_equality: &[("N", 2)];
     /// 2a + 3a = 5a.
     like_terms_combine: &[("N", 2)];
     /// ad^2 + bd + c in Horner form.

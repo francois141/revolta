@@ -202,6 +202,12 @@ impl Session {
                         return self.canon_value(side, arena, *f);
                     }
                 }
+                if let Some((a, b, holds_when_equal)) = claimed_equality(arena, *c)
+                    && let Some(equal) = self.constant_difference(side, arena, a, b)?
+                {
+                    let branch = if equal == holds_when_equal { *t } else { *f };
+                    return self.canon_value(side, arena, branch);
+                }
                 let rc = self.canon_value(side, arena, *c)?;
                 let rc = self.ratv_intern(rc);
                 let rt = self.canon_value(side, arena, *t)?;
@@ -324,6 +330,29 @@ impl Session {
         let difference = self.rat_sub_v(RatV::from_rat(a), RatV::from_rat(b))?;
         let difference = self.ratv_intern(difference);
         Ok(self.rat_sign(difference) == Sign::Positive)
+    }
+
+    /// Whether `a == b` for every value of the inputs, when `a - b` is a constant: `Some(true)`
+    /// for zero, `Some(false)` for another constant, `None` when it depends on the inputs.
+    fn constant_difference(
+        &mut self,
+        side: Side,
+        arena: &ExprArena,
+        a: ExprId,
+        b: ExprId,
+    ) -> Result<Option<bool>, CanonError> {
+        let a = self.canon_value(side, arena, a)?;
+        let b = self.canon_value(side, arena, b)?;
+        let difference = self.rat_sub_v(a, b)?;
+        if self.pv_is_zero(&difference.numer) {
+            return Ok(Some(true));
+        }
+        let constant = self
+            .pv_slice(&difference.numer)
+            .iter()
+            .chain(self.pv_slice(&difference.denom))
+            .all(|(term, _)| *term == self.arena.const_term);
+        Ok(constant.then_some(false))
     }
 
     /// A conservative sign for a canonical rational: `Positive` only when
@@ -493,6 +522,16 @@ impl Session {
         }
         let p = self.arena.atom_poly(Atom::Uninterp { op, args });
         Ok(RatV::from_rat(self.arena.rat_poly(p)))
+    }
+}
+
+/// The sides of an equality comparison, and whether it holds when they are equal: `==`
+/// does, `!=` does not. `None` for any other condition.
+fn claimed_equality(arena: &ExprArena, condition: ExprId) -> Option<(ExprId, ExprId, bool)> {
+    match *arena.node(condition) {
+        ExprNode::Eq(a, b) => Some((a, b, true)),
+        ExprNode::Ne(a, b) => Some((a, b, false)),
+        _ => None,
     }
 }
 
