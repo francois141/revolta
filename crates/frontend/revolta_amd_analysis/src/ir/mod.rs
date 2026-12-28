@@ -138,6 +138,43 @@ pub enum PackedF32Op {
     Fma([[ModifiedSrc; 2]; 3]),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum F16BinOp {
+    Add,
+    Mul,
+    Min,
+    Max,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum F16Mode {
+    Scalar,
+    Packed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum F16Source {
+    Vgpr(Vgpr),
+    Zero,
+}
+
+impl F16BinOp {
+    fn name(self, mode: F16Mode) -> &'static str {
+        use F16Mode::{Packed, Scalar};
+
+        match (mode, self) {
+            (Scalar, Self::Add) => "v_add_f16",
+            (Scalar, Self::Mul) => "v_mul_f16",
+            (Scalar, Self::Min) => "v_min_f16",
+            (Scalar, Self::Max) => "v_max_f16",
+            (Packed, Self::Add) => "v_pk_add_f16",
+            (Packed, Self::Mul) => "v_pk_mul_f16",
+            (Packed, Self::Min) => "v_pk_min_f16",
+            (Packed, Self::Max) => "v_pk_max_f16",
+        }
+    }
+}
+
 /// The first source of a VOP2 instruction: a VGPR, an SGPR, or a constant (inline
 /// or literal) whose 32 bits are the operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1311,6 +1348,12 @@ pub enum LoweredInstr {
         srcs: [MixSource; 3],
         output: Option<WordHalf>,
     },
+    F16Binary {
+        op: F16BinOp,
+        mode: F16Mode,
+        dst: Vgpr,
+        srcs: [F16Source; 2],
+    },
     CvtF32F16 {
         dst: Vgpr,
         src: Vgpr,
@@ -1524,6 +1567,7 @@ impl LoweredInstr {
                 output: Some(WordHalf::High),
                 ..
             } => "v_fma_mixhi_f16",
+            Self::F16Binary { op, mode, .. } => op.name(*mode),
             Self::CvtF32F16 { .. } => "v_cvt_f32_f16",
             Self::CvtF16F32 { .. } => "v_cvt_f16_f32",
             Self::CvtPkRtzF16F32 { .. } => "v_cvt_pkrtz_f16_f32",

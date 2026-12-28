@@ -1,6 +1,7 @@
 //! Lowering parsed AMD assembly into typed instructions for symbolic execution.
 
 mod dot;
+mod f16_binary;
 mod fma_mix;
 
 use std::collections::BTreeMap;
@@ -944,6 +945,9 @@ fn lower_as_written(
         }
         ("v_fma_mixhi_f16" | "v_fma_mixhi_f16_e64", operands) => {
             fma_mix::lower_fma_mix(operands, Some(ir::WordHalf::High))
+        }
+        (opcode, operands) if let Some((op, mode, encoding)) = f16_binary::decode(opcode) => {
+            f16_binary::lower(op, mode, encoding, operands)
         }
         ("v_cvt_f32_f16", [dst, src]) => Ok(CvtF32F16 {
             dst: single_vgpr(dst)?,

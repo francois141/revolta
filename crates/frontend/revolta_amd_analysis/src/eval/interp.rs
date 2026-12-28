@@ -26,6 +26,7 @@ use super::arithm::{
 use super::bf16::{execute_bf16_pair_lane, execute_sdwa_lane};
 use super::buffer::load_ushort;
 use super::dot::evaluate_dot;
+use super::f16_binary::evaluate_f16_binary;
 use super::fma_mix::execute_fma_mix;
 use super::global::{ArrayDef, GlobalMemory, OutputArrays, OutputConflict};
 use super::launch::{WorkgroupLaunch, grid_workgroups, initialize_waves, vary_workgroup_ids};
@@ -249,6 +250,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::Mfma16x16x32Bf16 { .. }
             | LoweredInstr::Dot { .. }
             | LoweredInstr::FmaMix { .. }
+            | LoweredInstr::F16Binary { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
@@ -548,6 +550,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::BufferLoadLds { .. }
             | LoweredInstr::Dot { .. }
             | LoweredInstr::FmaMix { .. }
+            | LoweredInstr::F16Binary { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
@@ -763,6 +766,16 @@ impl<'a> Interpreter<'a> {
             }
             LoweredInstr::FmaMix { dst, srcs, output } => {
                 execute_fma_mix(&mut self.arena, registers, lane, *dst, *srcs, *output)
+            }
+            LoweredInstr::F16Binary {
+                op,
+                mode,
+                dst,
+                srcs,
+            } => {
+                let result =
+                    evaluate_f16_binary(&mut self.arena, registers, lane, *op, *mode, *srcs)?;
+                registers.write_vgpr_word(lane, *dst, result)
             }
             LoweredInstr::CvtF32F16 { dst, src, half } => {
                 let value = half.select(registers.f16_pair(&mut self.arena, lane, *src)?);

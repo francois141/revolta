@@ -7,6 +7,7 @@ mod declarations;
 mod divergence;
 mod dot;
 mod ds;
+mod f16_binary;
 mod fma_mix;
 mod global;
 mod grid;
