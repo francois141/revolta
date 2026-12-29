@@ -298,6 +298,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::CvtFromF64 { .. }
             | LoweredInstr::PackedF32 { .. }
             | LoweredInstr::GlobalLoad { .. }
+            | LoweredInstr::Swap32(..)
             | LoweredInstr::GlobalStore { .. }
             | LoweredInstr::ScratchLoad { .. }
             | LoweredInstr::ScratchStore { .. }
@@ -561,6 +562,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::CvtFromF64 { .. }
             | LoweredInstr::PackedF32 { .. }
             | LoweredInstr::GlobalLoad { .. }
+            | LoweredInstr::Swap32(..)
             | LoweredInstr::GlobalStore { .. }
             | LoweredInstr::ScratchLoad { .. }
             | LoweredInstr::ScratchStore { .. }
@@ -1040,6 +1042,12 @@ impl<'a> Interpreter<'a> {
                 registers.scratch_store(lane, &src.regs(), *offset)?;
                 registers.count_vm_store(lane);
                 Ok(())
+            }
+            LoweredInstr::Swap32(a, b) => {
+                let left = registers.read_vgpr_word(lane, *a)?;
+                let right = registers.read_vgpr_word(lane, *b)?;
+                registers.write_vgpr_word(lane, *a, right)?;
+                registers.write_vgpr_word(lane, *b, left)
             }
             LoweredInstr::GlobalStore { src, address } => {
                 registers.global_store(
