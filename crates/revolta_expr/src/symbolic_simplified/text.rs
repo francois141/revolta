@@ -1,6 +1,6 @@
-//! The `.vexpr` text format for [`SymbolicOutputs`]: one numbered node per
-//! line, children first (sharing preserved), then `out "array" index nK`
-//! lines. Reading rebuilds nodes exactly as written, with no constant folding.
+//! The `.vexpr` text format for [`SymbolicOutputs`]: one numbered node per line, children first
+//! (preserving DAG sharing), followed by `out "array" index nK` lines. Parsing rebuilds nodes
+//! verbatim without constant folding.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -10,8 +10,6 @@ use id_collections::Id;
 
 use super::{ExprArena, ExprId, ExprNode, Real, RealRepr, StringId, SymbolId};
 use crate::outputs::SymbolicOutputs;
-
-const HEADER: &str = "revolta-expr 2";
 
 /// A malformed `.vexpr` input, located by 1-based line number.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,199 +26,58 @@ impl fmt::Display for TextError {
 
 impl std::error::Error for TextError {}
 
-type Unary = fn(ExprId) -> ExprNode;
-type Binary = fn(ExprId, ExprId) -> ExprNode;
-type Ternary = fn(ExprId, ExprId, ExprId) -> ExprNode;
-
-const UNARY: &[(&str, Unary)] = &[
-    ("neg", ExprNode::Neg),
-    ("exp", ExprNode::Exp),
-    ("log", ExprNode::Log),
-    ("sqrt", ExprNode::Sqrt),
-    ("abs", ExprNode::Abs),
-    ("sign", ExprNode::Sign),
-    ("erf", ExprNode::Erf),
-    ("gelu", ExprNode::Gelu),
-    ("rint", ExprNode::RoundEven),
-    ("trunc", ExprNode::Trunc),
-    ("floor", ExprNode::Floor),
-    ("bitnot", ExprNode::BitNot),
-    ("popc", ExprNode::Popc),
-    ("not", ExprNode::Not),
-    ("tofloat", ExprNode::ToFloat),
-];
-
-const BINARY: &[(&str, Binary)] = &[
-    ("add", ExprNode::Add),
-    ("sub", ExprNode::Sub),
-    ("mul", ExprNode::Mul),
-    ("div", ExprNode::Div),
-    ("rem", ExprNode::Rem),
-    ("max", ExprNode::Max),
-    ("min", ExprNode::Min),
-    ("bitand", ExprNode::BitAnd),
-    ("bitor", ExprNode::BitOr),
-    ("bitxor", ExprNode::BitXor),
-    ("shl", ExprNode::Shl),
-    ("shr", ExprNode::Shr),
-    ("lshr", ExprNode::LShr),
-    ("eq", ExprNode::Eq),
-    ("ne", ExprNode::Ne),
-    ("lt", ExprNode::Lt),
-    ("le", ExprNode::Le),
-    ("gt", ExprNode::Gt),
-    ("ge", ExprNode::Ge),
-    ("and", ExprNode::And),
-    ("or", ExprNode::Or),
-];
-
-const TERNARY: &[(&str, Ternary)] = &[("select", ExprNode::Select)];
-
-/// The operation name and operands a node is written with. Exhaustive over
-/// `ExprNode`, so a new variant cannot be added without a text form.
-fn spell(node: &ExprNode) -> (&'static str, Vec<Operand>) {
-    use ExprNode::*;
-    use Operand::{Child, Name, Raw};
-    match node {
-        IntConst(v) => ("int", vec![Raw(v.to_string())]),
-        RealConst(r) => ("real", vec![Raw(real_literal(r))]),
-        BoolConst(b) => ("bool", vec![Raw(b.to_string())]),
-        Symbol(s) => ("sym", vec![Raw(s.0.to_string())]),
-        ParamSymbol(s) => ("param", vec![Name(*s)]),
-        InputElement { array, index } => ("elem", vec![Name(*array), Raw(index.to_string())]),
-        SymbolicRead { array, index } => ("read", vec![Name(*array), Child(*index)]),
-        Discarded => ("discarded", vec![]),
-        Undefined => ("undefined", vec![]),
-        Neg(a) => ("neg", vec![Child(*a)]),
-        Exp(a) => ("exp", vec![Child(*a)]),
-        Log(a) => ("log", vec![Child(*a)]),
-        Sqrt(a) => ("sqrt", vec![Child(*a)]),
-        Abs(a) => ("abs", vec![Child(*a)]),
-        Sign(a) => ("sign", vec![Child(*a)]),
-        Erf(a) => ("erf", vec![Child(*a)]),
-        Gelu(a) => ("gelu", vec![Child(*a)]),
-        RoundEven(a) => ("rint", vec![Child(*a)]),
-        Trunc(a) => ("trunc", vec![Child(*a)]),
-        Floor(a) => ("floor", vec![Child(*a)]),
-        BitNot(a) => ("bitnot", vec![Child(*a)]),
-        Popc(a) => ("popc", vec![Child(*a)]),
-        Not(a) => ("not", vec![Child(*a)]),
-        ToFloat(a) => ("tofloat", vec![Child(*a)]),
-        Add(a, b) => ("add", vec![Child(*a), Child(*b)]),
-        Sub(a, b) => ("sub", vec![Child(*a), Child(*b)]),
-        Mul(a, b) => ("mul", vec![Child(*a), Child(*b)]),
-        Div(a, b) => ("div", vec![Child(*a), Child(*b)]),
-        Rem(a, b) => ("rem", vec![Child(*a), Child(*b)]),
-        Max(a, b) => ("max", vec![Child(*a), Child(*b)]),
-        Min(a, b) => ("min", vec![Child(*a), Child(*b)]),
-        BitAnd(a, b) => ("bitand", vec![Child(*a), Child(*b)]),
-        BitOr(a, b) => ("bitor", vec![Child(*a), Child(*b)]),
-        BitXor(a, b) => ("bitxor", vec![Child(*a), Child(*b)]),
-        Shl(a, b) => ("shl", vec![Child(*a), Child(*b)]),
-        Shr(a, b) => ("shr", vec![Child(*a), Child(*b)]),
-        LShr(a, b) => ("lshr", vec![Child(*a), Child(*b)]),
-        Eq(a, b) => ("eq", vec![Child(*a), Child(*b)]),
-        Ne(a, b) => ("ne", vec![Child(*a), Child(*b)]),
-        Lt(a, b) => ("lt", vec![Child(*a), Child(*b)]),
-        Le(a, b) => ("le", vec![Child(*a), Child(*b)]),
-        Gt(a, b) => ("gt", vec![Child(*a), Child(*b)]),
-        Ge(a, b) => ("ge", vec![Child(*a), Child(*b)]),
-        And(a, b) => ("and", vec![Child(*a), Child(*b)]),
-        Or(a, b) => ("or", vec![Child(*a), Child(*b)]),
-        Select(c, t, e) => ("select", vec![Child(*c), Child(*t), Child(*e)]),
+/// Write `outputs` as `.vexpr` text: every node reachable from an output root, emitted in arena
+/// order and renumbered densely.
+pub fn write_text(out: &mut impl Write, outputs: &SymbolicOutputs) -> io::Result<()> {
+    let arena = &outputs.arena;
+    let node_count = arena.node_count();
+    let mut is_reachable = vec![false; node_count];
+    for &(_, root) in outputs.outputs.iter().flat_map(|(_, elements)| elements) {
+        is_reachable[root.to_index() as usize] = true;
     }
-}
-
-/// The name a node's operation is written with.
-pub fn op_name(node: &ExprNode) -> &'static str {
-    spell(node).0
-}
-
-enum Operand {
-    Child(ExprId),
-    Name(StringId),
-    Raw(String),
-}
-
-/// Exact: `p/q` (or `p`) for rationals, never a rounded decimal.
-fn real_literal(r: &Real) -> String {
-    match r.repr() {
-        RealRepr::NegInf => "-inf".to_string(),
-        RealRepr::PosInf => "inf".to_string(),
-        RealRepr::Rational(q) => q.to_string(),
-    }
-}
-
-fn quote(name: &str) -> String {
-    let mut out = String::with_capacity(name.len() + 2);
-    out.push('"');
-    for c in name.chars() {
-        if c == '"' || c == '\\' {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out.push('"');
-    out
-}
-
-/// Write `exprs` as `.vexpr` text: the nodes reachable from its outputs, in
-/// arena order (which is already children-before-parents), renumbered densely.
-pub fn write_text(out: &mut impl Write, exprs: &SymbolicOutputs) -> io::Result<()> {
-    let arena = &exprs.arena;
-    let mut reachable = vec![false; arena.node_count()];
-    let mut stack: Vec<ExprId> = exprs
-        .outputs
-        .iter()
-        .flat_map(|(_, elems)| elems.iter().map(|&(_, root)| root))
-        .collect();
-    while let Some(id) = stack.pop() {
-        let slot = &mut reachable[id.to_index() as usize];
-        if !*slot {
-            *slot = true;
-            arena.node(id).for_each_child(|c| stack.push(c));
+    for index in (0..node_count).rev() {
+        if is_reachable[index] {
+            arena.node(ExprId(index as u32)).for_each_child(|child_id| {
+                is_reachable[child_id.to_index() as usize] = true;
+            });
         }
     }
 
     writeln!(out, "{HEADER}")?;
-    let mut renumbered: Vec<Option<usize>> = vec![None; arena.node_count()];
-    let live = reachable.iter().enumerate().filter(|&(_, &r)| r);
-    for (next, (index, _)) in live.enumerate() {
-        let (op, operands) = spell(arena.node(ExprId(index as u32)));
-        write!(out, "n{next} = {op}")?;
-        for operand in operands {
-            match operand {
-                Operand::Child(c) => {
-                    let n = renumbered[c.to_index() as usize]
-                        .expect("arena order puts children before parents");
-                    write!(out, " n{n}")?;
-                }
-                Operand::Name(s) => write!(out, " {}", quote(arena.string(s)))?,
-                Operand::Raw(text) => write!(out, " {text}")?,
-            }
-        }
+    let mut renumbered: Vec<Option<usize>> = vec![None; node_count];
+    let reachable_indices = is_reachable
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &reached)| reached.then_some(index));
+
+    for (dense_id, arena_index) in reachable_indices.enumerate() {
+        let node = arena.node(ExprId(arena_index as u32));
+        write!(out, "n{dense_id} = {}", op_name(node))?;
+        write_node_operands(out, arena, node, &renumbered)?;
         writeln!(out)?;
-        renumbered[index] = Some(next);
+        renumbered[arena_index] = Some(dense_id);
     }
-    for (array, elems) in &exprs.outputs {
-        for &(index, root) in elems {
-            let n = renumbered[root.to_index() as usize].expect("roots are reachable");
-            writeln!(out, "out {} {index} n{n}", quote(array))?;
+
+    for (array_name, elements) in &outputs.outputs {
+        for &(index, root) in elements {
+            let dense_id = renumbered[root.to_index() as usize].expect("roots are reachable");
+            write!(out, "out")?;
+            write_quoted_arg(out, array_name)?;
+            writeln!(out, " {index} n{dense_id}")?;
         }
     }
     Ok(())
 }
 
-/// `write_text` into a `String`.
-pub fn to_text(exprs: &SymbolicOutputs) -> String {
+pub fn to_text(outputs: &SymbolicOutputs) -> String {
     let mut bytes = Vec::new();
-    write_text(&mut bytes, exprs).expect("writing to a Vec cannot fail");
+    write_text(&mut bytes, outputs).expect("writing to a Vec cannot fail");
     String::from_utf8(bytes).expect("the writer emits UTF-8")
 }
 
-/// Parse `.vexpr` text. Blank lines and `#` comments are ignored; the result
-/// is validated, and each array's elements must be listed in ascending order.
-pub fn read_text(src: &str) -> Result<SymbolicOutputs, TextError> {
+/// Parse `.vexpr` text, ignoring blank lines and `#` comments. Validates DAG ordering and requires
+/// strictly ascending element indices per output array.
+pub fn read_text(source: &str) -> Result<SymbolicOutputs, TextError> {
     let mut reader = Reader {
         arena: ExprArena::new(),
         strings: HashMap::new(),
@@ -228,20 +85,20 @@ pub fn read_text(src: &str) -> Result<SymbolicOutputs, TextError> {
         line: 0,
     };
     let mut saw_header = false;
-    for (number, raw) in src.lines().enumerate() {
-        reader.line = number + 1;
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
+    for (line_index, raw_line) in source.lines().enumerate() {
+        reader.line = line_index + 1;
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
         if !saw_header {
-            if line != HEADER {
-                return Err(reader.error(format!("expected header `{HEADER}`, found `{line}`")));
+            if trimmed != HEADER {
+                return Err(reader.error(format!("expected header `{HEADER}`, found `{trimmed}`")));
             }
             saw_header = true;
             continue;
         }
-        let tokens = tokenize(line).map_err(|m| reader.error(m))?;
+        let tokens = tokenize(trimmed).map_err(|msg| reader.error(msg))?;
         reader.statement(&tokens)?;
     }
     if !saw_header {
@@ -250,14 +107,115 @@ pub fn read_text(src: &str) -> Result<SymbolicOutputs, TextError> {
             message: format!("empty input (missing header `{HEADER}`)"),
         });
     }
-    let exprs = SymbolicOutputs {
+    let outputs = SymbolicOutputs {
         arena: reader.arena,
         outputs: reader.outputs,
     };
-    exprs
+    outputs
         .validate()
         .map_err(|message| TextError { line: 0, message })?;
-    Ok(exprs)
+    Ok(outputs)
+}
+
+macro_rules! child_ops {
+    (
+        1: $( $u_name:literal => $u_var:ident ),* ;
+        2: $( $b_name:literal => $b_var:ident ),* ;
+        3: $( $t_name:literal => $t_var:ident ),* ;
+    ) => {
+        /// The `.vexpr` operation name for `node`. Exhaustive over [`ExprNode`].
+        pub fn op_name(node: &ExprNode) -> &'static str {
+            use ExprNode::*;
+            match node {
+                IntConst(_) => "int",
+                RealConst(_) => "real",
+                BoolConst(_) => "bool",
+                Symbol(_) => "sym",
+                ParamSymbol(_) => "param",
+                InputElement { .. } => "elem",
+                SymbolicRead { .. } => "read",
+                Discarded => "discarded",
+                Undefined => "undefined",
+                $( $u_var(_) => $u_name, )*
+                $( $b_var(..) => $b_name, )*
+                $( $t_var(..) => $t_name, )*
+            }
+        }
+
+        fn parse_child_op(op: &str, args: &[ExprId]) -> Result<Option<ExprNode>, ()> {
+            Ok(Some(match (op, args) {
+                $( ($u_name, &[first]) => ExprNode::$u_var(first), )*
+                $( ($b_name, &[first, second]) => ExprNode::$b_var(first, second), )*
+                $( ($t_name, &[first, second, third]) => ExprNode::$t_var(first, second, third), )*
+                ($( $u_name )|* | $( $b_name )|* | $( $t_name )|*, _) => return Err(()),
+                _ => return Ok(None),
+            }))
+        }
+    };
+}
+
+child_ops! {
+    1: "neg" => Neg, "exp" => Exp, "log" => Log, "sqrt" => Sqrt, "abs" => Abs, "sign" => Sign,
+       "erf" => Erf, "gelu" => Gelu, "rint" => RoundEven, "trunc" => Trunc, "floor" => Floor,
+       "bitnot" => BitNot, "popc" => Popc, "not" => Not, "tofloat" => ToFloat;
+    2: "add" => Add, "sub" => Sub, "mul" => Mul, "div" => Div, "rem" => Rem, "max" => Max,
+       "min" => Min, "bitand" => BitAnd, "bitor" => BitOr, "bitxor" => BitXor, "shl" => Shl,
+       "shr" => Shr, "lshr" => LShr, "eq" => Eq, "ne" => Ne, "lt" => Lt, "le" => Le, "gt" => Gt,
+       "ge" => Ge, "and" => And, "or" => Or;
+    3: "select" => Select;
+}
+
+const HEADER: &str = "revolta-expr 2";
+
+fn write_node_operands(
+    out: &mut impl Write,
+    arena: &ExprArena,
+    node: &ExprNode,
+    renumbered: &[Option<usize>],
+) -> io::Result<()> {
+    let child_num = |child_id: ExprId| {
+        renumbered[child_id.to_index() as usize].expect("children precede parents")
+    };
+    match node {
+        ExprNode::IntConst(value) => write!(out, " {value}"),
+        ExprNode::RealConst(real) => match real.repr() {
+            RealRepr::NegInf => write!(out, " -inf"),
+            RealRepr::PosInf => write!(out, " inf"),
+            RealRepr::Rational(rational) => write!(out, " {rational}"),
+        },
+        ExprNode::BoolConst(value) => write!(out, " {value}"),
+        ExprNode::Symbol(symbol) => write!(out, " {}", symbol.0),
+        ExprNode::ParamSymbol(name_id) => write_quoted_arg(out, arena.string(*name_id)),
+        ExprNode::InputElement { array, index } => {
+            write_quoted_arg(out, arena.string(*array))?;
+            write!(out, " {index}")
+        }
+        ExprNode::SymbolicRead { array, index } => {
+            write_quoted_arg(out, arena.string(*array))?;
+            write!(out, " n{}", child_num(*index))
+        }
+        ExprNode::Discarded | ExprNode::Undefined => Ok(()),
+        _ => {
+            let mut status = Ok(());
+            node.for_each_child(|child_id| {
+                if status.is_ok() {
+                    status = write!(out, " n{}", child_num(child_id));
+                }
+            });
+            status
+        }
+    }
+}
+
+fn write_quoted_arg(out: &mut impl Write, text: &str) -> io::Result<()> {
+    write!(out, " \"")?;
+    for ch in text.chars() {
+        if ch == '"' || ch == '\\' {
+            write!(out, "\\")?;
+        }
+        write!(out, "{ch}")?;
+    }
+    write!(out, "\"")
 }
 
 #[derive(Debug, PartialEq)]
@@ -269,28 +227,28 @@ enum Token {
 fn tokenize(line: &str) -> Result<Vec<Token>, String> {
     let mut tokens = Vec::new();
     let mut chars = line.chars().peekable();
-    while let Some(&c) = chars.peek() {
-        if c.is_whitespace() {
+    while let Some(&ch) = chars.peek() {
+        if ch.is_whitespace() {
             chars.next();
-        } else if c == '"' {
+        } else if ch == '"' {
             chars.next();
             let mut text = String::new();
             loop {
                 match chars.next() {
                     Some('"') => break,
                     Some('\\') => text.push(chars.next().ok_or("unterminated escape")?),
-                    Some(c) => text.push(c),
+                    Some(escaped) => text.push(escaped),
                     None => return Err("unterminated string".to_string()),
                 }
             }
             tokens.push(Token::Quoted(text));
         } else {
             let mut word = String::new();
-            while let Some(&c) = chars.peek() {
-                if c.is_whitespace() || c == '"' {
+            while let Some(&next_ch) = chars.peek() {
+                if next_ch.is_whitespace() || next_ch == '"' {
                     break;
                 }
-                word.push(c);
+                word.push(next_ch);
                 chars.next();
             }
             tokens.push(Token::Word(word));
@@ -317,26 +275,28 @@ impl Reader {
     fn statement(&mut self, tokens: &[Token]) -> Result<(), TextError> {
         match tokens {
             [
-                Token::Word(kw),
-                Token::Quoted(array),
-                Token::Word(index),
-                Token::Word(root),
-            ] if kw == "out" => {
-                let index = self.number(index)?;
-                let root = self.child(root)?;
-                self.output(array, index, root)
+                Token::Word(keyword),
+                Token::Quoted(array_name),
+                Token::Word(index_word),
+                Token::Word(root_word),
+            ] if keyword == "out" => {
+                let index = self.parse_literal(index_word)?;
+                let root = self.parse_child(root_word)?;
+                self.record_output(array_name, index, root)
             }
             [
-                Token::Word(id),
-                Token::Word(eq),
+                Token::Word(node_label),
+                Token::Word(equals),
                 Token::Word(op),
                 operands @ ..,
-            ] if eq == "=" => {
+            ] if equals == "=" => {
                 let expected = format!("n{}", self.arena.node_count());
-                if *id != expected {
-                    return Err(self.error(format!("expected node `{expected}`, found `{id}`")));
+                if *node_label != expected {
+                    return Err(
+                        self.error(format!("expected node `{expected}`, found `{node_label}`"))
+                    );
                 }
-                let node = self.node(op, operands)?;
+                let node = self.parse_node(op, operands)?;
                 self.arena.push(node);
                 Ok(())
             }
@@ -344,61 +304,66 @@ impl Reader {
         }
     }
 
-    fn output(&mut self, array: &str, index: u64, root: ExprId) -> Result<(), TextError> {
-        let slot = match self.outputs.iter().position(|(name, _)| name == array) {
+    fn record_output(
+        &mut self,
+        array_name: &str,
+        index: u64,
+        root: ExprId,
+    ) -> Result<(), TextError> {
+        let slot = match self.outputs.iter().position(|(name, _)| name == array_name) {
             Some(slot) => slot,
             None => {
-                self.outputs.push((array.to_string(), Vec::new()));
+                self.outputs.push((array_name.to_string(), Vec::new()));
                 self.outputs.len() - 1
             }
         };
-        let elems = &mut self.outputs[slot].1;
-        if elems.last().is_some_and(|&(last, _)| last >= index) {
+        let elements = &mut self.outputs[slot].1;
+        if elements
+            .last()
+            .is_some_and(|&(prev_index, _)| prev_index >= index)
+        {
             return Err(self.error(format!(
-                "`{array}` elements must be listed in strictly ascending index order"
+                "`{array_name}` elements must be listed in strictly ascending index order"
             )));
         }
-        elems.push((index, root));
+        elements.push((index, root));
         Ok(())
     }
 
-    fn node(&mut self, op: &str, operands: &[Token]) -> Result<ExprNode, TextError> {
-        let arity_error = |r: &Self| r.error(format!("wrong operands for `{op}`"));
+    fn parse_node(&mut self, op: &str, operands: &[Token]) -> Result<ExprNode, TextError> {
+        let wrong_operands = |reader: &Self| reader.error(format!("wrong operands for `{op}`"));
         let node = match (op, operands) {
-            ("int", [Token::Word(v)]) => ExprNode::IntConst(self.parse(v)?),
-            ("real", [Token::Word(v)]) => ExprNode::RealConst(self.real(v)?),
-            ("bool", [Token::Word(v)]) => ExprNode::BoolConst(self.parse(v)?),
-            ("sym", [Token::Word(v)]) => ExprNode::Symbol(SymbolId(self.parse(v)?)),
+            ("int", [Token::Word(word)]) => ExprNode::IntConst(self.parse_literal(word)?),
+            ("real", [Token::Word(word)]) => ExprNode::RealConst(self.parse_real(word)?),
+            ("bool", [Token::Word(word)]) => ExprNode::BoolConst(self.parse_literal(word)?),
+            ("sym", [Token::Word(word)]) => ExprNode::Symbol(SymbolId(self.parse_literal(word)?)),
             ("param", [Token::Quoted(name)]) => ExprNode::ParamSymbol(self.intern(name)),
-            ("elem", [Token::Quoted(array), Token::Word(index)]) => ExprNode::InputElement {
-                array: self.intern(array),
-                index: self.number(index)?,
-            },
-            ("read", [Token::Quoted(array), Token::Word(index)]) => ExprNode::SymbolicRead {
-                array: self.intern(array),
-                index: self.child(index)?,
-            },
+            ("elem", [Token::Quoted(array_name), Token::Word(index_word)]) => {
+                ExprNode::InputElement {
+                    array: self.intern(array_name),
+                    index: self.parse_literal(index_word)?,
+                }
+            }
+            ("read", [Token::Quoted(array_name), Token::Word(index_word)]) => {
+                ExprNode::SymbolicRead {
+                    array: self.intern(array_name),
+                    index: self.parse_child(index_word)?,
+                }
+            }
             ("discarded", []) => ExprNode::Discarded,
             ("undefined", []) => ExprNode::Undefined,
             _ => {
                 let children = operands
                     .iter()
-                    .map(|t| match t {
-                        Token::Word(w) => self.child(w),
-                        Token::Quoted(_) => Err(arity_error(self)),
+                    .map(|token| match token {
+                        Token::Word(word) => self.parse_child(word),
+                        Token::Quoted(_) => Err(wrong_operands(self)),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let unary = UNARY.iter().find(|(n, _)| *n == op).map(|e| e.1);
-                let binary = BINARY.iter().find(|(n, _)| *n == op).map(|e| e.1);
-                let ternary = TERNARY.iter().find(|(n, _)| *n == op).map(|e| e.1);
-                match (children.as_slice(), unary, binary, ternary) {
-                    (&[a], Some(f), _, _) => f(a),
-                    (&[a, b], _, Some(f), _) => f(a, b),
-                    (&[a, b, c], _, _, Some(f)) => f(a, b, c),
-                    (_, None, None, None) => {
-                        return Err(self.error(format!("unknown operation `{op}`")));
-                    }
-                    _ => return Err(arity_error(self)),
+                match parse_child_op(op, &children) {
+                    Ok(Some(node)) => node,
+                    Ok(None) => return Err(self.error(format!("unknown operation `{op}`"))),
+                    Err(()) => return Err(wrong_operands(self)),
                 }
             }
         };
@@ -414,10 +379,10 @@ impl Reader {
         id
     }
 
-    fn child(&self, word: &str) -> Result<ExprId, TextError> {
+    fn parse_child(&self, word: &str) -> Result<ExprId, TextError> {
         let index: u32 = word
             .strip_prefix('n')
-            .and_then(|n| n.parse().ok())
+            .and_then(|digits| digits.parse().ok())
             .ok_or_else(|| self.error(format!("expected a node reference `nK`, found `{word}`")))?;
         if index as usize >= self.arena.node_count() {
             return Err(self.error(format!("`{word}` is not defined yet")));
@@ -425,21 +390,19 @@ impl Reader {
         Ok(ExprId(index))
     }
 
-    fn number(&self, word: &str) -> Result<u64, TextError> {
-        self.parse(word)
-    }
-
-    fn parse<T: std::str::FromStr>(&self, word: &str) -> Result<T, TextError> {
+    fn parse_literal<T: std::str::FromStr>(&self, word: &str) -> Result<T, TextError> {
         word.parse()
             .map_err(|_| self.error(format!("invalid literal `{word}`")))
     }
 
-    fn real(&self, word: &str) -> Result<Real, TextError> {
-        let infinity = |v: f64| Real::from_f64(v).expect("infinities are not NaN");
+    fn parse_real(&self, word: &str) -> Result<Real, TextError> {
+        let infinity = |value: f64| Real::from_f64(value).expect("infinities are not NaN");
         match word {
             "inf" => Ok(infinity(f64::INFINITY)),
             "-inf" => Ok(infinity(f64::NEG_INFINITY)),
-            _ => Ok(Real::from_rational(self.parse::<rug::Rational>(word)?)),
+            _ => Ok(Real::from_rational(
+                self.parse_literal::<rug::Rational>(word)?,
+            )),
         }
     }
 }

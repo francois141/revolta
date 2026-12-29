@@ -1,108 +1,141 @@
-//! PyTorch's tanh approximation of GELU (`torch.nn.GELU(approximate='tanh')`),
-//! `0.5*x*(1 + tanh(sqrt(2/pi)*(x + 0.044715*x^3)))`, as one [`ExprNode::Gelu`] node, from the
-//! arrangements kernels compile it to: PyTorch's `x*0.5 * (tanh(w) + 1)` and `x*0.5*tanh(w) +
-//! x*0.5`, CUTLASS's `GELU_taylor` `0.5 * (x*tanh(w) + x)`, and the sigmoid form `x / (1 + e^{-2w})`
-//! of CK's `FastGelu`. A kernel spells the constants rounded, so the rewrite equates reals within
-//! `RELATIVE_TOLERANCE`.
+//! PyTorch's tanh-approximate GELU (`0.5 * x * (1 + tanh(sqrt(2 / pi) * (x + 0.044715 * x^3)))`)
+//! across PyTorch, CUTLASS `GELU_taylor`, and CK `FastGelu` sigmoid arrangements.
 
-use revolta_common::commutative::either;
+use std::borrow::Cow;
+
 use rug::Rational;
 
-use super::patterns::Matcher;
+use super::patterns::{Matcher, within_relative_tolerance};
 use crate::{ExprArena, ExprId, ExprNode};
+
+pub(super) fn torch_gelu(arena: &mut Cow<'_, ExprArena>, expr_id: ExprId) -> Option<ExprId> {
+    let matcher = Matcher::new(arena);
+    let (input, exponent, sign) =
+        match_tanh_gelu(matcher, expr_id).or_else(|| match_sigmoid_gelu(matcher, expr_id))?;
+    let (outer_scale, cubic_expr) = matcher.scaled(exponent);
+    let (cubic_scale, cubic_coeff) = match_cubic(matcher, cubic_expr, input)?;
+    let half_scale = (outer_scale * cubic_scale * sign) / 2u32;
+
+    let matches_constants =
+        within_relative_tolerance(&half_scale, SQRT_2_OVER_PI, GELU_CONSTANT_TOLERANCE)
+            && within_relative_tolerance(&cubic_coeff, CUBIC_COEFFICIENT, GELU_CONSTANT_TOLERANCE);
+    matches_constants.then(|| arena.to_mut().gelu(input))
+}
 
 const SQRT_2_OVER_PI: f64 = 0.797_884_560_802_865_4;
 const CUBIC_COEFFICIENT: f64 = 0.044_715;
+// Accommodates FP32 rounding and hand-folded products (CK folds `0.797885 * 0.044715` to
+// `0.035677`, 1.2e-5 off).
+const GELU_CONSTANT_TOLERANCE: f64 = 2e-5;
 
-/// How far a kernel's constants may sit from PyTorch's: f32 rounding, products folded by hand
-/// (CK's FastGelu writes 0.797885 * 0.044715 as 0.035677, 1.2e-5 off).
-const RELATIVE_TOLERANCE: f64 = 2e-5;
-
-/// One of the forms of `0.5*x*(1 + tanh(w))` above, with `2w = s * (x + k*x^3)`, `s/2` and `k`
-/// PyTorch's coefficients up to rounding, as `Gelu(x)`. Returns that `x`.
-pub(super) fn torch_gelu(arena: &ExprArena, id: ExprId) -> Option<ExprId> {
-    let m = Matcher::new(arena);
-
-    let (x, exponent, sign) = tanh_form(m, id).or_else(|| sigmoid_form(m, id))?;
-    let (scale, inner) = m.scaled(exponent);
-    let (factor, cubic) = m.cubic(inner, x)?;
-    let scale = scale * factor * sign;
-
-    (near(scale / 2u32, SQRT_2_OVER_PI) && near(cubic, CUBIC_COEFFICIENT)).then_some(x)
-}
-
-fn near(value: Rational, target: f64) -> bool {
-    ((value.to_f64() - target) / target).abs() <= RELATIVE_TOLERANCE
-}
-
-/// `x` and the exponent `2w` of `0.5*x*(1 + tanh(w))` written with a `tanh`: `x*0.5 * (tanh(w) +
-/// 1)`, `x*0.5 * tanh(w) + x*0.5` or `0.5 * (x*tanh(w) + x)`; the sign is 1.
-fn tanh_form(m: Matcher, id: ExprId) -> Option<(ExprId, ExprId, i32)> {
-    let (x, exponent) = match *m.node(id) {
-        ExprNode::Mul(a, b) => either(a, b, |p, q| {
-            if let Some(exponent) = one_plus_tanh(m, q) {
-                return Some((m.halved(p)?, exponent));
-            }
-            m.is(p, (1, 2)).then(|| x_tanh_plus_x(m, q)).flatten()
-        })?,
-        ExprNode::Add(a, b) => either(a, b, |product, c| {
-            let ExprNode::Mul(p, q) = *m.node(product) else {
-                return None;
-            };
-            either(p, q, |half_x, t| {
-                let exponent = m.tanh(t)?;
-                let x = m.halved(half_x)?;
-                m.same(half_x, c).then_some((x, exponent))
+/// Match `(x * 0.5) * (tanh(w) + 1)`, `(x * 0.5) * tanh(w) + (x * 0.5)`, or
+/// `0.5 * (x * tanh(w) + x)`, returning `(x, 2w, 1)`.
+fn match_tanh_gelu(matcher: Matcher, expr_id: ExprId) -> Option<(ExprId, ExprId, i32)> {
+    let (input, exponent) = if let Some(found) = matcher.match_mul(expr_id, |first, second| {
+        if let Some(exponent) = matcher.match_add(second, |tanh_node, unit_id| {
+            match_expanded_tanh(matcher, tanh_node).filter(|_| matcher.is(unit_id, 1))
+        }) {
+            return Some((match_halved(matcher, first)?, exponent));
+        }
+        matcher
+            .is(first, (1, 2))
+            .then(|| match_factored_tanh_sum(matcher, second))
+            .flatten()
+    }) {
+        found
+    } else {
+        matcher.match_add(expr_id, |product_id, addend_id| {
+            matcher.match_mul(product_id, |half_input, tanh_node| {
+                let exponent = match_expanded_tanh(matcher, tanh_node)?;
+                let input = match_halved(matcher, half_input)?;
+                matcher
+                    .same(half_input, addend_id)
+                    .then_some((input, exponent))
             })
-        })?,
-        _ => return None,
+        })?
     };
-    Some((x, exponent, 1))
+    Some((input, exponent, 1))
 }
 
-/// `x` and the exponent `u` of `x / (1 + e^u)` or `x * (1 / (1 + e^u))`, which is
-/// `0.5*x*(1 + tanh(w))` for `u = -2w`; the sign is -1.
-fn sigmoid_form(m: Matcher, id: ExprId) -> Option<(ExprId, ExprId, i32)> {
-    let (x, denominator) = match *m.node(id) {
-        ExprNode::Div(x, denominator) => (x, denominator),
-        ExprNode::Mul(a, b) => either(a, b, |x, reciprocal| match *m.node(reciprocal) {
-            ExprNode::Div(one, denominator) if m.is(one, 1) => Some((x, denominator)),
-            _ => None,
+/// Match `x / (1 + e^u)` or `x * (1 / (1 + e^u))`, which equals `0.5 * x * (1 + tanh(w))` for
+/// `u = -2w`, returning `(x, u, -1)`.
+fn match_sigmoid_gelu(matcher: Matcher, expr_id: ExprId) -> Option<(ExprId, ExprId, i32)> {
+    let (input, denominator) = match *matcher.node(expr_id) {
+        ExprNode::Div(input, denominator) => (input, denominator),
+        ExprNode::Mul(..) => matcher.match_mul(expr_id, |input, reciprocal| {
+            match *matcher.node(reciprocal) {
+                ExprNode::Div(one, denominator) if matcher.is(one, 1) => Some((input, denominator)),
+                _ => None,
+            }
         })?,
         _ => return None,
     };
-    let ExprNode::Add(a, b) = *m.node(denominator) else {
-        return None;
-    };
-    let exponent = either(a, b, |one, e| match *m.node(e) {
-        ExprNode::Exp(exponent) if m.is(one, 1) => Some(exponent),
-        _ => None,
+    let exponent = matcher.match_add(denominator, |unit_id, exp_id| {
+        matcher
+            .is(unit_id, 1)
+            .then(|| matcher.exp_arg(exp_id))
+            .flatten()
     })?;
-    Some((x, exponent, -1))
+    Some((input, exponent, -1))
 }
 
-/// The exponent `2w` of `tanh(w) + 1`.
-fn one_plus_tanh(m: Matcher, id: ExprId) -> Option<ExprId> {
-    let ExprNode::Add(a, b) = *m.node(id) else {
-        return None;
-    };
-
-    either(a, b, |t, one| m.tanh(t).filter(|_| m.is(one, 1)))
-}
-
-/// `x` and the exponent `2w` of `x*tanh(w) + x`.
-fn x_tanh_plus_x(m: Matcher, id: ExprId) -> Option<(ExprId, ExprId)> {
-    let ExprNode::Add(a, b) = *m.node(id) else {
-        return None;
-    };
-
-    either(a, b, |product, x| {
-        let ExprNode::Mul(p, q) = *m.node(product) else {
-            return None;
-        };
-        either(p, q, |same_x, t| {
-            let exponent = m.tanh(t)?;
-            m.same(same_x, x).then_some((x, exponent))
+fn match_factored_tanh_sum(matcher: Matcher, expr_id: ExprId) -> Option<(ExprId, ExprId)> {
+    matcher.match_add(expr_id, |product_id, input| {
+        matcher.match_mul(product_id, |matched_input, tanh_node| {
+            let exponent = match_expanded_tanh(matcher, tanh_node)?;
+            matcher
+                .same(matched_input, input)
+                .then_some((input, exponent))
         })
     })
+}
+
+/// Match `(e^{2w} - 1) / (e^{2w} + 1)` and return the exponent `2w`.
+fn match_expanded_tanh(matcher: Matcher, expr_id: ExprId) -> Option<ExprId> {
+    let ExprNode::Div(numerator, denominator) = *matcher.node(expr_id) else {
+        return None;
+    };
+    let ExprNode::Sub(exp_node, one) = *matcher.node(numerator) else {
+        return None;
+    };
+    if !matcher.is(one, 1) {
+        return None;
+    }
+    let exponent = matcher.exp_arg(exp_node)?;
+    matcher.match_add(denominator, |term, unit| {
+        (matcher.same(term, exp_node) && matcher.is(unit, 1)).then_some(exponent)
+    })
+}
+
+fn match_halved(matcher: Matcher, expr_id: ExprId) -> Option<ExprId> {
+    matcher.match_mul(expr_id, |operand, half| {
+        matcher.is(half, (1, 2)).then_some(operand)
+    })
+}
+
+/// Match `scale * (variable + cubic_coeff * variable^3)` in unfactored or factored
+/// `variable * (scale + scale * cubic_coeff * variable^2)` form, returning `(scale, cubic_coeff)`.
+fn match_cubic(
+    matcher: Matcher,
+    expr_id: ExprId,
+    variable: ExprId,
+) -> Option<(Rational, Rational)> {
+    if let Some(cube) = matcher.match_add(expr_id, |linear, cube_term| {
+        matcher
+            .monomial(cube_term, variable)
+            .filter(|_| matcher.same(linear, variable))
+    }) {
+        return (cube.degree == 3).then(|| (Rational::from(1), cube.coefficient));
+    }
+
+    let quadratic = matcher.match_mul(expr_id, |linear, poly| {
+        matcher.same(linear, variable).then_some(poly)
+    })?;
+    let (scale, square) = matcher.match_add(quadratic, |const_id, square_term| {
+        Some((
+            matcher.constant(const_id)?,
+            matcher.monomial(square_term, variable)?,
+        ))
+    })?;
+    (square.degree == 2 && scale != 0).then(|| (scale.clone(), square.coefficient / scale))
 }

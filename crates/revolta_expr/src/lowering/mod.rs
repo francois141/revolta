@@ -1,11 +1,9 @@
 //! Type-aware operation lowering from [`crate::symbolic_full`] to [`crate::symbolic_simplified`].
 
 mod base2;
-mod bit_delta_pattern;
-mod functions;
+mod bit_extraction;
 mod prmt;
 mod sign_mask;
-mod word_bits;
 
 use id_collections::IdVec;
 
@@ -23,19 +21,19 @@ pub(crate) fn lower_typed_operation(
     lower_child: impl Fn(full::ExprId) -> simplified::ExprId + Copy,
     lowering: Lowering,
 ) -> Result<simplified::ExprId, LowerError> {
-    let lowered =
-        match bit_delta_pattern::lower_packed_sign_bit(source, node_id, target, lower_child) {
-            Some(packed_bit) => packed_bit,
-            None => lower_operation(
-                target,
-                source.node(node_id),
-                op_type,
-                lower_child,
-                &source.strings,
-                lowering,
-            )
-            .expect("typed full-IR node must be an operation"),
-        };
+    let lowered = match bit_extraction::lower_packed_sign_bit(source, node_id, target, lower_child)
+    {
+        Some(packed_bit) => packed_bit,
+        None => lower_operation(
+            target,
+            source.node(node_id),
+            op_type,
+            lower_child,
+            &source.strings,
+            lowering,
+        )
+        .expect("typed full-IR node must be an operation"),
+    };
 
     if let Some(operation) = opaque_bitwise_op_name(target.node(lowered))
         && !is_word32(op_type)
@@ -79,34 +77,23 @@ pub(crate) fn lower_operation(
         Rem(left, right) => target.rem(lower_child(left), lower_child(right)),
         Neg(operand) => target.neg(lower_child(operand)),
         Exp(operand) => target.exp(lower_child(operand)),
-        Exp2(operand) => match lowering {
-            Lowering::Folded => base2::lower_exp2(target, lower_child(operand)),
-            Lowering::Exact => base2::lower_exp2_exact(target, lower_child(operand)),
-        },
+        Exp2(operand) => base2::lower_exp2(target, lower_child(operand), lowering),
         Log(operand) => target.log(lower_child(operand)),
-        Log2(operand) => match lowering {
-            Lowering::Folded => base2::lower_log2(target, lower_child(operand)),
-            Lowering::Exact => base2::lower_log2_exact(target, lower_child(operand)),
-        },
+        Log2(operand) => base2::lower_log2(target, lower_child(operand), lowering),
         Sqrt(operand) => target.sqrt(lower_child(operand)),
-        Rcp(operand) => functions::lower_rcp(target, lower_child(operand)),
+        Rcp(operand) => target.rcp(lower_child(operand)),
         Erf(operand) => target.erf(lower_child(operand)),
         Gelu(operand) => target.gelu(lower_child(operand)),
-        Tanh(operand) => functions::lower_tanh(target, lower_child(operand)),
+        Tanh(operand) => target.tanh(lower_child(operand)),
         Rsqrt(operand) => {
             let root = target.sqrt(lower_child(operand));
-            functions::lower_rcp(target, root)
+            target.rcp(root)
         }
-        Sigmoid(operand) => functions::lower_sigmoid(target, lower_child(operand)),
-        Median3(first, second, third) => functions::lower_median3(
-            target,
-            lower_child(first),
-            lower_child(second),
-            lower_child(third),
-        ),
-        Copysign(magnitude, sign) => {
-            functions::lower_copysign(target, lower_child(magnitude), lower_child(sign))
+        Sigmoid(operand) => target.sigmoid(lower_child(operand)),
+        Median3(first, second, third) => {
+            target.median3(lower_child(first), lower_child(second), lower_child(third))
         }
+        Copysign(magnitude, sign) => target.copysign(lower_child(magnitude), lower_child(sign)),
         Max(left, right) => target.max(lower_child(left), lower_child(right)),
         Min(left, right) => target.min(lower_child(left), lower_child(right)),
         Abs(operand) => target.abs(lower_child(operand)),
@@ -164,12 +151,9 @@ pub(crate) fn lower_operation(
             lower_child(false_branch),
         ),
         ToFloat(operand) => target.to_float(lower_child(operand)),
-        Fma(first, second, third) => functions::lower_fma(
-            target,
-            lower_child(first),
-            lower_child(second),
-            lower_child(third),
-        ),
+        Fma(first, second, third) => {
+            target.fma(lower_child(first), lower_child(second), lower_child(third))
+        }
         SymbolicRead { array, index } => target.symbolic_read(&strings[array], lower_child(index)),
     })
 }

@@ -1,6 +1,5 @@
-//! Matchers of general expression shapes a rewrite recognizes: constants, structural
-//! equality, halving and constant scaling, monomials and cubics, the `tanh` form the analyses
-//! build, and the selects piecewise activations compile to.
+//! Expression-shape matchers, constant helpers, and replacement builders shared across activation
+//! rewrites.
 
 use std::collections::HashMap;
 
@@ -8,19 +7,17 @@ use revolta_common::commutative::either;
 use revolta_common::monomial::Monomial;
 use rug::Rational;
 
-use crate::{ExprArena, ExprId, ExprNode, RealRepr};
+use crate::{ExprArena, ExprId, ExprNode, Real, RealRepr};
 
-/// A select on `x` against a constant `threshold`: `above` where `x` is above it, `below` where
-/// it is below. The comparison's strictness is dropped, so a rewrite of one must check that its
-/// two pieces agree at `threshold`.
+/// A select comparing `operand` against a constant `threshold`. Comparison strictness is dropped,
+/// so callers rewriting a split must ensure `above` and `below` agree at `threshold`.
 pub(super) struct Split {
-    pub(super) x: ExprId,
+    pub(super) operand: ExprId,
     pub(super) threshold: Rational,
     pub(super) above: ExprId,
     pub(super) below: ExprId,
 }
 
-/// A select condition a matcher takes to hold, or not.
 #[derive(Clone, Copy)]
 pub(super) struct Assume {
     pub(super) condition: ExprId,
@@ -32,106 +29,105 @@ pub(super) struct Matcher<'a> {
     arena: &'a ExprArena,
 }
 
+pub(super) fn constant_node(arena: &mut ExprArena, value: &Rational) -> ExprId {
+    match value.is_integer().then(|| value.numer().to_i64()).flatten() {
+        Some(integer) => arena.int(integer),
+        None => arena.real(Real::from_rational(value.clone())),
+    }
+}
+
+pub(super) fn scaled_node(arena: &mut ExprArena, scale: &Rational, operand: ExprId) -> ExprId {
+    if *scale == 1 {
+        return operand;
+    }
+    let scale_id = constant_node(arena, scale);
+    arena.mul(scale_id, operand)
+}
+
+pub(super) fn dyadic_float((mantissa, shift): (i64, u32)) -> Rational {
+    Rational::from((mantissa, 1)) >> shift
+}
+
+pub(super) fn dyadic_floats(entries: &[(i64, u32)]) -> Vec<Rational> {
+    entries.iter().copied().map(dyadic_float).collect()
+}
+
+pub(super) fn within_relative_tolerance(value: &Rational, target: f64, tolerance: f64) -> bool {
+    ((value.to_f64() - target) / target).abs() <= tolerance
+}
+
 impl<'a> Matcher<'a> {
     pub(super) fn new(arena: &'a ExprArena) -> Self {
         Self { arena }
     }
 
-    pub(super) fn node(self, id: ExprId) -> &'a ExprNode {
-        self.arena.node(id)
+    pub(super) fn node(self, expr_id: ExprId) -> &'a ExprNode {
+        self.arena.node(expr_id)
     }
 
-    /// The exponent `2w` of `tanh(w) = (e^{2w} - 1) / (e^{2w} + 1)`.
-    pub(super) fn tanh(self, id: ExprId) -> Option<ExprId> {
-        let ExprNode::Div(num, den) = *self.node(id) else {
+    pub(super) fn match_add<T>(
+        self,
+        expr_id: ExprId,
+        try_order: impl Fn(ExprId, ExprId) -> Option<T>,
+    ) -> Option<T> {
+        let ExprNode::Add(left, right) = *self.node(expr_id) else {
             return None;
         };
-
-        let (&ExprNode::Sub(e, one), &ExprNode::Add(a, b)) = (self.node(num), self.node(den))
-        else {
-            return None;
-        };
-
-        let ExprNode::Exp(exponent) = *self.node(e) else {
-            return None;
-        };
-
-        let e_plus_one = |f: ExprId, one: ExprId| self.same(f, e) && self.is(one, 1);
-        (self.is(one, 1) && (e_plus_one(a, b) || e_plus_one(b, a))).then_some(exponent)
+        either(left, right, try_order)
     }
 
-    /// `x` of `x * 0.5`.
-    pub(super) fn halved(self, id: ExprId) -> Option<ExprId> {
-        let ExprNode::Mul(a, b) = *self.node(id) else {
+    pub(super) fn match_mul<T>(
+        self,
+        expr_id: ExprId,
+        try_order: impl Fn(ExprId, ExprId) -> Option<T>,
+    ) -> Option<T> {
+        let ExprNode::Mul(left, right) = *self.node(expr_id) else {
             return None;
         };
-
-        either(a, b, |x, half| self.is(half, (1, 2)).then_some(x))
+        either(left, right, try_order)
     }
 
-    /// `id` as `s * rest`, `s` the product of the constant factors atop its `mul` chain, a
-    /// doubling `y + y` (how LLVM writes `2 * y`) counting 2.
-    pub(super) fn scaled(self, mut id: ExprId) -> (Rational, ExprId) {
-        let mut scale = Rational::from(1);
-
-        loop {
-            match *self.node(id) {
-                ExprNode::Mul(a, b) => {
-                    let Some((c, rest)) = either(a, b, |c, rest| Some((self.constant(c)?, rest)))
-                    else {
-                        break;
-                    };
-                    scale *= c;
-                    id = rest;
-                }
-                ExprNode::Add(a, b) if self.same(a, b) => {
-                    scale *= 2;
-                    id = a;
-                }
-                _ => break,
-            }
-        }
-
-        (scale, id)
-    }
-
-    /// `(c, k)` of `c * (x + k*x^3)`: an `add` of `x` and `k*x^3` (`c` is 1), or the product
-    /// `x * (c + c*k*x^2)` CUTLASS and CK write.
-    pub(super) fn cubic(self, id: ExprId, x: ExprId) -> Option<(Rational, Rational)> {
-        match *self.node(id) {
-            ExprNode::Add(a, b) => {
-                let cube = either(a, b, |linear, cube| {
-                    self.monomial(cube, x).filter(|_| self.same(linear, x))
-                })?;
-                (cube.degree == 3).then(|| (Rational::from(1), cube.coefficient))
-            }
-            ExprNode::Mul(a, b) => {
-                let quadratic = either(a, b, |same_x, poly| self.same(same_x, x).then_some(poly))?;
-                let ExprNode::Add(p, q) = *self.node(quadratic) else {
-                    return None;
-                };
-                let (c, square) = either(p, q, |c, square| {
-                    Some((self.constant(c)?, self.monomial(square, x)?))
-                })?;
-                (square.degree == 2 && c != 0).then(|| (c.clone(), square.coefficient / c))
-            }
+    pub(super) fn exp_arg(self, expr_id: ExprId) -> Option<ExprId> {
+        match *self.node(expr_id) {
+            ExprNode::Exp(argument) => Some(argument),
             _ => None,
         }
     }
 
-    /// `id` as a product of constants and copies of `x`, in any association.
-    pub(super) fn monomial(self, id: ExprId, x: ExprId) -> Option<Monomial<Rational>> {
-        if self.same(id, x) {
+    /// Peel outer constant factors and `operand + operand` doublings, returning `(scale, base)`.
+    pub(super) fn scaled(self, mut expr_id: ExprId) -> (Rational, ExprId) {
+        let mut scale = Rational::from(1);
+        loop {
+            if let Some((factor, rest)) = self.match_mul(expr_id, |const_id, rest| {
+                Some((self.constant(const_id)?, rest))
+            }) {
+                scale *= factor;
+                expr_id = rest;
+            } else if let ExprNode::Add(left, right) = *self.node(expr_id)
+                && self.same(left, right)
+            {
+                scale *= 2;
+                expr_id = left;
+            } else {
+                break;
+            }
+        }
+        (scale, expr_id)
+    }
+
+    pub(super) fn monomial(self, expr_id: ExprId, variable: ExprId) -> Option<Monomial<Rational>> {
+        if self.same(expr_id, variable) {
             return Some(Monomial {
                 coefficient: Rational::from(1),
                 degree: 1,
             });
         }
-
-        match *self.node(id) {
-            ExprNode::Mul(a, b) => Some(self.monomial(a, x)? * self.monomial(b, x)?),
+        match *self.node(expr_id) {
+            ExprNode::Mul(left, right) => {
+                Some(self.monomial(left, variable)? * self.monomial(right, variable)?)
+            }
             _ => Some(Monomial {
-                coefficient: self.constant(id)?,
+                coefficient: self.constant(expr_id)?,
                 degree: 0,
             }),
         }
@@ -141,191 +137,128 @@ impl<'a> Matcher<'a> {
         crate::structurally_equal(self.arena, left, self.arena, right)
     }
 
-    /// `id` as a select on one expression against a constant.
-    pub(super) fn split(self, id: ExprId) -> Option<Split> {
-        let ExprNode::Select(condition, then, otherwise) = *self.node(id) else {
+    pub(super) fn is_square_of(self, expr_id: ExprId, base: ExprId) -> bool {
+        matches!(
+            *self.node(expr_id),
+            ExprNode::Mul(left, right) if self.same(left, base) && self.same(right, base)
+        )
+    }
+
+    pub(super) fn split(self, expr_id: ExprId) -> Option<Split> {
+        let ExprNode::Select(condition, true_branch, false_branch) = *self.node(expr_id) else {
             return None;
         };
-
-        let (less, a, b) = match *self.node(condition) {
-            ExprNode::Lt(a, b) | ExprNode::Le(a, b) => (true, a, b),
-            ExprNode::Gt(a, b) | ExprNode::Ge(a, b) => (false, a, b),
+        let (is_less, left, right) = match *self.node(condition) {
+            ExprNode::Lt(left, right) | ExprNode::Le(left, right) => (true, left, right),
+            ExprNode::Gt(left, right) | ExprNode::Ge(left, right) => (false, left, right),
             _ => return None,
         };
-
-        let (x, threshold, holds_above) = match (self.constant(a), self.constant(b)) {
-            (None, Some(c)) => (a, c, !less),
-            (Some(c), None) => (b, c, less),
+        let (operand, threshold, holds_above) = match (self.constant(left), self.constant(right)) {
+            (None, Some(constant)) => (left, constant, !is_less),
+            (Some(constant), None) => (right, constant, is_less),
             _ => return None,
         };
-
         let (above, below) = if holds_above {
-            (then, otherwise)
+            (true_branch, false_branch)
         } else {
-            (otherwise, then)
+            (false_branch, true_branch)
         };
-
         Some(Split {
-            x,
+            operand,
             threshold,
             above,
             below,
         })
     }
 
-    /// `(x, c)` of `max(x, c)`, a `max` node or the select `x > c ? x : c`.
-    pub(super) fn lower_bound(self, id: ExprId) -> Option<(ExprId, Rational)> {
-        if let ExprNode::Max(a, b) = *self.node(id) {
-            return either(a, b, |x, c| Some((x, self.constant(c)?)));
-        }
-
-        let split = self.split(id)?;
-        let below = self.constant(split.below)?;
-        (self.same(split.above, split.x) && below == split.threshold).then_some((split.x, below))
-    }
-
-    /// `(x, c)` of `min(x, c)`, a `min` node or the select `x < c ? x : c`.
-    pub(super) fn upper_bound(self, id: ExprId) -> Option<(ExprId, Rational)> {
-        if let ExprNode::Min(a, b) = *self.node(id) {
-            return either(a, b, |x, c| Some((x, self.constant(c)?)));
-        }
-
-        let split = self.split(id)?;
-        let above = self.constant(split.above)?;
-        (self.same(split.below, split.x) && above == split.threshold).then_some((split.x, above))
-    }
-
-    /// `k` of `x + k`: `x` itself, or an `add` or `sub` of `x` and a constant.
-    pub(super) fn offset(self, id: ExprId, x: ExprId) -> Option<Rational> {
-        if self.same(id, x) {
+    /// Match `base + offset` or `base - offset` and return the signed `offset`.
+    pub(super) fn offset(self, expr_id: ExprId, base: ExprId) -> Option<Rational> {
+        if self.same(expr_id, base) {
             return Some(Rational::new());
         }
-
-        match *self.node(id) {
-            ExprNode::Add(a, b) => {
-                either(a, b, |y, k| self.constant(k).filter(|_| self.same(y, x)))
+        if let Some(added) = self.match_add(expr_id, |term, const_id| {
+            self.constant(const_id).filter(|_| self.same(term, base))
+        }) {
+            return Some(added);
+        }
+        match *self.node(expr_id) {
+            ExprNode::Sub(term, const_id) if self.same(term, base) => {
+                Some(-self.constant(const_id)?)
             }
-            ExprNode::Sub(y, k) if self.same(y, x) => Some(-self.constant(k)?),
             _ => None,
         }
     }
 
-    /// `id` with every select on `assume`'s condition at its head resolved to the side taken.
-    pub(super) fn resolve(self, mut id: ExprId, assume: Option<Assume>) -> ExprId {
-        let Some(assume) = assume else {
-            return id;
-        };
-        while let ExprNode::Select(condition, then, otherwise) = *self.node(id) {
-            if !self.same(condition, assume.condition) {
-                break;
-            }
-            id = if assume.holds { then } else { otherwise };
+    pub(super) fn minus_one(self, expr_id: ExprId) -> Option<ExprId> {
+        if let Some(operand) = self.match_add(expr_id, |operand, const_id| {
+            self.is(const_id, -1).then_some(operand)
+        }) {
+            return Some(operand);
         }
-        id
+        match *self.node(expr_id) {
+            ExprNode::Sub(operand, one) if self.is(one, 1) => Some(operand),
+            _ => None,
+        }
     }
 
-    /// The coefficients, highest degree first, of `id` as a polynomial in `t` written by
-    /// Horner's rule, `(c_n * t + c_(n-1)) * t + ... + c_0` (a missing `+ c_0` is a zero), with
-    /// every select on `assume`'s condition resolved.
+    pub(super) fn is_ln2(self, expr_id: ExprId) -> bool {
+        matches!(*self.node(expr_id), ExprNode::Log(two) if self.is(two, 2))
+    }
+
+    /// Extract coefficients (highest degree first) of a Horner polynomial in `variable`, resolving
+    /// head selects on `assumption`'s condition.
     pub(super) fn horner(
         self,
-        id: ExprId,
-        t: ExprId,
-        assume: Option<Assume>,
+        expr_id: ExprId,
+        variable: ExprId,
+        assumption: Option<Assume>,
     ) -> Option<Vec<Rational>> {
-        let id = self.resolve(id, assume);
-        if let Some(c) = self.constant(id) {
-            return Some(vec![c]);
+        let resolved_id = self.resolve(expr_id, assumption);
+        if let Some(constant) = self.constant(resolved_id) {
+            return Some(vec![constant]);
         }
-        let (product, c0) = match *self.node(id) {
-            ExprNode::Add(a, b) => either(a, b, |product, c| {
-                Some((product, self.constant(self.resolve(c, assume))?))
+        let (product_id, constant_term) = match *self.node(resolved_id) {
+            ExprNode::Add(..) => self.match_add(resolved_id, |product, const_id| {
+                Some((product, self.constant(self.resolve(const_id, assumption))?))
             })?,
-            ExprNode::Mul(..) => (id, Rational::new()),
+            ExprNode::Mul(..) => (resolved_id, Rational::new()),
             _ => return None,
         };
-        let ExprNode::Mul(p, q) = *self.node(self.resolve(product, assume)) else {
-            return None;
-        };
-        let t = self.resolve(t, assume);
-        let mut coefficients = either(p, q, |higher, factor| {
-            self.same(self.resolve(factor, assume), t)
-                .then(|| self.horner(higher, t, assume))
+        let resolved_product = self.resolve(product_id, assumption);
+        let resolved_var = self.resolve(variable, assumption);
+        let mut coefficients = self.match_mul(resolved_product, |higher, factor| {
+            self.same(self.resolve(factor, assumption), resolved_var)
+                .then(|| self.horner(higher, resolved_var, assumption))
                 .flatten()
         })?;
-        coefficients.push(c0);
+        coefficients.push(constant_term);
         Some(coefficients)
     }
 
-    /// The coefficients, lowest degree first and without trailing zeros, of `id` as a
-    /// polynomial in `t` with constant coefficients, in any association of `add`, `sub`, `mul`
-    /// and `neg`; with `root`, the product `root * root` (`x * x` for `t = |x|`) is `t^2`.
+    /// Extract coefficients (lowest degree first, without trailing zeros) of a polynomial in
+    /// `variable`; when `square_root` is provided, `square_root * square_root` counts as
+    /// `variable^2` (for `variable = |x|` and `x * x`).
     pub(super) fn polynomial(
         self,
-        id: ExprId,
-        t: ExprId,
-        root: Option<ExprId>,
+        expr_id: ExprId,
+        variable: ExprId,
+        square_root: Option<ExprId>,
     ) -> Option<Vec<Rational>> {
-        let mut read = HashMap::new();
-        let mut coefficients = self.read_polynomial(id, t, root, &mut read)?;
-        while coefficients.last().is_some_and(|c| *c == 0) {
+        let mut memo = HashMap::new();
+        let mut coefficients = self.read_polynomial(expr_id, variable, square_root, &mut memo)?;
+        while coefficients.last().is_some_and(|coeff| *coeff == 0) {
             coefficients.pop();
         }
         Some(coefficients)
     }
 
-    fn read_polynomial(
-        self,
-        id: ExprId,
-        t: ExprId,
-        root: Option<ExprId>,
-        read: &mut HashMap<ExprId, Option<Vec<Rational>>>,
-    ) -> Option<Vec<Rational>> {
-        if let Some(found) = read.get(&id) {
-            return found.clone();
-        }
-        let found = self.polynomial_node(id, t, root, read);
-        read.insert(id, found.clone());
-        found
-    }
-
-    fn polynomial_node(
-        self,
-        id: ExprId,
-        t: ExprId,
-        root: Option<ExprId>,
-        read: &mut HashMap<ExprId, Option<Vec<Rational>>>,
-    ) -> Option<Vec<Rational>> {
-        if self.same(id, t) {
-            return Some(vec![Rational::new(), Rational::from(1)]);
-        }
-        if let Some(c) = self.constant(id) {
-            return Some(vec![c]);
-        }
-        let is_root = |e: ExprId| root.is_some_and(|r| self.same(e, r));
-        let mut sub = |e: ExprId| self.read_polynomial(e, t, root, read);
-        match *self.node(id) {
-            ExprNode::Add(a, b) => Some(sum(sub(a)?, sub(b)?)),
-            ExprNode::Sub(a, b) => Some(sum(sub(a)?, negated(sub(b)?))),
-            ExprNode::Neg(a) => Some(negated(sub(a)?)),
-            ExprNode::Mul(a, b) if is_root(a) && is_root(b) => {
-                Some(vec![Rational::new(), Rational::new(), Rational::from(1)])
-            }
-            ExprNode::Mul(a, b) => {
-                let product = product(&sub(a)?, &sub(b)?);
-                (product.len() <= MAX_POLYNOMIAL_DEGREE + 1).then_some(product)
-            }
-            _ => None,
-        }
-    }
-
     pub(super) fn linear(
         self,
-        expr: ExprId,
+        expr_id: ExprId,
         basis_leaves: &[ExprId],
     ) -> Option<(Vec<Rational>, Rational)> {
         let (terms, constant) =
-            self.collect_linear_terms(&[expr], LinearBasis::Fixed(basis_leaves))?;
+            self.collect_linear_terms(&[expr_id], LinearBasis::Fixed(basis_leaves))?;
         let coefficients = basis_leaves
             .iter()
             .map(|&leaf| {
@@ -343,6 +276,141 @@ impl<'a> Matcher<'a> {
         roots: &[ExprId],
     ) -> Option<(Vec<(ExprId, Rational)>, Rational)> {
         self.collect_linear_terms(roots, LinearBasis::AnyTerm)
+    }
+
+    /// Match `sign_source < 0 ? -|magnitude| : |magnitude|` and return `(sign_source, magnitude)`.
+    pub(super) fn copysign(self, expr_id: ExprId) -> Option<(ExprId, ExprId)> {
+        let ExprNode::Select(condition, negative_branch, positive_branch) = *self.node(expr_id)
+        else {
+            return None;
+        };
+        let ExprNode::Lt(sign_source, zero) = *self.node(condition) else {
+            return None;
+        };
+        let magnitude = self.abs(positive_branch)?;
+        let negated_mag = self.abs(self.negated(negative_branch)?)?;
+        (self.is(zero, 0) && self.same(magnitude, negated_mag)).then_some((sign_source, magnitude))
+    }
+
+    pub(super) fn negated(self, expr_id: ExprId) -> Option<ExprId> {
+        match *self.node(expr_id) {
+            ExprNode::Neg(operand) => Some(operand),
+            ExprNode::Sub(zero, operand) if self.is(zero, 0) => Some(operand),
+            _ => None,
+        }
+    }
+
+    pub(super) fn abs(self, expr_id: ExprId) -> Option<ExprId> {
+        match *self.node(expr_id) {
+            ExprNode::Abs(operand) => Some(operand),
+            _ => None,
+        }
+    }
+
+    pub(super) fn is_abs_of(self, expr_id: ExprId, target: ExprId) -> bool {
+        self.abs(expr_id)
+            .is_some_and(|inner| self.same(inner, target))
+    }
+
+    /// Match `sign_source < 0 ? -|positive_branch| : positive_branch` and return `positive_branch`.
+    pub(super) fn signed_by(self, expr_id: ExprId, sign_source: ExprId) -> Option<ExprId> {
+        let ExprNode::Select(condition, negative_branch, positive_branch) = *self.node(expr_id)
+        else {
+            return None;
+        };
+        let ExprNode::Lt(compared, zero) = *self.node(condition) else {
+            return None;
+        };
+        let magnitude = self.abs(self.negated(negative_branch)?)?;
+        (self.same(compared, sign_source)
+            && self.is(zero, 0)
+            && self.same(magnitude, positive_branch))
+        .then_some(positive_branch)
+    }
+
+    pub(super) fn is<T>(self, expr_id: ExprId, expected: T) -> bool
+    where
+        Rational: From<T>,
+    {
+        self.constant(expr_id)
+            .is_some_and(|constant| constant == Rational::from(expected))
+    }
+
+    pub(super) fn constant(self, expr_id: ExprId) -> Option<Rational> {
+        match self.node(expr_id) {
+            ExprNode::IntConst(value) => Some(Rational::from(*value)),
+            ExprNode::RealConst(value) => match value.repr() {
+                RealRepr::Rational(rational) => Some(rational.clone()),
+                RealRepr::NegInf | RealRepr::PosInf => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn resolve(self, mut expr_id: ExprId, assumption: Option<Assume>) -> ExprId {
+        let Some(assumption) = assumption else {
+            return expr_id;
+        };
+        while let ExprNode::Select(condition, true_branch, false_branch) = *self.node(expr_id) {
+            if !self.same(condition, assumption.condition) {
+                break;
+            }
+            expr_id = if assumption.holds {
+                true_branch
+            } else {
+                false_branch
+            };
+        }
+        expr_id
+    }
+
+    fn read_polynomial(
+        self,
+        expr_id: ExprId,
+        variable: ExprId,
+        square_root: Option<ExprId>,
+        memo: &mut HashMap<ExprId, Option<Vec<Rational>>>,
+    ) -> Option<Vec<Rational>> {
+        if let Some(cached) = memo.get(&expr_id) {
+            return cached.clone();
+        }
+        let evaluated = self.polynomial_node(expr_id, variable, square_root, memo);
+        memo.insert(expr_id, evaluated.clone());
+        evaluated
+    }
+
+    fn polynomial_node(
+        self,
+        expr_id: ExprId,
+        variable: ExprId,
+        square_root: Option<ExprId>,
+        memo: &mut HashMap<ExprId, Option<Vec<Rational>>>,
+    ) -> Option<Vec<Rational>> {
+        if self.same(expr_id, variable) {
+            return Some(vec![Rational::new(), Rational::from(1)]);
+        }
+        if let Some(constant) = self.constant(expr_id) {
+            return Some(vec![constant]);
+        }
+        let is_root =
+            |node_id: ExprId| square_root.is_some_and(|root_id| self.same(node_id, root_id));
+        let mut eval_child =
+            |child_id: ExprId| self.read_polynomial(child_id, variable, square_root, memo);
+        match *self.node(expr_id) {
+            ExprNode::Add(left, right) => Some(poly_add(eval_child(left)?, eval_child(right)?)),
+            ExprNode::Sub(left, right) => {
+                Some(poly_add(eval_child(left)?, poly_neg(eval_child(right)?)))
+            }
+            ExprNode::Neg(inner) => Some(poly_neg(eval_child(inner)?)),
+            ExprNode::Mul(left, right) if is_root(left) && is_root(right) => {
+                Some(vec![Rational::new(), Rational::new(), Rational::from(1)])
+            }
+            ExprNode::Mul(left, right) => {
+                let product = poly_mul(&eval_child(left)?, &eval_child(right)?);
+                (product.len() <= MAX_POLYNOMIAL_DEGREE + 1).then_some(product)
+            }
+            _ => None,
+        }
     }
 
     fn collect_linear_terms(
@@ -366,21 +434,19 @@ impl<'a> Matcher<'a> {
             None => terms.push((term, scale)),
         };
 
-        while let Some((expr, scale)) = pending.pop() {
+        while let Some((expr_id, scale)) = pending.pop() {
             if let LinearBasis::Fixed(leaves) = basis
-                && let Some(&leaf) = leaves.iter().find(|&&leaf| self.same(expr, leaf))
+                && let Some(&leaf) = leaves.iter().find(|&&leaf| self.same(expr_id, leaf))
             {
-                // Stop before decomposing `expr` further when `expr` itself is a basis leaf.
+                // Stop before decomposing `expr_id` further when it is itself a basis leaf.
                 record_term(leaf, scale);
                 continue;
             }
-
-            if let Some(const_val) = self.constant(expr) {
+            if let Some(const_val) = self.constant(expr_id) {
                 constant += scale * const_val;
                 continue;
             }
-
-            match *self.node(expr) {
+            match *self.node(expr_id) {
                 ExprNode::Add(left, right) => {
                     pending.extend([(right, scale.clone()), (left, scale)]);
                 }
@@ -388,13 +454,14 @@ impl<'a> Matcher<'a> {
                     pending.extend([(right, -scale.clone()), (left, scale)]);
                 }
                 ExprNode::Neg(inner) => pending.push((inner, -scale)),
-                ExprNode::Mul(left, right) => {
-                    let (factor, rest) =
-                        either(left, right, |c, rest| Some((self.constant(c)?, rest)))?;
+                ExprNode::Mul(..) => {
+                    let (factor, rest) = self.match_mul(expr_id, |const_id, rest| {
+                        Some((self.constant(const_id)?, rest))
+                    })?;
                     pending.push((rest, scale * factor));
                 }
                 _ => match basis {
-                    LinearBasis::AnyTerm => record_term(expr, scale),
+                    LinearBasis::AnyTerm => record_term(expr_id, scale),
                     LinearBasis::Fixed(_) => return None,
                 },
             }
@@ -402,99 +469,36 @@ impl<'a> Matcher<'a> {
 
         Some((terms, constant))
     }
-
-    /// `(x, m)` of the sign transfer `x < 0 ? -|m| : |m|`, `copysign(m, x)`.
-    pub(super) fn copysign(self, id: ExprId) -> Option<(ExprId, ExprId)> {
-        let ExprNode::Select(condition, negative, positive) = *self.node(id) else {
-            return None;
-        };
-        let ExprNode::Lt(x, zero) = *self.node(condition) else {
-            return None;
-        };
-        let magnitude = self.abs(positive)?;
-        let negated = self.abs(self.negated(negative)?)?;
-        (self.is(zero, 0) && self.same(magnitude, negated)).then_some((x, magnitude))
-    }
-
-    /// `x` of `-x` or `0 - x`.
-    pub(super) fn negated(self, id: ExprId) -> Option<ExprId> {
-        match *self.node(id) {
-            ExprNode::Neg(x) => Some(x),
-            ExprNode::Sub(zero, x) if self.is(zero, 0) => Some(x),
-            _ => None,
-        }
-    }
-
-    /// `x` of `|x|`.
-    pub(super) fn abs(self, id: ExprId) -> Option<ExprId> {
-        match *self.node(id) {
-            ExprNode::Abs(x) => Some(x),
-            _ => None,
-        }
-    }
-
-    /// `y` of the sign transfer `x < 0 ? -|y| : y` that copies `x`'s sign onto a non-negative
-    /// `y`.
-    pub(super) fn signed_by(self, id: ExprId, x: ExprId) -> Option<ExprId> {
-        let ExprNode::Select(condition, negative, y) = *self.node(id) else {
-            return None;
-        };
-        let ExprNode::Lt(a, zero) = *self.node(condition) else {
-            return None;
-        };
-        let magnitude = self.abs(self.negated(negative)?)?;
-        (self.same(a, x) && self.is(zero, 0) && self.same(magnitude, y)).then_some(y)
-    }
-
-    pub(super) fn is<T>(self, id: ExprId, value: T) -> bool
-    where
-        Rational: From<T>,
-    {
-        self.constant(id)
-            .is_some_and(|c| c == Rational::from(value))
-    }
-
-    pub(super) fn constant(self, id: ExprId) -> Option<Rational> {
-        match self.node(id) {
-            ExprNode::IntConst(v) => Some(Rational::from(*v)),
-            ExprNode::RealConst(v) => match v.repr() {
-                RealRepr::Rational(q) => Some(q.clone()),
-                RealRepr::NegInf | RealRepr::PosInf => None,
-            },
-            _ => None,
-        }
-    }
 }
 
-/// The highest degree [`Matcher::polynomial`] reads, past every library approximation's.
 const MAX_POLYNOMIAL_DEGREE: usize = 24;
-
-fn sum(mut a: Vec<Rational>, b: Vec<Rational>) -> Vec<Rational> {
-    if a.len() < b.len() {
-        a.resize(b.len(), Rational::new());
-    }
-    for (x, y) in a.iter_mut().zip(b) {
-        *x += y;
-    }
-    a
-}
-
-fn negated(a: Vec<Rational>) -> Vec<Rational> {
-    a.into_iter().map(|c| -c).collect()
-}
-
-fn product(a: &[Rational], b: &[Rational]) -> Vec<Rational> {
-    let mut product = vec![Rational::new(); a.len() + b.len() - 1];
-    for (i, x) in a.iter().enumerate() {
-        for (j, y) in b.iter().enumerate() {
-            product[i + j] += Rational::from(x * y);
-        }
-    }
-    product
-}
 
 #[derive(Clone, Copy)]
 enum LinearBasis<'a> {
     Fixed(&'a [ExprId]),
     AnyTerm,
+}
+
+fn poly_add(mut left: Vec<Rational>, right: Vec<Rational>) -> Vec<Rational> {
+    if left.len() < right.len() {
+        left.resize(right.len(), Rational::new());
+    }
+    for (left_coeff, right_coeff) in left.iter_mut().zip(right) {
+        *left_coeff += right_coeff;
+    }
+    left
+}
+
+fn poly_neg(poly: Vec<Rational>) -> Vec<Rational> {
+    poly.into_iter().map(|coeff| -coeff).collect()
+}
+
+fn poly_mul(left: &[Rational], right: &[Rational]) -> Vec<Rational> {
+    let mut product = vec![Rational::new(); left.len() + right.len() - 1];
+    for (left_deg, left_coeff) in left.iter().enumerate() {
+        for (right_deg, right_coeff) in right.iter().enumerate() {
+            product[left_deg + right_deg] += Rational::from(left_coeff * right_coeff);
+        }
+    }
+    product
 }

@@ -1,19 +1,163 @@
-//! Three approximations of `erf(z)` into the `erf` they approximate, each recognized by its
-//! float32 coefficients: libdevice's `erff` (two degree-6 polynomials split at `|z| = 1.003`,
-//! the upper one under `1 - 2^p`), OCML's `erff` (split at `|z| = 1`, the upper one under
-//! `1 - e^p`) and Abramowitz and Stegun's 7.1.26 (`1 - t P(t) e^{-z^2}`, `t = 1 / (1 + p|z|)`).
-//! `z` scaled by `1/sqrt 2` in float32 is read as scaled by its f64.
+//! Error-function (`erf`) rewrites: CUDA libdevice's `erff`, ROCm OCML's `erff`, and Abramowitz
+//! and Stegun's rational-exponential approximation 7.1.26.
 
-use revolta_common::commutative::either;
+use std::borrow::Cow;
+
 use rug::Rational;
 
-use super::libdevice_tanh::{float, floats};
-use super::patterns::{Assume, Matcher};
+use super::patterns::{Assume, Matcher, dyadic_float, dyadic_floats, within_relative_tolerance};
+use crate::concrete_real_arithmetic::f32_recip_log2_e_rational;
 use crate::{ExprArena, ExprId, ExprNode, Real};
 
-/// libdevice's `erff` coefficients, highest degree first: in `|z|` above `SPLIT`, in `z^2`
-/// below.
-const UPPER: [(i64, u32); 7] = [
+/// Collapse libdevice's split-domain `erff` (`|z| < 1.003 ? r : copysign(1 - 2^r, z)`) to
+/// `erf(z)`.
+pub(super) fn libdevice_erf(arena: &mut Cow<'_, ExprArena>, expr_id: ExprId) -> Option<ExprId> {
+    let matcher = Matcher::new(arena);
+    let ExprNode::Select(condition, poly_branch, signed_branch) = *matcher.node(expr_id) else {
+        return None;
+    };
+    let ExprNode::Lt(magnitude, bound_id) = *matcher.node(condition) else {
+        return None;
+    };
+    let input = matcher.abs(magnitude)?;
+    if matcher.constant(bound_id)? != dyadic_float(LIBDEVICE_SPLIT) {
+        return None;
+    }
+
+    let ExprNode::Sub(one, power_node) = *matcher.node(matcher.signed_by(signed_branch, input)?)
+    else {
+        return None;
+    };
+    let (scale, matched_poly) = matcher.scaled(matcher.exp_arg(power_node)?);
+    if !(matcher.is(one, 1)
+        && scale == f32_recip_log2_e_rational()
+        && matcher.same(matched_poly, poly_branch))
+    {
+        return None;
+    }
+
+    let (horner_poly, outer_factor) = matcher.match_add(poly_branch, |product_id, factor_id| {
+        matcher.match_mul(product_id, |poly_id, same_factor| {
+            matcher
+                .same(same_factor, factor_id)
+                .then_some((poly_id, factor_id))
+        })
+    })?;
+    let ExprNode::Select(is_above, upper_factor, lower_factor) = *matcher.node(outer_factor) else {
+        return None;
+    };
+    let ExprNode::Ge(checked_mag, checked_bound) = *matcher.node(is_above) else {
+        return None;
+    };
+    if !(matcher.same(checked_mag, magnitude)
+        && matcher.constant(checked_bound)? == dyadic_float(LIBDEVICE_SPLIT))
+    {
+        return None;
+    }
+    let ExprNode::Select(_, upper_var, lower_var) = *matcher.node(matcher.negated(upper_factor)?)
+    else {
+        return None;
+    };
+
+    let matches_branch = |holds: bool, variable: ExprId, expected: &[(i64, u32)]| {
+        let assumption = Some(Assume {
+            condition: is_above,
+            holds,
+        });
+        matcher.horner(horner_poly, variable, assumption) == Some(dyadic_floats(expected))
+    };
+    let matches_libdevice = matcher.same(upper_var, magnitude)
+        && matcher.is_square_of(lower_var, input)
+        && matcher.same(lower_factor, input)
+        && matches_branch(true, upper_var, &LIBDEVICE_UPPER)
+        && matches_branch(false, lower_var, &LIBDEVICE_LOWER);
+    matches_libdevice.then(|| build_erf(arena.to_mut(), input))
+}
+
+/// Collapse OCML's split-domain `erff` (`copysign(|z| < 1 ? |z| + |z| * P(z^2) :
+/// 1 - e^{-(|z| + |z| * Q(|z|))}, z)`) to `erf(z)`.
+pub(super) fn ocml_erf(arena: &mut Cow<'_, ExprArena>, expr_id: ExprId) -> Option<ExprId> {
+    let matcher = Matcher::new(arena);
+    let (input, magnitude_expr) = matcher.copysign(expr_id)?;
+    let split = matcher.split(magnitude_expr)?;
+    if !(split.threshold == 1 && matcher.is_abs_of(split.operand, input)) {
+        return None;
+    }
+
+    let ExprNode::Sub(one, power_node) = *matcher.node(split.above) else {
+        return None;
+    };
+    let exponent = matcher.exp_arg(power_node)?;
+    let abs_input = split.operand;
+    let lower_series = erf_odd_series(&OCML_LOWER, true);
+    let upper_series: Vec<Rational> = erf_odd_series(&OCML_UPPER, false)
+        .into_iter()
+        .map(|coeff| -coeff)
+        .collect();
+    let matches_ocml = matcher.is(one, 1)
+        && matcher.polynomial(exponent, abs_input, None) == Some(upper_series)
+        && matcher.polynomial(split.below, abs_input, Some(input)) == Some(lower_series);
+    matches_ocml.then(|| build_erf(arena.to_mut(), input))
+}
+
+/// Collapse Abramowitz and Stegun's 7.1.26 approximation (`z >= 0 ? m : -m` with
+/// `m = 1 - e^{-|z|^2} * t * P(t)` and `t = 1 / (1 + p * |z|)`) to `erf(z)`.
+pub(super) fn abramowitz_stegun_erf(
+    arena: &mut Cow<'_, ExprArena>,
+    expr_id: ExprId,
+) -> Option<ExprId> {
+    let matcher = Matcher::new(arena);
+    let ExprNode::Select(condition, positive_branch, negative_branch) = *matcher.node(expr_id)
+    else {
+        return None;
+    };
+    let ExprNode::Ge(input, zero) = *matcher.node(condition) else {
+        return None;
+    };
+    if !(matcher.is(zero, 0)
+        && matcher
+            .negated(negative_branch)
+            .is_some_and(|negated_id| matcher.same(negated_id, positive_branch)))
+    {
+        return None;
+    }
+
+    let (gaussian_node, poly_node) =
+        matcher.match_add(positive_branch, |product_id, unit_id| {
+            matcher.is(unit_id, 1).then(|| {
+                matcher.match_mul(product_id, |neg_exp, poly_id| {
+                    Some((matcher.negated(neg_exp)?, poly_id))
+                })
+            })?
+        })?;
+
+    let exponent = matcher.exp_arg(gaussian_node)?;
+    let abs_input = matcher.match_mul(exponent, |mag_id, neg_mag_id| {
+        let unwrapped = matcher.negated(neg_mag_id)?;
+        (matcher.same(unwrapped, mag_id) && matcher.is_abs_of(mag_id, input)).then_some(mag_id)
+    })?;
+
+    let coefficients = matcher.match_mul(poly_node, |reciprocal_arg, _| {
+        matches_affine_reciprocal(matcher, reciprocal_arg, abs_input)
+            .then(|| matcher.horner(poly_node, reciprocal_arg, None))
+            .flatten()
+    })?;
+
+    let expected = AS_COEFFICIENTS.iter().copied().map(Some).chain([None]);
+    let matches_coefficients = coefficients.len() == AS_COEFFICIENTS.len() + 1
+        && coefficients
+            .iter()
+            .zip(expected)
+            .all(|(actual, target)| match target {
+                Some(target_f64) => {
+                    within_relative_tolerance(actual, target_f64, F32_ROUNDING_TOLERANCE)
+                }
+                None => *actual == 0,
+            });
+    matches_coefficients.then(|| build_erf(arena.to_mut(), input))
+}
+
+const LIBDEVICE_UPPER: [(i64, u32); 7] = [
     (2257551, 37),
     (-16081081, 35),
     (11305995, 31),
@@ -22,7 +166,7 @@ const UPPER: [(i64, u32); 7] = [
     (7686591, 23),
     (5270561, 23),
 ];
-const LOWER: [(i64, u32); 7] = [
+const LIBDEVICE_LOWER: [(i64, u32); 7] = [
     (5829813, 36),
     (-440937, 29),
     (5597941, 30),
@@ -31,9 +175,8 @@ const LOWER: [(i64, u32); 7] = [
     (-3155179, 23),
     (8615379, 26),
 ];
-const SPLIT: (i64, u32) = (4206719, 22);
+const LIBDEVICE_SPLIT: (i64, u32) = (4206719, 22);
 
-/// OCML's `erff` coefficients, highest degree first: below 1 in `z^2`, above it in `|z|`.
 const OCML_LOWER: [(i64, u32); 6] = [
     (-9651681, 34),
     (2638085, 29),
@@ -52,8 +195,7 @@ const OCML_UPPER: [(i64, u32); 7] = [
     (1079525, 23),
 ];
 
-/// Abramowitz and Stegun's 7.1.26: `p` and `a5` to `a1`.
-const AS_P: f64 = 0.327_591_1;
+const AS_DENOMINATOR_RATE: f64 = 0.327_591_1;
 const AS_COEFFICIENTS: [f64; 5] = [
     1.061_405_429,
     -1.453_152_027,
@@ -61,209 +203,58 @@ const AS_COEFFICIENTS: [f64; 5] = [
     -0.284_496_736,
     0.254_829_592,
 ];
-/// A kernel's float32 rounding of a constant.
-const FLOAT32_RELATIVE: f64 = 1e-7;
+const F32_ROUNDING_TOLERANCE: f64 = 1e-7;
 
-/// `erf(z)`.
-pub(super) struct Erf {
-    z: ExprId,
+/// Build `erf(argument)`, normalizing an FP32-rounded `1 / sqrt(2)` multiplier (from exact GELU's
+/// `erf(x / sqrt(2))`) to `f64::consts::FRAC_1_SQRT_2` so it matches spec constants.
+fn build_erf(arena: &mut ExprArena, argument: ExprId) -> ExprId {
+    let matcher = Matcher::new(arena);
+    let unscaled_input = matcher.match_mul(argument, |base_id, const_id| {
+        let factor = matcher.constant(const_id)?;
+        within_relative_tolerance(
+            &factor,
+            std::f64::consts::FRAC_1_SQRT_2,
+            F32_ROUNDING_TOLERANCE,
+        )
+        .then_some(base_id)
+    });
+    let normalized_arg = match unscaled_input {
+        Some(base_id) => {
+            let inv_sqrt2 = Real::from_f64(std::f64::consts::FRAC_1_SQRT_2).expect("finite f64");
+            let scale_id = arena.real(inv_sqrt2);
+            arena.mul(base_id, scale_id)
+        }
+        None => argument,
+    };
+    arena.erf(normalized_arg)
 }
 
-impl Erf {
-    pub(super) fn build(self, arena: &mut ExprArena) -> ExprId {
-        let m = Matcher::new(arena);
-        let scaled = match *m.node(self.z) {
-            ExprNode::Mul(a, b) => either(a, b, |x, c| {
-                let c = m.constant(c)?;
-                near(&c, std::f64::consts::FRAC_1_SQRT_2).then_some(x)
-            }),
-            _ => None,
-        };
-        let z = match scaled {
-            Some(x) => {
-                let c = Real::from_f64(std::f64::consts::FRAC_1_SQRT_2).expect("not NaN");
-                let c = arena.real(c);
-                arena.mul(x, c)
-            }
-            None => self.z,
-        };
-        arena.erf(z)
-    }
-}
-
-fn near(value: &Rational, target: f64) -> bool {
-    ((value.to_f64() - target) / target).abs() <= FLOAT32_RELATIVE
-}
-
-/// `|z| < SPLIT ? r : copysign(1 - 2^r, z)`, with `r = q(t) * s + s` over the selected
-/// coefficients, `t = |z|, s = -|z|` above the split and `t = z^2, s = z` below it.
-pub(super) fn libdevice_erf(arena: &ExprArena, id: ExprId) -> Option<Erf> {
-    let m = Matcher::new(arena);
-    let ExprNode::Select(condition, r, signed) = *m.node(id) else {
-        return None;
-    };
-    let ExprNode::Lt(magnitude, bound) = *m.node(condition) else {
-        return None;
-    };
-    let z = m.abs(magnitude)?;
-    if m.constant(bound)? != float(SPLIT) {
-        return None;
-    }
-    let ExprNode::Sub(one, power) = *m.node(m.signed_by(signed, z)?) else {
-        return None;
-    };
-    let ExprNode::Exp(exponent) = *m.node(power) else {
-        return None;
-    };
-    let (scale, same_r) = m.scaled(exponent);
-    let ln2 = Rational::from((1 << 23, 12102203));
-    if !(m.is(one, 1) && scale == ln2 && m.same(same_r, r)) {
-        return None;
-    }
-
-    let ExprNode::Add(a, b) = *m.node(r) else {
-        return None;
-    };
-    let (q, s) = either(a, b, |product, s| {
-        let ExprNode::Mul(p, q) = *m.node(product) else {
-            return None;
-        };
-        either(p, q, |q, same_s| m.same(same_s, s).then_some((q, s)))
-    })?;
-    let ExprNode::Select(above, upper_s, lower_s) = *m.node(s) else {
-        return None;
-    };
-    let ExprNode::Ge(same_magnitude, same_bound) = *m.node(above) else {
-        return None;
-    };
-    if !(m.same(same_magnitude, magnitude) && m.constant(same_bound)? == float(SPLIT)) {
-        return None;
-    }
-    let ExprNode::Select(_, upper_t, lower_t) = *m.node(m.negated(upper_s)?) else {
-        return None;
-    };
-
-    let branch = |holds: bool, t: ExprId, expected: &[(i64, u32)]| {
-        let assume = Some(Assume {
-            condition: above,
-            holds,
-        });
-        m.horner(q, t, assume) == Some(floats(expected))
-    };
-    let square = matches!(*m.node(lower_t), ExprNode::Mul(u, v) if m.same(u, z) && m.same(v, z));
-    let matches = m.same(upper_t, magnitude)
-        && square
-        && m.same(lower_s, z)
-        && branch(true, upper_t, &UPPER)
-        && branch(false, lower_t, &LOWER);
-    matches.then_some(Erf { z })
-}
-
-/// `copysign(|z| < 1 ? |z| + |z| P(z^2) : 1 - e^{-(|z| + |z| Q(|z|))}, z)`.
-pub(super) fn ocml_erf(arena: &ExprArena, id: ExprId) -> Option<Erf> {
-    let m = Matcher::new(arena);
-    let (z, magnitude) = m.copysign(id)?;
-    let split = m.split(magnitude)?;
-    if !(split.threshold == 1 && m.abs(split.x).is_some_and(|y| m.same(y, z))) {
-        return None;
-    }
-    let ExprNode::Sub(one, power) = *m.node(split.above) else {
-        return None;
-    };
-    let ExprNode::Exp(exponent) = *m.node(power) else {
-        return None;
-    };
-    let t = split.x;
-    let lower = odd_series(&OCML_LOWER, true);
-    let upper: Vec<Rational> = odd_series(&OCML_UPPER, false)
-        .into_iter()
-        .map(|c| -c)
-        .collect();
-    let matches = m.is(one, 1)
-        && m.polynomial(exponent, t, None) == Some(upper)
-        && m.polynomial(split.below, t, Some(z)) == Some(lower);
-    matches.then_some(Erf { z })
-}
-
-/// `t + t P(t^2)` when `squared`, else `t + t P(t)`, lowest degree first.
-fn odd_series(coefficients: &[(i64, u32)], squared: bool) -> Vec<Rational> {
-    let step = if squared { 2 } else { 1 };
-    let mut series = vec![Rational::new(); 2 + step * (coefficients.len() - 1)];
+fn erf_odd_series(coefficients: &[(i64, u32)], squared_variable: bool) -> Vec<Rational> {
+    let degree_step = if squared_variable { 2 } else { 1 };
+    let mut series = vec![Rational::new(); 2 + degree_step * (coefficients.len() - 1)];
     series[1] += 1;
-    for (i, c) in floats(coefficients).into_iter().rev().enumerate() {
-        series[1 + step * i] += c;
+    for (index, coeff) in dyadic_floats(coefficients).into_iter().rev().enumerate() {
+        series[1 + degree_step * index] += coeff;
     }
     series
 }
 
-/// `z >= 0 ? m : -m` for `m = 1 - e^{-|z|^2} * t P(t)`, `t = 1 / (1 + p|z|)`.
-pub(super) fn abramowitz_stegun_erf(arena: &ExprArena, id: ExprId) -> Option<Erf> {
-    let m = Matcher::new(arena);
-    let ExprNode::Select(condition, magnitude, negative) = *m.node(id) else {
-        return None;
+fn matches_affine_reciprocal(matcher: Matcher, candidate: ExprId, abs_input: ExprId) -> bool {
+    let ExprNode::Div(one, denominator) = *matcher.node(candidate) else {
+        return false;
     };
-    let ExprNode::Ge(z, zero) = *m.node(condition) else {
-        return None;
-    };
-    if !(m.is(zero, 0) && m.negated(negative).is_some_and(|n| m.same(n, magnitude))) {
-        return None;
-    }
-
-    let ExprNode::Add(a, b) = *m.node(magnitude) else {
-        return None;
-    };
-    let (gaussian, polynomial) = either(a, b, |product, one| {
-        let ExprNode::Mul(p, q) = *m.node(product) else {
-            return None;
-        };
-        m.is(one, 1)
-            .then(|| either(p, q, |e, poly| Some((m.negated(e)?, poly))))?
-    })?;
-
-    let ExprNode::Exp(exponent) = *m.node(gaussian) else {
-        return None;
-    };
-    let ExprNode::Mul(u, v) = *m.node(exponent) else {
-        return None;
-    };
-    let absolute = either(u, v, |y, negated| {
-        let w = m.negated(negated)?;
-        (m.same(w, y) && m.abs(y).is_some_and(|x| m.same(x, z))).then_some(y)
-    })?;
-
-    let coefficients = (|| {
-        let ExprNode::Mul(p, q) = *m.node(polynomial) else {
-            return None;
-        };
-        either(p, q, |t, _| {
-            reciprocal_of_affine(m, t, absolute)?;
-            m.horner(polynomial, t, None)
-        })
-    })()?;
-    let expected = AS_COEFFICIENTS.iter().map(|&c| Some(c)).chain([None]);
-    let matches = coefficients.len() == AS_COEFFICIENTS.len() + 1
-        && coefficients.iter().zip(expected).all(|(c, e)| match e {
-            Some(e) => near(c, e),
-            None => *c == 0,
-        });
-    matches.then_some(Erf { z })
-}
-
-/// `()` when `t` is `1 / (1 + p * y)` for Abramowitz and Stegun's `p`.
-fn reciprocal_of_affine(m: Matcher, t: ExprId, y: ExprId) -> Option<()> {
-    let ExprNode::Div(one, denominator) = *m.node(t) else {
-        return None;
-    };
-    let ExprNode::Add(a, b) = *m.node(denominator) else {
-        return None;
-    };
-    either(a, b, |product, unit| {
-        let ExprNode::Mul(p, q) = *m.node(product) else {
-            return None;
-        };
-        let p = either(p, q, |same_y, c| {
-            m.same(same_y, y).then(|| m.constant(c)).flatten()
-        })?;
-        (m.is(one, 1) && m.is(unit, 1) && near(&p, AS_P)).then_some(())
-    })
+    matcher.is(one, 1)
+        && matcher
+            .match_add(denominator, |product_id, unit_id| {
+                let rate = matcher.match_mul(product_id, |matched_abs, const_id| {
+                    matcher
+                        .same(matched_abs, abs_input)
+                        .then(|| matcher.constant(const_id))
+                        .flatten()
+                })?;
+                let rate_matches =
+                    within_relative_tolerance(&rate, AS_DENOMINATOR_RATE, F32_ROUNDING_TOLERANCE);
+                (matcher.is(unit_id, 1) && rate_matches).then_some(())
+            })
+            .is_some()
 }

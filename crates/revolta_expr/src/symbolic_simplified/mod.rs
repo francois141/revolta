@@ -4,6 +4,7 @@
 
 mod build;
 mod display;
+mod functions;
 mod node;
 pub mod rewrite;
 pub mod text;

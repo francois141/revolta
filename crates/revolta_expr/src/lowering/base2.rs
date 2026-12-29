@@ -1,126 +1,107 @@
-//! The base-2 operations kernels use for `exp` and `log`, over the reals: `2^a` as
-//! `exp(a * ln 2)` and `log2(a)` as `log(a) / ln 2`, with the compilers' `exp(v)` idiom
-//! `2^(v * log2(e))` and `log(v)` idiom `log2(v) * ln 2`, spelled with float32 constants, folded
-//! to the exact `exp(v)` and `log(v)` they approximate.
+//! Lowering of base-2 exponential and logarithm operations (`2^x` and `log2(x)`), collapsing
+//! FP32-scaled `2^(x * log2 e)` and `log2(x) * ln 2` compiler idioms under [`Lowering::Folded`].
 
+use crate::concrete_real_arithmetic::f32_recip_log2_e_rational;
+use crate::lower::Lowering;
 use crate::symbolic_simplified as simplified;
 
-/// `2^a` over the reals: `exp(a * ln 2)`, or `exp(v)` for the compilers' `exp(v)` idiom
-/// `2^(v * log2(e))`, which kernels spell with a float32 `log2(e)` (an `exp(v * 0.99999...)`
-/// over the reals) and is folded to the exact `exp(v)` it approximates.
 pub(super) fn lower_exp2(
     target: &mut simplified::ExprArena,
-    a: simplified::ExprId,
+    exponent: simplified::ExprId,
+    lowering: Lowering,
 ) -> simplified::ExprId {
-    if let Some(argument) = factor_log2e(target, a) {
-        return target.exp(argument);
+    if lowering == Lowering::Folded
+        && let Some(natural_exponent) = factor_f32_log2e(target, exponent)
+    {
+        return target.exp(natural_exponent);
     }
-    let ln2 = ln2_f32(target);
-    let scaled = target.mul(a, ln2);
+    let ln2 = ln2_node(target, lowering);
+    let scaled = target.mul(exponent, ln2);
     target.exp(scaled)
 }
 
-/// `2^a` as `exp(a * log 2)` with the real `log 2`, for a Lean claim.
-pub(super) fn lower_exp2_exact(
-    target: &mut simplified::ExprArena,
-    a: simplified::ExprId,
-) -> simplified::ExprId {
-    let ln2 = ln2_exact(target);
-    let scaled = target.mul(a, ln2);
-    target.exp(scaled)
-}
-
-/// `a * b`, or `log(v)` for the compilers' `log(v)` idiom `log2(v) * ln 2`, which kernels spell
-/// with a float32 `ln 2` (a `log(v) * 0.99999...` over the reals) and is folded to the exact
-/// `log(v)` it approximates: the mirror of [`lower_exp2`]'s fold over [`lower_log2`]'s quotient.
-pub(super) fn lower_mul(
-    target: &mut simplified::ExprArena,
-    a: simplified::ExprId,
-    b: simplified::ExprId,
-) -> simplified::ExprId {
-    for (log2, constant) in [(a, b), (b, a)] {
-        if is_near(target, constant, std::f64::consts::LN_2)
-            && let simplified::ExprNode::Div(log, ln2) = *target.node(log2)
-            && is_near(target, ln2, std::f64::consts::LN_2)
-            && matches!(target.node(log), simplified::ExprNode::Log(_))
-        {
-            return log;
-        }
-    }
-    target.mul(a, b)
-}
-
-/// Whether `id` is a real constant within float32 rounding (1e-6, relative) of `value`.
-fn is_near(target: &simplified::ExprArena, id: simplified::ExprId, value: f64) -> bool {
-    matches!(target.node(id), simplified::ExprNode::RealConst(real)
-        if (real.to_f64() - value).abs() <= value * 1e-6)
-}
-
-/// `log2(a)` over the reals, as `log(a) / ln 2`, the mirror of [`lower_exp2`].
 pub(super) fn lower_log2(
     target: &mut simplified::ExprArena,
-    a: simplified::ExprId,
+    operand: simplified::ExprId,
+    lowering: Lowering,
 ) -> simplified::ExprId {
-    let log = target.log(a);
-    let ln2 = ln2_f32(target);
-    target.div(log, ln2)
+    let natural_log = target.log(operand);
+    let ln2 = ln2_node(target, lowering);
+    target.div(natural_log, ln2)
 }
 
-/// `log2(a)` as `log(a) / log 2` with the real `log 2`, for a Lean claim.
-pub(super) fn lower_log2_exact(
+/// Collapse `log2(v) * f32(ln 2)` (`(log(v) / ln 2) * f32(ln 2)`) to `log(v)`.
+pub(super) fn lower_mul(
     target: &mut simplified::ExprArena,
-    a: simplified::ExprId,
+    left: simplified::ExprId,
+    right: simplified::ExprId,
 ) -> simplified::ExprId {
-    let log = target.log(a);
-    let ln2 = ln2_exact(target);
-    target.div(log, ln2)
+    for (quotient_id, factor_id) in [(left, right), (right, left)] {
+        if is_near_f32_constant(target, factor_id, std::f64::consts::LN_2)
+            && let simplified::ExprNode::Div(log_id, divisor_id) = *target.node(quotient_id)
+            && is_near_f32_constant(target, divisor_id, std::f64::consts::LN_2)
+            && matches!(target.node(log_id), simplified::ExprNode::Log(_))
+        {
+            return log_id;
+        }
+    }
+    target.mul(left, right)
 }
 
-/// `ln 2` as the exact reciprocal of float32's `log2(e)`: scaled exponentials then
-/// canonicalize exactly to a spec's `exp` form and `exp2(log2(x))` cancels, where an f64
-/// `ln 2` would leave ~1e-8 error.
-fn ln2_f32(target: &mut simplified::ExprArena) -> simplified::ExprId {
-    let log2e = simplified::Real::from_f64(f64::from(std::f64::consts::LOG2_E as f32))
-        .expect("log2(e) is not NaN");
-    target.real(log2e.try_recip().expect("log2(e) is nonzero"))
+const F32_ROUNDING_TOLERANCE: f64 = 1e-6;
+
+fn ln2_node(target: &mut simplified::ExprArena, lowering: Lowering) -> simplified::ExprId {
+    match lowering {
+        Lowering::Folded => {
+            target.real(simplified::Real::from_rational(f32_recip_log2_e_rational()))
+        }
+        Lowering::Exact => {
+            let two = target.int(2);
+            target.log(two)
+        }
+    }
 }
 
-/// The real `ln 2`, as `log(2)`.
-fn ln2_exact(target: &mut simplified::ExprArena) -> simplified::ExprId {
-    let two = target.int(2);
-    target.log(two)
+fn is_near_f32_constant(
+    target: &simplified::ExprArena,
+    expr_id: simplified::ExprId,
+    expected: f64,
+) -> bool {
+    matches!(
+        target.node(expr_id),
+        simplified::ExprNode::RealConst(real)
+            if (real.to_f64() - expected).abs() <= expected * F32_ROUNDING_TOLERANCE
+    )
 }
 
-/// Pulls a `log2(e)`-ish constant (within float32 rounding) out of a `Mul`/`Add` chain,
-/// folding in each term's sign, so that `a == log2e * factor_log2e(a)`; `None` when no such
-/// factor exists.
-fn factor_log2e(
+/// Factor an FP32-rounded `±log2(e)` constant out of a product or sum so `exponent == log2(e) *
+/// factor_f32_log2e(exponent)`.
+fn factor_f32_log2e(
     target: &mut simplified::ExprArena,
-    a: simplified::ExprId,
+    exponent: simplified::ExprId,
 ) -> Option<simplified::ExprId> {
     let log2e = std::f64::consts::LOG2_E;
-    let is_log2e_like = |value: f64| (value.abs() - log2e).abs() <= log2e * 1e-6;
-    match target.node(a).clone() {
-        simplified::ExprNode::Mul(l, r) => {
-            for (constant, other) in [(l, r), (r, l)] {
-                let simplified::ExprNode::RealConst(real) = target.node(constant) else {
+    match target.node(exponent).clone() {
+        simplified::ExprNode::Mul(left, right) => {
+            for (const_id, other_id) in [(left, right), (right, left)] {
+                let simplified::ExprNode::RealConst(real) = target.node(const_id) else {
                     continue;
                 };
                 let value = real.to_f64();
-                if is_log2e_like(value) {
+                if (value.abs() - log2e).abs() <= log2e * F32_ROUNDING_TOLERANCE {
                     return Some(if value < 0.0 {
-                        target.neg(other)
+                        target.neg(other_id)
                     } else {
-                        other
+                        other_id
                     });
                 }
             }
             None
         }
-        simplified::ExprNode::Add(l, r) => {
-            let l_factored = factor_log2e(target, l)?;
-            let r_factored = factor_log2e(target, r)?;
-            Some(target.add(l_factored, r_factored))
+        simplified::ExprNode::Add(left, right) => {
+            let factored_left = factor_f32_log2e(target, left)?;
+            let factored_right = factor_f32_log2e(target, right)?;
+            Some(target.add(factored_left, factored_right))
         }
         _ => None,
     }

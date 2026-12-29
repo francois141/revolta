@@ -242,19 +242,20 @@ impl Real {
         }
     }
 
-    pub(crate) fn try_recip(&self) -> Option<Real> {
-        match self.repr() {
-            RealRepr::Rational(rational) if rational.cmp0() != std::cmp::Ordering::Equal => {
-                let reciprocal = rug::Rational::from(rational.recip_ref());
-                Some(Real::from_rational(reciprocal))
-            }
-            _ => None,
-        }
-    }
-
     fn neg_inf() -> Real {
         Real(Arc::new(RealRepr::NegInf))
     }
+}
+
+/// Exact rational value of `std::f32::consts::LOG2_E` (`12102203 / 2^23`).
+pub(crate) fn f32_log2_e_rational() -> rug::Rational {
+    rug::Rational::from((12_102_203, 1 << 23))
+}
+
+/// Exact reciprocal of [`f32_log2_e_rational`], used as `ln 2` in folded base-2 lowering so
+/// `exp2(x * f32(log2 e))` and `exp2(log2(x))` cancel without rounding drift.
+pub(crate) fn f32_recip_log2_e_rational() -> rug::Rational {
+    f32_log2_e_rational().recip()
 }
 
 impl fmt::Display for Real {
