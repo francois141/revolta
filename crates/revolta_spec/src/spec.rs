@@ -727,9 +727,12 @@ fn array_string_id(
     arena: &mut ExprArena,
     array_ids: &mut HashMap<String, StringId>,
 ) -> StringId {
-    *array_ids
-        .entry(array.to_string())
-        .or_insert_with(|| arena.intern_string(array.to_string()))
+    if let Some(&string_id) = array_ids.get(array) {
+        return string_id;
+    }
+    let string_id = arena.intern_string(array);
+    array_ids.insert(array.to_owned(), string_id);
+    string_id
 }
 
 /// `Reduce` cache keyed on the site (`SpecExpr` address, stable while `specs` is borrowed)

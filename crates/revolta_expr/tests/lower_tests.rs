@@ -149,7 +149,14 @@ fn simulation_infinity_comparisons_preserve_finiteness_without_over_folding() {
     let max_zero = arena.max(F32, first_input, zero);
     let abs_input = arena.abs(F32, first_input);
     let max_inputs = arena.max(F32, first_input, second_input);
-    for finite_expr in [first_input, param, fresh_sym, max_zero, abs_input, max_inputs] {
+    for finite_expr in [
+        first_input,
+        param,
+        fresh_sym,
+        max_zero,
+        abs_input,
+        max_inputs,
+    ] {
         let ne_neg_inf = arena.ne(Type::Pred, finite_expr, neg_inf);
         assert_eq!(arena.as_bool(ne_neg_inf), Some(true));
     }

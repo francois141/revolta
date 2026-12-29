@@ -611,8 +611,9 @@ fn rewrite_activations_dispatches_select_mul_add_and_div_roots() {
     let gelu_exp = arena.exp(gelu_exponent);
     let sigmoid_denominator = arena.add(one, gelu_exp);
     let div_root = arena.div(input, sigmoid_denominator);
+    let shifted_gelu = arena.add(div_root, one);
 
-    let mut roots = [select_root, mul_root, add_root, div_root];
+    let mut roots = [select_root, mul_root, add_root, shifted_gelu];
     let rewritten = rewrite_activations(&arena, &mut roots).expect("all four roots rewrite");
     let rendered = roots.map(|root| rewritten.display_expr(root));
     assert_eq!(
@@ -621,7 +622,7 @@ fn rewrite_activations_dispatches_select_mul_add_and_div_roots() {
             "min(max(a[0], -1), 1)",
             "(max(a[0], 0) + (0.25 * min(a[0], 0)))",
             "log(a[0])",
-            "gelu(a[0])",
+            "(gelu(a[0]) + 1)",
         ]
     );
 }

@@ -19,6 +19,10 @@ use crate::{ExprArena, ExprId, ExprNode};
 /// Rewrite matching activation subtrees and return the updated arena, or `None` without cloning
 /// `source_arena` when no pattern matches.
 pub fn rewrite_activations(source_arena: &ExprArena, roots: &mut [ExprId]) -> Option<ExprArena> {
+    if !source_arena.nodes.values().any(is_rewrite_trigger) {
+        return None;
+    }
+
     let mut rewrite_map = RewriteMap::from_reachable(source_arena, roots.iter().copied());
     let mut working_arena = Cow::Borrowed(source_arena);
 
@@ -27,7 +31,9 @@ pub fn rewrite_activations(source_arena: &ExprArena, roots: &mut [ExprId]) -> Op
             continue;
         }
 
-        let rebuilt_id = rewrite_map.rebuild_children(&mut working_arena, node_id);
+        let Some(rebuilt_id) = rewrite_map.prepare_candidate(&mut working_arena, node_id) else {
+            continue;
+        };
         let rules = candidate_rules(working_arena.node(rebuilt_id));
         let replacement_id = rules
             .iter()
@@ -71,6 +77,11 @@ const MUL_RULES: &[RewriteRule] = &[gelu::torch_gelu, piecewise::leaky_relu, exp
 const ADD_RULES: &[RewriteRule] = &[gelu::torch_gelu, log::denormal_log];
 const DIV_RULES: &[RewriteRule] = &[gelu::torch_gelu];
 
+/// Every rule contains a `Select` or `Exp` node somewhere in its matched subtree.
+fn is_rewrite_trigger(node: &ExprNode) -> bool {
+    matches!(node, ExprNode::Exp(_) | ExprNode::Select(..))
+}
+
 fn candidate_rules(node: &ExprNode) -> &'static [RewriteRule] {
     match node {
         ExprNode::Select(..) => SELECT_RULES,
@@ -84,7 +95,10 @@ fn candidate_rules(node: &ExprNode) -> &'static [RewriteRule] {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NodeState {
     Unreached,
-    Reached,
+    /// Reachable, with no `Exp`, `Select`, or rewritten node in its subtree.
+    Pure,
+    /// Reachable, with an `Exp`, `Select`, or rewritten node in its subtree.
+    Active,
     Replaced,
 }
 
@@ -100,15 +114,15 @@ impl RewriteMap {
             IdVec::from_count_with(Count::from_value(node_count), |_| NodeState::Unreached);
 
         for root in roots {
-            states[root] = NodeState::Reached;
+            states[root] = NodeState::Pure;
         }
 
         // Arena children precede their parents, so one reverse sweep marks every reachable node.
         for node_id in states.count().into_iter().rev() {
-            if states[node_id] == NodeState::Reached {
+            if states[node_id] == NodeState::Pure {
                 arena
                     .node(node_id)
-                    .for_each_child(|child_id| states[child_id] = NodeState::Reached);
+                    .for_each_child(|child_id| states[child_id] = NodeState::Pure);
             }
         }
 
@@ -118,28 +132,43 @@ impl RewriteMap {
         }
     }
 
-    fn rebuild_children(&self, arena: &mut Cow<'_, ExprArena>, node_id: ExprId) -> ExprId {
-        if self.replacements.is_empty() {
-            return node_id;
-        }
-        let mut child_changed = false;
-        arena.node(node_id).for_each_child(|child_id| {
-            child_changed |= self.states[child_id] == NodeState::Replaced;
+    fn prepare_candidate(
+        &mut self,
+        arena: &mut Cow<'_, ExprArena>,
+        node_id: ExprId,
+    ) -> Option<ExprId> {
+        let node = arena.node(node_id);
+        let mut has_active_child = false;
+        let mut has_replaced_child = false;
+        node.for_each_child(|child_id| match self.states[child_id] {
+            NodeState::Active => has_active_child = true,
+            NodeState::Replaced => {
+                has_active_child = true;
+                has_replaced_child = true;
+            }
+            NodeState::Unreached | NodeState::Pure => {}
         });
 
-        if child_changed {
-            arena
-                .to_mut()
-                .push_unfolded_with_children(node_id, |child_id| self.resolve(child_id))
+        if !has_active_child && !is_rewrite_trigger(node) {
+            return None;
+        }
+        self.states[node_id] = NodeState::Active;
+
+        if has_replaced_child {
+            Some(
+                arena
+                    .to_mut()
+                    .push_unfolded_with_children(node_id, |child_id| self.resolve(child_id)),
+            )
         } else {
-            node_id
+            Some(node_id)
         }
     }
 
     fn resolve(&self, node_id: ExprId) -> ExprId {
         match self.states[node_id] {
             NodeState::Replaced => self.replacements[&node_id],
-            NodeState::Unreached | NodeState::Reached => node_id,
+            NodeState::Unreached | NodeState::Pure | NodeState::Active => node_id,
         }
     }
 

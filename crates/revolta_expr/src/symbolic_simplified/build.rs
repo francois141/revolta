@@ -661,10 +661,7 @@ impl ExprArena {
                 IntConst(value) => DomainFact::from_int(*value),
                 RealConst(real) => DomainFact::from_real(real),
                 Symbol(_) | ParamSymbol(_) | InputElement { .. } => DomainFact::Finite,
-                Neg(operand)
-                | RoundEven(operand)
-                | Trunc(operand)
-                | Floor(operand)
+                Neg(operand) | RoundEven(operand) | Trunc(operand) | Floor(operand)
                 | ToFloat(operand) => {
                     if ask(*operand)? >= DomainFact::Finite {
                         DomainFact::Finite
