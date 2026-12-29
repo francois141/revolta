@@ -3,14 +3,14 @@
 
 /// The operand a result byte comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PrmtOperand {
+pub(crate) enum PrmtOperand {
     A,
     B,
 }
 
 impl PrmtOperand {
     /// `a` or `b`, whichever this operand is.
-    pub fn of<T>(self, a: T, b: T) -> T {
+    pub(crate) fn of<T>(self, a: T, b: T) -> T {
         match self {
             PrmtOperand::A => a,
             PrmtOperand::B => b,
@@ -20,7 +20,7 @@ impl PrmtOperand {
 
 /// What a result byte takes of its source byte: its value, or its sign bit in all eight bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ByteTake {
+pub(crate) enum ByteTake {
     Value,
     Sign,
 }
@@ -28,9 +28,9 @@ pub enum ByteTake {
 /// The source of one result byte: byte `byte` of `operand`, 0 the lowest and 3 the highest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceByte {
-    pub operand: PrmtOperand,
+    pub(crate) operand: PrmtOperand,
     pub byte: u32,
-    pub take: ByteTake,
+    pub(crate) take: ByteTake,
 }
 
 /// A `prmt` selector. A nibble's bits 0 and 1 are the source byte, its bit 2 the operand (`b`

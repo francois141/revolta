@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use rug::Rational;
 
 use super::patterns::{Matcher, dyadic_float, dyadic_floats, within_relative_tolerance};
+use crate::concrete_real_arithmetic::is_folded_ln2_rational;
 use crate::{ExprArena, ExprId, ExprNode, RealRepr};
 
 /// Collapse LLVM's denormal-guarded logarithm `ln2 * log2(cond ? v * 2^32 : v) + (cond ? -32 * ln2
@@ -104,16 +105,9 @@ fn match_natural_log(matcher: Matcher, expr_id: ExprId) -> Option<ExprId> {
         let ExprNode::Log(log_arg) = *matcher.node(log_node) else {
             return None;
         };
-        let factors = [
-            matcher.constant(ln2_factor)?,
-            matcher.constant(ln2_divisor)?,
-        ];
-        factors
-            .iter()
-            .all(|constant| {
-                within_relative_tolerance(constant, std::f64::consts::LN_2, DENORMAL_LOG_TOLERANCE)
-            })
-            .then_some(log_arg)
+        let factor = matcher.constant(ln2_factor)?;
+        let divisor = matcher.constant(ln2_divisor)?;
+        (is_folded_ln2_rational(&factor) && is_folded_ln2_rational(&divisor)).then_some(log_arg)
     })
 }
 

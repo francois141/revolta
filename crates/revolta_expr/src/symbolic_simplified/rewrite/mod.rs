@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use id_collections::{Count, IdVec};
 
-use crate::{ExprArena, ExprId};
+use crate::{ExprArena, ExprId, ExprNode};
 
 /// Rewrite matching activation subtrees and return the updated arena, or `None` without cloning
 /// `source_arena` when no pattern matches.
@@ -28,7 +28,8 @@ pub fn rewrite_activations(source_arena: &ExprArena, roots: &mut [ExprId]) -> Op
         }
 
         let rebuilt_id = rewrite_map.rebuild_children(&mut working_arena, node_id);
-        let replacement_id = REWRITE_RULES
+        let rules = candidate_rules(working_arena.node(rebuilt_id));
+        let replacement_id = rules
             .iter()
             .find_map(|rule| rule(&mut working_arena, rebuilt_id))
             .unwrap_or(rebuilt_id);
@@ -50,15 +51,14 @@ pub fn rewrite_activations(source_arena: &ExprArena, roots: &mut [ExprId]) -> Op
 
 type RewriteRule = fn(&mut Cow<'_, ExprArena>, ExprId) -> Option<ExprId>;
 
-const REWRITE_RULES: &[RewriteRule] = &[
-    gelu::torch_gelu,
+// Rules that can start at more than one root operator (such as `torch_gelu` and `leaky_relu`) must
+// appear in every matching root list below, preserving their relative priority order.
+const SELECT_RULES: &[RewriteRule] = &[
     piecewise::hardtanh,
     piecewise::leaky_relu,
     piecewise::softshrink,
     piecewise::elu,
     exp::denormal_exp,
-    log::denormal_log,
-    exp::accurate_exp,
     tanh::libdevice_tanh,
     tanh::ocml_tanh,
     exp::ocml_expm1,
@@ -67,6 +67,19 @@ const REWRITE_RULES: &[RewriteRule] = &[
     erf::abramowitz_stegun_erf,
     log::libdevice_log,
 ];
+const MUL_RULES: &[RewriteRule] = &[gelu::torch_gelu, piecewise::leaky_relu, exp::accurate_exp];
+const ADD_RULES: &[RewriteRule] = &[gelu::torch_gelu, log::denormal_log];
+const DIV_RULES: &[RewriteRule] = &[gelu::torch_gelu];
+
+fn candidate_rules(node: &ExprNode) -> &'static [RewriteRule] {
+    match node {
+        ExprNode::Select(..) => SELECT_RULES,
+        ExprNode::Mul(..) => MUL_RULES,
+        ExprNode::Add(..) => ADD_RULES,
+        ExprNode::Div(..) => DIV_RULES,
+        _ => &[],
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NodeState {

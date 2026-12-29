@@ -45,6 +45,9 @@ n42 = ge n0 n1
 n43 = and n0 n1
 n44 = or n0 n1
 n45 = select n0 n1 n2
+n46 = gelu n0
+n47 = floor n0
+n48 = popc n0
 out "out" 0 n0
 out "out" 1 n1
 out "out" 2 n2
@@ -91,3 +94,6 @@ out "out" 42 n42
 out "out" 43 n43
 out "out" 44 n44
 out "out" 45 n45
+out "out" 46 n46
+out "out" 47 n47
+out "out" 48 n48

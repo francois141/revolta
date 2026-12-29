@@ -131,6 +131,78 @@ fn multibit_and_sign_bit_masks_stay_opaque() {
     }
 }
 
+// Test that simulation-time comparisons against `±inf` fold for provably finite leaves and
+// compound expressions (`max`, `abs`), while partial operations (`log`, `div`) and `Undefined`
+// stay unfolded even under `max` or `abs`.
+#[test]
+fn simulation_infinity_comparisons_preserve_finiteness_without_over_folding() {
+    let mut arena = ExprArena::new();
+    let array_a = arena.intern_string("a");
+    let first_input = arena.input_element(array_a, 0);
+    let second_input = arena.input_element(array_a, 1);
+    let param = arena.param_symbol("alpha");
+    let fresh_sym = arena.symbol();
+    let zero = arena.float_from_f64(0.0).unwrap();
+    let neg_inf = arena.float_from_f64(f64::NEG_INFINITY).unwrap();
+    let pos_inf = arena.float_from_f64(f64::INFINITY).unwrap();
+
+    let max_zero = arena.max(F32, first_input, zero);
+    let abs_input = arena.abs(F32, first_input);
+    let max_inputs = arena.max(F32, first_input, second_input);
+    for finite_expr in [first_input, param, fresh_sym, max_zero, abs_input, max_inputs] {
+        let ne_neg_inf = arena.ne(Type::Pred, finite_expr, neg_inf);
+        assert_eq!(arena.as_bool(ne_neg_inf), Some(true));
+    }
+
+    let log_input = arena.log(F32, first_input);
+    let max_log_zero = arena.max(F32, log_input, zero);
+    for maybe_neg_inf in [log_input, max_log_zero] {
+        let eq_neg_inf = arena.eq(Type::Pred, maybe_neg_inf, neg_inf);
+        assert_eq!(arena.as_bool(eq_neg_inf), None);
+    }
+
+    let quotient = arena.div(F32, first_input, second_input);
+    let abs_quotient = arena.abs(F32, quotient);
+    for maybe_pos_inf in [quotient, abs_quotient] {
+        let lt_pos_inf = arena.lt(Type::Pred, maybe_pos_inf, pos_inf);
+        assert_eq!(arena.as_bool(lt_pos_inf), None);
+    }
+
+    let undef = arena.undefined();
+    let undef_eq_neg_inf = arena.eq(Type::Pred, undef, neg_inf);
+    assert_eq!(arena.as_bool(undef_eq_neg_inf), None);
+    assert!(arena.undefined_dependence()[undef_eq_neg_inf]);
+}
+
+// Test that folded base-2 lowering collapses exact FP32 `log2(e)` and `ln 2` constants to `exp`
+// and `log`, while leaving 1-ULP neighbor constants uncollapsed.
+#[test]
+fn folded_base2_lowering_matches_only_exact_f32_log2e_and_ln2() {
+    let (mut arena, input) = arena_with_input();
+    let mut float_node = |value: f32| arena.float_from_f64(f64::from(value)).unwrap();
+    let next_ulp = |value: f32| f32::from_bits(value.to_bits() + 1);
+    let exact_log2e = float_node(std::f32::consts::LOG2_E);
+    let perturbed_log2e = float_node(next_ulp(std::f32::consts::LOG2_E));
+    let exact_ln2 = float_node(std::f32::consts::LN_2);
+    let perturbed_ln2 = float_node(next_ulp(std::f32::consts::LN_2));
+
+    let exact_scaled = arena.mul(F32, input, exact_log2e);
+    let exact_exp = arena.exp2(F32, exact_scaled);
+    let perturbed_scaled = arena.mul(F32, input, perturbed_log2e);
+    let perturbed_exp = arena.exp2(F32, perturbed_scaled);
+
+    let base2_log = arena.log2(F32, input);
+    let exact_log = arena.mul(F32, base2_log, exact_ln2);
+    let perturbed_log = arena.mul(F32, base2_log, perturbed_ln2);
+
+    let [exp_ok, exp_perturbed, log_ok, log_perturbed] =
+        lower_roots(arena, [exact_exp, perturbed_exp, exact_log, perturbed_log]);
+    assert_eq!(exp_ok, "exp(a[0])");
+    assert_ne!(exp_perturbed, "exp(a[0])");
+    assert_eq!(log_ok, "log(a[0])");
+    assert_ne!(log_perturbed, "log(a[0])");
+}
+
 fn arena_with_input() -> (ExprArena, ExprId) {
     let mut arena = ExprArena::new();
     let array_a = arena.intern_string("a");

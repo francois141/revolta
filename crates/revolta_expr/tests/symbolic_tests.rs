@@ -1,4 +1,5 @@
 use revolta_expr::symbolic::*;
+use revolta_expr::symbolic_simplified::rewrite::rewrite_activations;
 
 #[test]
 fn test_constant_folding() {
@@ -19,6 +20,11 @@ fn test_constant_folding() {
     let b = arena.int(4);
     let e = arena.mul(a, b);
     assert_eq!(arena.as_i64(e), Some(12));
+
+    let a = arena.int(10);
+    let b = arena.int(3);
+    let e = arena.div(a, b);
+    assert_eq!(arena.as_i64(e), Some(3));
 
     // Shifts
     let a = arena.int(1);
@@ -100,83 +106,25 @@ fn test_logical_shift_right() {
 }
 
 #[test]
-fn test_div() {
-    let mut arena = ExprArena::new();
-
-    // 10 / 3 = 3 (eager folding in constructor)
-    let a = arena.int(10);
-    let b = arena.int(3);
-    let e = arena.div(a, b);
-    assert_eq!(arena.as_i64(e), Some(3));
-
-    // 10.0 / 2.0 = 5.0
-    let a = arena.float_from_f64(10.0).unwrap();
-    let b = arena.float_from_f64(2.0).unwrap();
-    let e = arena.div(a, b);
-    assert_eq!(arena.as_f64(e), Some(5.0));
-}
-
-#[test]
-fn test_node_lookup() {
-    let mut arena = ExprArena::new();
-
-    let a = arena.int(42);
-    assert_eq!(arena.node(a), &ExprNode::IntConst(42));
-
-    let b = arena.float_from_f64(2.5).unwrap();
-    assert_eq!(
-        arena.node(b),
-        &ExprNode::RealConst(Real::from_f64(2.5).unwrap())
-    );
-
-    let c = arena.bool_val(true);
-    assert_eq!(arena.node(c), &ExprNode::BoolConst(true));
-
-    let d = arena.param_symbol("alpha");
-    if let ExprNode::ParamSymbol(sid) = arena.node(d) {
-        assert_eq!(arena.string(*sid), "alpha");
-    } else {
-        panic!("expected ParamSymbol");
-    }
-
-    let sid = arena.intern_string("input");
-    let e = arena.input_element(sid, 0);
-    assert!(matches!(
-        arena.node(e),
-        ExprNode::InputElement { array, index: 0 } if arena.string(*array) == "input"
-    ));
-
-    let u = arena.undefined();
-    assert_eq!(arena.node(u), &ExprNode::Undefined);
-}
-
-#[test]
 fn test_query_methods() {
     let mut arena = ExprArena::new();
 
-    let i = arena.int(10);
-    assert_eq!(arena.as_i64(i), Some(10));
-    assert_eq!(arena.as_u64(i), Some(10));
-    assert_eq!(arena.as_f64(i), Some(10.0));
-    assert_eq!(arena.as_bool(i), Some(true));
-    assert!(arena.is_concrete(i));
-    assert!(!arena.is_undefined(i));
+    let int_ten = arena.int(10);
+    assert_eq!(arena.as_i64(int_ten), Some(10));
+    assert_eq!(arena.as_int_const(int_ten), Some(10));
+    assert_eq!(arena.as_f64(int_ten), Some(10.0));
+    assert_eq!(arena.as_bool(int_ten), Some(true));
 
-    let f = arena.float_from_f64(2.5).unwrap();
-    assert_eq!(arena.as_f64(f), Some(2.5));
-    assert!(arena.is_concrete(f));
+    let real_val = arena.float_from_f64(2.5).unwrap();
+    assert_eq!(arena.as_f64(real_val), Some(2.5));
+    assert_eq!(arena.as_int_const(real_val), None);
 
-    let b = arena.bool_val(false);
-    assert_eq!(arena.as_bool(b), Some(false));
-    assert!(arena.is_concrete(b));
+    let bool_false = arena.bool_val(false);
+    assert_eq!(arena.as_bool(bool_false), Some(false));
+    assert_eq!(arena.as_int_const(bool_false), None);
 
-    let s = arena.symbol();
-    assert!(!arena.is_concrete(s));
-    assert!(arena.as_i64(s).is_none());
-
-    let u = arena.undefined();
-    assert!(arena.is_undefined(u));
-    assert!(!arena.is_concrete(u));
+    let sym = arena.symbol();
+    assert_eq!(arena.as_i64(sym), None);
 }
 
 #[test]
@@ -235,26 +183,6 @@ fn test_select_folds_sign_idiom() {
     let is_nonzero = arena.ne(v, zero);
     let not_folded = arena.select(is_nonzero, inner, zero);
     assert!(matches!(arena.node(not_folded), ExprNode::Select(..)));
-}
-
-#[test]
-fn test_display() {
-    let mut arena = ExprArena::new();
-
-    let a = arena.int(3);
-    let b = arena.int(4);
-    let e = arena.add(a, b);
-    // Constant folding means this is just "7"
-    assert_eq!(arena.display_expr(e), "7");
-
-    // Build a symbolic expression: (x + 1)
-    let x = arena.symbol();
-    let one = arena.int(1);
-    let e = arena.add(x, one);
-    let s = arena.display_expr(e);
-    // Should contain " + 1" and parentheses
-    assert!(s.contains(" + "));
-    assert!(s.contains("1"));
 }
 
 // ---------------------------------------------------------------
@@ -622,4 +550,78 @@ fn sign_folds_negative_zero_and_positive_constants() {
     let symbol = arena.symbol();
     let signed = arena.sign(symbol);
     assert!(matches!(arena.node(signed), ExprNode::Sign(inner) if *inner == symbol));
+}
+
+// Test that `rewrite_activations` dispatches `Select`, `Mul`, `Add`, and `Div` root patterns while
+// returning `None` without cloning when no activation pattern matches.
+#[test]
+fn rewrite_activations_dispatches_select_mul_add_and_div_roots() {
+    let mut plain_arena = ExprArena::new();
+    let plain_array = plain_arena.intern_string("a");
+    let plain_input = plain_arena.input_element(plain_array, 0);
+    let plain_one = plain_arena.int(1);
+    let mut plain_roots = [plain_arena.add(plain_input, plain_one)];
+    assert!(rewrite_activations(&plain_arena, &mut plain_roots).is_none());
+
+    let mut arena = ExprArena::new();
+    let array_name = arena.intern_string("a");
+    let input = arena.input_element(array_name, 0);
+    let zero = arena.int(0);
+    let one = arena.int(1);
+    let minus_one = arena.int(-1);
+
+    // `Select` root: `hardtanh` clamp `(x > -1 ? x : -1) < 1 ? (x > -1 ? x : -1) : 1`.
+    let above_minus_one = arena.gt(input, minus_one);
+    let lower_clamped = arena.select(above_minus_one, input, minus_one);
+    let below_one = arena.lt(lower_clamped, one);
+    let select_root = arena.select(below_one, lower_clamped, one);
+
+    // `Mul` root: `leaky_relu` multiplier `x * (x > 0 ? 1 : 0.25)`.
+    let quarter = arena.float_from_f64(0.25).unwrap();
+    let above_zero = arena.gt(input, zero);
+    let slope_select = arena.select(above_zero, one, quarter);
+    let mul_root = arena.mul(input, slope_select);
+
+    // `Add` root: `denormal_log` `ln2 * (log(c ? x * 2^32 : x) / ln2) + (c ? -32 * ln2 : 0)`.
+    let tiny_bound = arena.float_from_f64(2f64.powi(-126)).unwrap();
+    let is_tiny = arena.lt(input, tiny_bound);
+    let scale_32 = arena.float_from_f64(2f64.powi(32)).unwrap();
+    let scaled_input = arena.mul(input, scale_32);
+    let guarded_arg = arena.select(is_tiny, scaled_input, input);
+    let ln2 = arena
+        .float_from_f64(f64::from(std::f32::consts::LN_2))
+        .unwrap();
+    let neg_32_ln2 = arena
+        .float_from_f64(f64::from(-32.0f32 * std::f32::consts::LN_2))
+        .unwrap();
+    let log_guarded = arena.log(guarded_arg);
+    let log2_guarded = arena.div(log_guarded, ln2);
+    let scaled_log = arena.mul(ln2, log2_guarded);
+    let log_correction = arena.select(is_tiny, neg_32_ln2, zero);
+    let add_root = arena.add(scaled_log, log_correction);
+
+    // `Div` root: `torch_gelu` sigmoid `x / (1 + exp(-2 * sqrt(2/pi) * (x + 0.044715 * x^3)))`.
+    let input_squared = arena.mul(input, input);
+    let input_cubed = arena.mul(input_squared, input);
+    let cubic_coefficient = arena.float_from_f64(f64::from(0.044_715f32)).unwrap();
+    let scaled_cube = arena.mul(cubic_coefficient, input_cubed);
+    let cubic_polynomial = arena.add(input, scaled_cube);
+    let neg_two_sqrt = arena.float_from_f64(f64::from(-1.595_769_f32)).unwrap();
+    let gelu_exponent = arena.mul(neg_two_sqrt, cubic_polynomial);
+    let gelu_exp = arena.exp(gelu_exponent);
+    let sigmoid_denominator = arena.add(one, gelu_exp);
+    let div_root = arena.div(input, sigmoid_denominator);
+
+    let mut roots = [select_root, mul_root, add_root, div_root];
+    let rewritten = rewrite_activations(&arena, &mut roots).expect("all four roots rewrite");
+    let rendered = roots.map(|root| rewritten.display_expr(root));
+    assert_eq!(
+        rendered,
+        [
+            "min(max(a[0], -1), 1)",
+            "(max(a[0], 0) + (0.25 * min(a[0], 0)))",
+            "log(a[0])",
+            "gelu(a[0])",
+        ]
+    );
 }

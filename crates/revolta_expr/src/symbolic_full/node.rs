@@ -30,7 +30,7 @@ pub enum Type {
 }
 
 impl Type {
-    pub fn width(self) -> Option<Width> {
+    pub(crate) fn width(self) -> Option<Width> {
         match self {
             Type::Float(width) | Type::Int(_, width) | Type::Bits(width) => Some(width),
             Type::Real | Type::Pred => None,
@@ -205,19 +205,6 @@ impl ExprNode {
             ExprNode::IntConst(_) | ExprNode::RealConst(_) | ExprNode::BoolConst(_)
         )
     }
-
-    fn string_id(&self) -> Option<StringId> {
-        match self {
-            ExprNode::ParamSymbol(string_id)
-            | ExprNode::InputElement {
-                array: string_id, ..
-            }
-            | ExprNode::SymbolicRead {
-                array: string_id, ..
-            } => Some(*string_id),
-            _ => None,
-        }
-    }
 }
 
 /// Unfolded expression nodes paired with each node's collapsed value.
@@ -226,6 +213,7 @@ pub struct ExprArena {
     pub(crate) strings: IdVec<StringId, String>,
     pub(super) types: IdVec<ExprId, Option<Type>>,
     pub(super) values: IdVec<ExprId, ExprId>,
+    pub(super) domain_facts: IdVec<ExprId, symbolic_simplified::DomainFact>,
     pub(super) scratch: symbolic_simplified::ExprArena,
 }
 
@@ -236,6 +224,7 @@ impl ExprArena {
             strings: IdVec::new(),
             types: IdVec::new(),
             values: IdVec::new(),
+            domain_facts: IdVec::new(),
             scratch: symbolic_simplified::ExprArena::new(),
         }
     }
@@ -247,10 +236,6 @@ impl ExprArena {
 
     pub fn node(&self, expr_id: ExprId) -> &ExprNode {
         &self.nodes[expr_id]
-    }
-
-    pub fn node_count(&self) -> usize {
-        self.nodes.len()
     }
 
     pub fn string(&self, string_id: StringId) -> &str {
@@ -266,36 +251,6 @@ impl ExprArena {
         self.node(self.value(expr_id))
     }
 
-    pub fn validate(&self) -> Result<(), String> {
-        for (node_index, node) in self.nodes.as_slice().iter().enumerate() {
-            let mut invalid_child = None;
-            node.for_each_child(|child_id| {
-                if id_collections::Id::to_index(child_id) as usize >= node_index
-                    && invalid_child.is_none()
-                {
-                    invalid_child = Some(child_id);
-                }
-            });
-            if let Some(child_id) = invalid_child {
-                return Err(format!(
-                    "node {node_index} references child expression {}, but children must precede \
-                     their parents",
-                    id_collections::Id::to_index(child_id),
-                ));
-            }
-            if let Some(string_id) = node.string_id()
-                && id_collections::Id::to_index(string_id) as usize >= self.strings.len()
-            {
-                return Err(format!(
-                    "node {node_index} references string {} but the arena has {} strings",
-                    id_collections::Id::to_index(string_id),
-                    self.strings.len()
-                ));
-            }
-        }
-        Ok(())
-    }
-
     /// Read a concrete constant as `i64`, truncating real constants via `f64 as i64`.
     pub fn as_i64(&self, expr_id: ExprId) -> Option<i64> {
         match self.value_node(expr_id) {
@@ -309,15 +264,6 @@ impl ExprArena {
     pub fn as_int_const(&self, expr_id: ExprId) -> Option<i64> {
         match self.value_node(expr_id) {
             ExprNode::IntConst(value) => Some(*value),
-            _ => None,
-        }
-    }
-
-    pub fn as_u64(&self, expr_id: ExprId) -> Option<u64> {
-        match self.value_node(expr_id) {
-            ExprNode::IntConst(value) => Some(*value as u64),
-            ExprNode::RealConst(value) => Some(value.to_f64() as u64),
-            ExprNode::BoolConst(value) => Some(u64::from(*value)),
             _ => None,
         }
     }
@@ -365,24 +311,48 @@ impl ExprArena {
         depends_on_undefined
     }
 
+    pub(crate) fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
     pub(super) fn push_operation(
         &mut self,
         node: ExprNode,
         op_type: Type,
         value: Option<ExprId>,
+        fact: symbolic_simplified::DomainFact,
     ) -> ExprId {
-        self.push(node, Some(op_type), value)
+        self.push(node, Some(op_type), value, fact)
     }
 
     pub(super) fn atom(&mut self, node: ExprNode) -> ExprId {
-        self.push(node, None, None)
+        use symbolic_simplified::DomainFact;
+        let fact = match &node {
+            ExprNode::IntConst(value) => DomainFact::from_int(*value),
+            ExprNode::RealConst(real) => DomainFact::from_real(real),
+            ExprNode::Symbol(_) | ExprNode::ParamSymbol(_) | ExprNode::InputElement { .. } => {
+                DomainFact::Finite
+            }
+            ExprNode::BoolConst(_) | ExprNode::Discarded | ExprNode::Undefined => {
+                DomainFact::Unknown
+            }
+            _ => unreachable!("only leaf atoms pass through ExprArena::atom"),
+        };
+        self.push(node, None, None, fact)
     }
 
-    fn push(&mut self, node: ExprNode, op_type: Option<Type>, value: Option<ExprId>) -> ExprId {
+    fn push(
+        &mut self,
+        node: ExprNode,
+        op_type: Option<Type>,
+        value: Option<ExprId>,
+        fact: symbolic_simplified::DomainFact,
+    ) -> ExprId {
         let node_id = self.nodes.push(node);
         let type_slot = self.types.push(op_type);
         let value_slot = self.values.push(value.unwrap_or(node_id));
-        debug_assert!(type_slot == node_id && value_slot == node_id);
+        let fact_slot = self.domain_facts.push(fact);
+        debug_assert!(type_slot == node_id && value_slot == node_id && fact_slot == node_id);
         node_id
     }
 }
@@ -400,6 +370,7 @@ impl Clone for ExprArena {
             strings: self.strings.clone(),
             types: self.types.clone(),
             values: self.values.clone(),
+            domain_facts: self.domain_facts.clone(),
             scratch: symbolic_simplified::ExprArena::new(),
         }
     }

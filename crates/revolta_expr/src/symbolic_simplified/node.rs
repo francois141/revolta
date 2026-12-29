@@ -16,8 +16,7 @@ static SYMBOL_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub struct SymbolId(pub u64);
 
 impl SymbolId {
-    /// Generate a fresh symbol ID
-    pub fn fresh() -> Self {
+    pub(crate) fn fresh() -> Self {
         Self(SYMBOL_COUNTER.fetch_add(1, Ordering::SeqCst))
     }
 }
@@ -452,17 +451,6 @@ impl ExprArena {
         }
     }
 
-    /// Try to evaluate as a concrete u64 (see [`Self::as_i64`] for the
-    /// real-constant coercion).
-    pub fn as_u64(&self, id: ExprId) -> Option<u64> {
-        match self.node(id) {
-            ExprNode::IntConst(v) => Some(*v as u64),
-            ExprNode::RealConst(v) => Some(v.to_f64() as u64),
-            ExprNode::BoolConst(b) => Some(if *b { 1 } else { 0 }),
-            _ => None,
-        }
-    }
-
     /// Try to evaluate as a concrete f64 (rounding: real constants are
     /// exact rationals; this is a diagnostic approximation, never fold
     /// input).
@@ -481,19 +469,6 @@ impl ExprArena {
             ExprNode::IntConst(v) => Some(*v != 0),
             _ => None,
         }
-    }
-
-    /// Check if this is a concrete value (int, real, or bool constant).
-    pub fn is_concrete(&self, id: ExprId) -> bool {
-        matches!(
-            self.node(id),
-            ExprNode::IntConst(_) | ExprNode::RealConst(_) | ExprNode::BoolConst(_)
-        )
-    }
-
-    /// Check if this is an undefined value.
-    pub fn is_undefined(&self, id: ExprId) -> bool {
-        matches!(self.node(id), ExprNode::Undefined)
     }
 
     pub(crate) fn push(&mut self, node: ExprNode) -> ExprId {

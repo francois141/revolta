@@ -7,6 +7,7 @@ mod prmt;
 mod value;
 
 pub use node::*;
-pub use prmt::{ByteTake, PrmtOperand, PrmtSelector, SourceByte};
+pub use prmt::{PrmtSelector, SourceByte};
 
 pub(crate) use node::FloatSignMask;
+pub(crate) use prmt::ByteTake;

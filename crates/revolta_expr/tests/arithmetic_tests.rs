@@ -1,0 +1,107 @@
+use revolta_expr::arithmetic::encoding::{self, FloatFormat};
+use revolta_expr::arithmetic::{lut, select};
+use revolta_expr::symbolic_full::{ExprArena, ExprNode, Real, Type, Width};
+
+// Test narrow-format bit layouts (`F16`, `Bf16`, `E4m3` without infinity, `E5m2` matching `F16`'s
+// upper byte) and verify `encode` inverts decoding while rejecting inexact values.
+#[test]
+fn narrow_formats_decode_and_round_trip_through_encode() {
+    let mut arena = ExprArena::new();
+    let mut decode_bits = |format: FloatFormat, bits: u64| {
+        let node = encoding::constant(&mut arena, format, bits)?;
+        arena.as_f64(node)
+    };
+
+    assert_eq!(decode_bits(FloatFormat::F16, 0x7BFF), Some(65504.0));
+    assert_eq!(decode_bits(FloatFormat::F16, 0x0001), Some(2f64.powi(-24)));
+    assert_eq!(decode_bits(FloatFormat::E4m3, 0x7e), Some(448.0));
+    assert_eq!(decode_bits(FloatFormat::E4m3, 0x7f), None);
+    for byte in 0..=u8::MAX {
+        assert_eq!(
+            decode_bits(FloatFormat::E5m2, u64::from(byte)),
+            decode_bits(FloatFormat::F16, u64::from(byte) << 8),
+        );
+    }
+
+    for format in [
+        FloatFormat::F16,
+        FloatFormat::Bf16,
+        FloatFormat::E4m3,
+        FloatFormat::E5m2,
+    ] {
+        for bits in 0..(1u64 << u32::from(format.width().0)) {
+            let Some(node) = encoding::constant(&mut arena, format, bits) else {
+                continue;
+            };
+            let ExprNode::RealConst(real) = arena.node(node) else {
+                panic!("expected RealConst from encoding::constant");
+            };
+            let expected = if real.to_f64() == 0.0 { 0 } else { bits };
+            assert_eq!(format.encode(real), Some(expected));
+        }
+    }
+
+    let encode_f64 =
+        |format: FloatFormat, value: f64| format.encode(&Real::from_f64(value).unwrap());
+    assert_eq!(encode_f64(FloatFormat::F32, 0.1), None);
+    assert_eq!(encode_f64(FloatFormat::E4m3, -2f64.powi(-10)), Some(0x80));
+    assert_eq!(encode_f64(FloatFormat::E4m3, f64::INFINITY), None);
+}
+
+// Test that ordering selects against constants lift to `Max` / `Min` while equality selects
+// collapse to the fallback arm.
+#[test]
+fn select_readings_lift_constant_clamps_and_collapse_equal_arms() {
+    let mut arena = ExprArena::new();
+    let f32_type = Type::Float(Width(32));
+    let array_name = arena.intern_string("a");
+    let first_input = arena.input_element(array_name, 0);
+    let second_input = arena.input_element(array_name, 1);
+    let zero = arena.float_from_f64(0.0).unwrap();
+    let four = arena.float_from_f64(4.0).unwrap();
+
+    let is_positive = arena.lt(Type::Pred, zero, first_input);
+    let clamped_below =
+        select::real_arms(&mut arena, f32_type, is_positive, first_input, zero).unwrap();
+    assert_eq!(arena.node(clamped_below), &ExprNode::Max(zero, first_input));
+
+    let is_below_four = arena.lt(Type::Pred, first_input, four);
+    let clamped_above =
+        select::real_arms(&mut arena, f32_type, is_below_four, first_input, four).unwrap();
+    assert_eq!(arena.node(clamped_above), &ExprNode::Min(four, first_input));
+
+    let is_equal = arena.eq(Type::Pred, first_input, second_input);
+    assert_eq!(
+        select::equal_arms(&arena, is_equal, second_input, first_input),
+        Some(first_input)
+    );
+    assert_eq!(
+        select::real_arms(&mut arena, f32_type, is_equal, second_input, first_input),
+        None
+    );
+}
+
+// Test that `lut::evaluate` folds concrete integer words through the truth table while leaving
+// float constants symbolic without truncating them to integer bitmasks.
+#[test]
+fn lut_folds_integer_words_and_leaves_float_constants_symbolic() {
+    let mut arena = ExprArena::new();
+    let word_a = arena.int(0b1010);
+    let word_b = arena.int(0b1100);
+    let zero = arena.int(0);
+
+    // Table `0xc0` computes `a & b`.
+    let folded_out = lut::evaluate(&mut arena, 0xc0, [word_a, word_b, zero]);
+    let lut::LutValue::Word(folded) = folded_out else {
+        panic!("expected concrete word result");
+    };
+    assert_eq!(arena.as_int_const(folded), Some(0b1000));
+
+    let one_point_five = arena.float_from_f64(1.5).unwrap();
+    let all_ones = arena.int(i64::from(u32::MAX));
+    let unfolded_out = lut::evaluate(&mut arena, 0xc0, [one_point_five, all_ones, zero]);
+    let lut::LutValue::Word(unfolded) = unfolded_out else {
+        panic!("expected symbolic word result");
+    };
+    assert_eq!(arena.as_int_const(unfolded), None);
+}

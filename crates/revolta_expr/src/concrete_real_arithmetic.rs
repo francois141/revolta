@@ -258,6 +258,28 @@ pub(crate) fn f32_recip_log2_e_rational() -> rug::Rational {
     f32_log2_e_rational().recip()
 }
 
+/// Sign (`1.0` or `-1.0`) when `real` equals `±std::f32::consts::LOG2_E`.
+pub(crate) fn f32_log2_e_sign(real: &Real) -> Option<f64> {
+    let RealRepr::Rational(rational) = real.repr() else {
+        return None;
+    };
+    let log2_e = f32_log2_e_rational();
+    if *rational == log2_e {
+        Some(1.0)
+    } else if *rational == -log2_e {
+        Some(-1.0)
+    } else {
+        None
+    }
+}
+
+/// Whether `rational` equals `std::f32::consts::LN_2` (`1453635 / 2^21`) or the
+/// `1 / f32(log2 e)` divisor emitted by folded `log2`.
+pub(crate) fn is_folded_ln2_rational(rational: &rug::Rational) -> bool {
+    *rational == rug::Rational::from((1_453_635, 1 << 21))
+        || *rational == f32_recip_log2_e_rational()
+}
+
 impl fmt::Display for Real {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.repr() {

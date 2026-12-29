@@ -29,7 +29,7 @@ pub fn truth_table(table: u8, [a, b, c]: [u32; 3]) -> u32 {
 }
 
 pub fn evaluate(arena: &mut ExprArena, table: u8, sources: [ExprId; 3]) -> LutValue {
-    let operands = sources.map(|source| match arena.as_i64(source) {
+    let operands = sources.map(|source| match arena.as_int_const(source) {
         Some(word) => Operand::Concrete(word as u32),
         None => Operand::Symbolic(source),
     });

@@ -3,6 +3,7 @@
 
 use revolta_common::commutative::either;
 
+use crate::concrete_real_arithmetic::f32_log2_e_sign;
 use crate::symbolic_full::{ExprArena, ExprId, ExprNode, Real, RealRepr, Type};
 
 use super::{rational_constant, same_operand, same_value};
@@ -92,9 +93,10 @@ fn exp_range_guard(
             return None;
         };
         either(p, q, |x, factor| {
-            let k = arena.as_f64(factor)?;
-            let log2e = std::f64::consts::LOG2_E;
-            ((k.abs() - log2e).abs() <= log2e * 1e-6).then_some((x, k.signum()))
+            let ExprNode::RealConst(real) = arena.value_node(factor) else {
+                return None;
+            };
+            f32_log2_e_sign(real).map(|sign| (x, sign))
         })
     };
 

@@ -27,7 +27,7 @@ pub fn frexp_exponent(arena: &mut ExprArena, ty: Type, x: ExprId) -> ExprId {
     let magnitude = arena.abs(ty, x);
     let log = arena.log2(ty, magnitude);
     let truncated = arena.trunc(ty, log);
-    let below = arena.lt(ty, log, truncated);
+    let below = arena.lt(Type::Pred, log, truncated);
     let (one, zero) = (arena.int(1), arena.int(0));
     let correction = arena.select(I32, below, one, zero);
     let floor = arena.sub(I32, truncated, correction);

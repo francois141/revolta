@@ -76,7 +76,7 @@ impl FloatFormat {
     }
 
     /// Decode the format's low bits into `f64`, or `None` for NaN.
-    pub fn decode(self, bits: u64) -> Option<f64> {
+    fn decode(self, bits: u64) -> Option<f64> {
         match self {
             FloatFormat::F32 => return non_nan(f64::from(f32::from_bits(bits as u32))),
             FloatFormat::F64 => return non_nan(f64::from_bits(bits)),
@@ -107,7 +107,7 @@ impl FloatFormat {
         Some(sign * magnitude)
     }
 
-    /// Encode `value` when representable without rounding.
+    /// Encode `value` without rounding, or as +/-0 when at most half the least subnormal.
     pub fn encode(self, value: &Real) -> Option<u64> {
         let layout = self.layout();
         let sign = if *value < Real::zero() {
@@ -239,47 +239,4 @@ fn encode_layout(magnitude: f64, layout: Layout) -> Option<u64> {
         return None;
     }
     Some((biased_exponent << layout.mantissa_bits) | mantissa as u64)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Test narrow-format bit layouts (`F16`, `Bf16`, `E4m3` without infinity, `E5m2` matching
-    // `F16`'s upper byte) and verify `encode` inverts `decode` while rejecting inexact values.
-    #[test]
-    fn narrow_formats_decode_and_round_trip_through_encode() {
-        assert_eq!(FloatFormat::F16.decode(0x7BFF), Some(65504.0));
-        assert_eq!(FloatFormat::F16.decode(0x0001), Some(2f64.powi(-24)));
-        assert_eq!(FloatFormat::E4m3.decode(0x7e), Some(448.0));
-        assert_eq!(FloatFormat::E4m3.decode(0x7f), None);
-        for byte in 0..=u8::MAX {
-            assert_eq!(
-                FloatFormat::E5m2.decode(u64::from(byte)),
-                FloatFormat::F16.decode(u64::from(byte) << 8),
-            );
-        }
-
-        for format in [
-            FloatFormat::F16,
-            FloatFormat::Bf16,
-            FloatFormat::E4m3,
-            FloatFormat::E5m2,
-        ] {
-            for bits in 0..(1u64 << u32::from(format.width().0)) {
-                let Some(value) = format.decode(bits) else {
-                    continue;
-                };
-                let real = Real::from_f64(value).unwrap();
-                let expected = if value == 0.0 { 0 } else { bits };
-                assert_eq!(format.encode(&real), Some(expected));
-            }
-        }
-
-        let encode_f64 =
-            |format: FloatFormat, value: f64| format.encode(&Real::from_f64(value).unwrap());
-        assert_eq!(encode_f64(FloatFormat::F32, 0.1), None);
-        assert_eq!(encode_f64(FloatFormat::E4m3, -2f64.powi(-10)), Some(0x80));
-        assert_eq!(encode_f64(FloatFormat::E4m3, f64::INFINITY), None);
-    }
 }

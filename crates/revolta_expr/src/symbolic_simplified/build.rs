@@ -6,10 +6,53 @@ use super::node::{
     ExprArena, ExprId, ExprNode, IntegerRounding, NanError, Real, RealRepr, StringId, SymbolId,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum FiniteFact {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum DomainFact {
+    Unknown,
     Finite,
     Positive,
+}
+
+impl DomainFact {
+    pub(crate) fn from_int(value: i64) -> Self {
+        if value > 0 {
+            Self::Positive
+        } else {
+            Self::Finite
+        }
+    }
+
+    pub(crate) fn from_real(real: &Real) -> Self {
+        if real.is_infinite() {
+            Self::Unknown
+        } else if real.is_positive() {
+            Self::Positive
+        } else {
+            Self::Finite
+        }
+    }
+
+    pub(crate) fn add_or_mul(self, other: Self) -> Self {
+        self.min(other)
+    }
+
+    pub(crate) fn sub_or_min(self, other: Self) -> Self {
+        if self.min(other) >= Self::Finite {
+            Self::Finite
+        } else {
+            Self::Unknown
+        }
+    }
+
+    fn max_op(self, other: Self) -> Self {
+        if self.min(other) < Self::Finite {
+            Self::Unknown
+        } else if self.max(other) == Self::Positive {
+            Self::Positive
+        } else {
+            Self::Finite
+        }
+    }
 }
 
 impl ExprArena {
@@ -597,53 +640,75 @@ impl ExprArena {
     /// value, a positive finite constant, or a sum, product or maximum of such terms (a
     /// maximum needs one positive side and a finite other).
     fn is_positive(&self, id: ExprId) -> bool {
-        self.proves(id, FiniteFact::Positive)
+        self.domain_fact(id) == DomainFact::Positive
     }
 
     /// Whether `id` is finite in every execution: built only from finite constants and the
     /// launch's real unknowns (inputs, parameters, fresh symbols) by operations that keep reals
     /// finite. Division, logarithms and undefined values may not be, so they answer `false`.
     fn is_finite(&self, id: ExprId) -> bool {
-        self.proves(id, FiniteFact::Finite)
+        self.domain_fact(id) >= DomainFact::Finite
     }
 
-    /// Walk the DAG in postorder to check whether `root` satisfies `required` in every execution.
-    fn proves(&self, root: ExprId, required: FiniteFact) -> bool {
+    /// Walk the DAG in postorder to compute whether `root` is provably finite or positive in every
+    /// execution. Division, logarithms, and undefined values answer [`DomainFact::Unknown`].
+    pub(crate) fn domain_fact(&self, root: ExprId) -> DomainFact {
         use ExprNode::*;
-        use FiniteFact::{Finite, Positive};
-        type Goal = (ExprId, FiniteFact);
 
-        let step = |(id, need): Goal, facts: &HashMap<Goal, bool>| -> Result<bool, Goal> {
-            let ask = |c: ExprId, f: FiniteFact| facts.get(&(c, f)).copied().ok_or((c, f));
-            Ok(match (need, self.node(id)) {
-                (Finite, IntConst(_) | Symbol(_) | ParamSymbol(_) | InputElement { .. }) => true,
-                (Positive, IntConst(v)) => *v > 0,
-                (Finite, RealConst(r)) => !r.is_infinite(),
-                (Positive, RealConst(r)) => !r.is_infinite() && r.is_positive(),
-                (Finite, Neg(x) | Abs(x) | Exp(x)) | (Positive, Exp(x)) => ask(*x, Finite)?,
-                (Positive, Abs(x)) => ask(*x, Positive)?,
-                (Finite, Add(x, y) | Sub(x, y) | Mul(x, y) | Max(x, y) | Min(x, y))
-                | (Positive, Add(x, y) | Mul(x, y)) => ask(*x, need)? && ask(*y, need)?,
-                (Positive, Max(x, y)) => {
-                    (ask(*x, Positive)? && ask(*y, Finite)?)
-                        || (ask(*y, Positive)? && ask(*x, Finite)?)
+        let step = |id: ExprId, lookup: &dyn Fn(ExprId) -> Option<DomainFact>| {
+            let ask = |child: ExprId| lookup(child).ok_or(child);
+            Ok(match self.node(id) {
+                IntConst(value) => DomainFact::from_int(*value),
+                RealConst(real) => DomainFact::from_real(real),
+                Symbol(_) | ParamSymbol(_) | InputElement { .. } => DomainFact::Finite,
+                Neg(operand)
+                | RoundEven(operand)
+                | Trunc(operand)
+                | Floor(operand)
+                | ToFloat(operand) => {
+                    if ask(*operand)? >= DomainFact::Finite {
+                        DomainFact::Finite
+                    } else {
+                        DomainFact::Unknown
+                    }
                 }
-                _ => false,
+                Abs(operand) => ask(*operand)?,
+                Exp(operand) => {
+                    if ask(*operand)? >= DomainFact::Finite {
+                        DomainFact::Positive
+                    } else {
+                        DomainFact::Unknown
+                    }
+                }
+                Add(left, right) | Mul(left, right) => ask(*left)?.add_or_mul(ask(*right)?),
+                Sub(left, right) | Min(left, right) => ask(*left)?.sub_or_min(ask(*right)?),
+                Max(left, right) => ask(*left)?.max_op(ask(*right)?),
+                _ => DomainFact::Unknown,
             })
         };
 
+        if (root.0 as usize) < 16 {
+            let mut facts = [DomainFact::Unknown; 16];
+            for raw_id in 0..=root.0 {
+                let lookup = |child: ExprId| (child.0 < raw_id).then(|| facts[child.0 as usize]);
+                facts[raw_id as usize] =
+                    step(ExprId(raw_id), &lookup).unwrap_or(DomainFact::Unknown);
+            }
+            return facts[root.0 as usize];
+        }
+
         let mut facts = HashMap::new();
-        let mut stack = vec![(root, required)];
-        while let Some(&goal) = stack.last() {
-            match step(goal, &facts) {
-                Ok(proven) => {
-                    facts.insert(goal, proven);
+        let mut stack = vec![root];
+        while let Some(&current) = stack.last() {
+            match step(current, &|child| facts.get(&child).copied()) {
+                Ok(fact) => {
+                    facts.insert(current, fact);
                     stack.pop();
                 }
-                Err(subgoal) => stack.push(subgoal),
+                Err(unvisited) => stack.push(unvisited),
             }
         }
-        facts[&(root, required)]
+        facts[&root]
     }
 
     // =================================================================
