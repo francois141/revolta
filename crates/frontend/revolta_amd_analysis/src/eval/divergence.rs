@@ -137,6 +137,7 @@ fn guard_kind(instruction: &LoweredInstr) -> GuardKind {
 
         LoweredInstr::ReadFirstLane { .. }
         | LoweredInstr::GlobalLoad { .. }
+        | LoweredInstr::AtomicAddF32 { .. }
         | LoweredInstr::GlobalStore { .. }
         | LoweredInstr::ScratchLoad { .. }
         | LoweredInstr::ScratchStore { .. }

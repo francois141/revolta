@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use revolta_expr::FullOutputs;
-use revolta_expr::symbolic_full::{ExprArena, ExprId, StringId};
+use revolta_expr::symbolic_full::{ExprArena, ExprId, StringId, Type, Width};
 
 use super::EvalError;
 use super::scalar::KernargBuffer;
@@ -16,6 +16,7 @@ use super::word::Word;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputType {
     F32,
+    AtomicSumF32,
     U32,
 }
 
@@ -200,7 +201,10 @@ impl GlobalMemory {
     /// An output word this workgroup has already stored in full, read back as it was stored.
     fn load_written(&self, address: u64) -> Option<Word> {
         let region = self.regions.iter().find(|region| {
-            matches!(region.kind, ArrayKind::Output(_)) && region.element_at(address).is_some()
+            matches!(
+                region.kind,
+                ArrayKind::Output(OutputType::F32 | OutputType::U32)
+            ) && region.element_at(address).is_some()
         })?;
         let written = self.written.get(self.selected.unwrap_or(0))?;
         Some(match region.element {
@@ -230,6 +234,33 @@ impl GlobalMemory {
             if let Some(written) = self.written.get_mut(workgroup) {
                 written.insert(address, value);
             }
+        }
+        Ok(())
+    }
+
+    /// A zero-initialized sum over the reals is independent of the order of additions.
+    pub fn atomic_add_f32(
+        &mut self,
+        arena: &mut ExprArena,
+        address: u64,
+        value: ExprId,
+    ) -> Result<(), EvalError> {
+        let [written] = self.written.as_mut_slice() else {
+            return Err(EvalError::GlobalWrite { address });
+        };
+
+        let is_atomic_output = self.regions.iter().any(|region| {
+            region.kind == ArrayKind::Output(OutputType::AtomicSumF32)
+                && region.element_at(address).is_some()
+        });
+        if !is_atomic_output {
+            return Err(EvalError::GlobalWrite { address });
+        }
+
+        if let Some(sum) = written.get_mut(&address) {
+            *sum = arena.add(Type::Float(Width(32)), *sum, value);
+        } else {
+            written.insert(address, value);
         }
         Ok(())
     }
@@ -266,6 +297,7 @@ impl GlobalMemory {
                     .value(arena)
                     .ok_or(EvalError::InvalidFloatOutput { address })?;
                 let value = match output_type {
+                    OutputType::AtomicSumF32 => return Err(EvalError::GlobalWrite { address }),
                     OutputType::F32 => {
                         as_f32(arena, value).ok_or(EvalError::InvalidFloatOutput { address })?
                     }

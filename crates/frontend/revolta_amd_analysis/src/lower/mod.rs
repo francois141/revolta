@@ -497,6 +497,10 @@ fn lower_as_written(
         ))),
         ("s_set_gpr_idx_off", []) => Ok(SetGprIndex(None)),
         ("v_swap_b32" | "v_swap_b32_e32", [a, b]) => Ok(Swap32(single_vgpr(a)?, single_vgpr(b)?)),
+        ("global_atomic_add_f32", [vaddr, src, saddr, offset @ ..]) => Ok(AtomicAddF32 {
+            address: global_address(vaddr, saddr, offset)?,
+            src: single_vgpr(src)?,
+        }),
         ("s_mov_b32", [dst, src]) => Ok(MovScalar32 {
             dst: scalar_dst32(dst)?,
             src: move_source32(src)?,
