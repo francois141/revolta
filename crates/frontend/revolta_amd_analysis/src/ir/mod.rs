@@ -1042,6 +1042,7 @@ pub enum LoweredInstr {
     MovRelative {
         op: RelativeMove,
     },
+    SetGprIndex(Option<Sgpr>),
     MovScalar32 {
         dst: Sgpr,
         src: ScalarSrc,
@@ -1531,6 +1532,8 @@ impl LoweredInstr {
                 RelativeMove::Read64 { .. } => "s_movrels_b64",
                 RelativeMove::Write64 { .. } => "s_movreld_b64",
             },
+            Self::SetGprIndex(Some(_)) => "s_set_gpr_idx_on",
+            Self::SetGprIndex(None) => "s_set_gpr_idx_off",
             Self::MovScalar32 { .. } => "s_mov_b32",
             Self::MovScalar64 { .. } => "s_mov_b64",
             Self::ScalarUnary32 { op, .. } => op.name(),

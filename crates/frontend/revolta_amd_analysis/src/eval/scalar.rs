@@ -393,10 +393,7 @@ impl Interpreter<'_> {
     ) -> Result<(), EvalError> {
         let registers = &mut self.waves[wave].registers;
         let value = match src {
-            ScalarSrc::Sgpr(Sgpr::M0) => match registers.read_sgpr(Sgpr::M0) {
-                Err(EvalError::UninitializedSgpr(_)) => self.arena.undefined(),
-                read => read?,
-            },
+            ScalarSrc::Sgpr(Sgpr::M0) => registers.read_m0(&mut self.arena)?,
             ScalarSrc::Sgpr(reg) => registers.read_sgpr(reg)?,
             ScalarSrc::Const(bits) => self.arena.int(i64::from(bits)),
         };
@@ -794,15 +791,17 @@ mod tests {
 
     const WAVE: WaveId = WaveId(0);
 
-    fn interpreter(m0: u32) -> Interpreter<'static> {
+    fn interpreter(m0: Option<u32>) -> Interpreter<'static> {
         let mut arena = ExprArena::new();
         let mut registers = WaveRegisters::default();
-        registers
-            .write_sgpr(Sgpr::M0, arena.int(i64::from(m0)))
-            .unwrap();
+        if let Some(m0) = m0 {
+            registers
+                .write_sgpr(Sgpr::M0, arena.int(i64::from(m0)))
+                .unwrap();
+        }
 
         let provenance = Provenance {
-            kernel: "movrel".into(),
+            kernel: "scalar".into(),
             block_dim: (64, 1, 1),
             grid_dim: (1, 1, 1),
             thread_description: None,
@@ -827,7 +826,7 @@ mod tests {
 
     #[test]
     fn movrel32_reads_and_writes_the_indexed_register() -> Result<(), EvalError> {
-        let mut vm = interpreter(3);
+        let mut vm = interpreter(Some(3));
         let base = Sgpr(10);
         let src = ScalarSrc::Const(42);
         let dst = Sgpr(4);
@@ -843,7 +842,7 @@ mod tests {
 
     #[test]
     fn movrel64_reads_and_writes_the_indexed_pair() -> Result<(), EvalError> {
-        let mut vm = interpreter(4);
+        let mut vm = interpreter(Some(4));
         let base = [Sgpr(10), Sgpr(11)];
         let pair = [Sgpr(2), Sgpr(3)];
         let src = ScalarSrc64::Sgprs(pair);
@@ -861,6 +860,93 @@ mod tests {
             registers.read_sgpr_pair(&vm.arena, [Sgpr(6), Sgpr(7)])?,
             value
         );
+        Ok(())
+    }
+
+    fn lower(body: &str) -> Result<crate::LoweredKernel, crate::LowerError> {
+        let source = format!(
+            ".amdgcn_target \"amdgcn-amd-amdhsa--gfx950\"\nscalar:\n{body}\n.Lfunc_end0:\n\
+             .amdhsa_kernel scalar\n.end_amdhsa_kernel\n"
+        );
+        let kernel = crate::frontend::parse::parse_kernel(&source, "scalar").unwrap();
+        crate::lower_kernel(&kernel)
+    }
+
+    #[test]
+    fn gpr_indexing_offsets_the_conversion_source_until_disabled() -> Result<(), EvalError> {
+        let kernel = lower(
+            "v_mov_b32 v1, 1.0
+             v_mov_b32 v2, 2.0
+             s_mov_b32 s4, 1
+             s_set_gpr_idx_on s4, 1
+             s_nop 0
+             v_cvt_f16_f32 v3, v1
+             s_set_gpr_idx_off
+             v_cvt_f16_f32 v4, v1
+             v_cvt_f32_f16 v5, v3
+             v_cvt_f32_f16 v6, v4",
+        )
+        .unwrap();
+
+        let mut vm = interpreter(None);
+        for _ in &kernel.instructions {
+            vm.step(WAVE, &kernel)?;
+        }
+
+        let registers = &vm.waves[WAVE].registers;
+        for (reg, expected) in [(5, 2.0), (6, 1.0)] {
+            let value = registers.read_vgpr(&vm.arena, 0, crate::Vgpr(reg))?;
+            assert_eq!(vm.arena.as_f64(value), Some(expected));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn gpr_indexing_rejects_unsupported_masks_and_invalid_registers() -> Result<(), EvalError> {
+        assert!(matches!(
+            lower("s_set_gpr_idx_on s4, 2"),
+            Err(crate::LowerError::Instruction { index: 0, .. })
+        ));
+        for instruction in [
+            "v_mov_b32 v0, v1",
+            "v_cvt_f16_f32 v3, v255",
+            "v_cvt_f16_f32 v3, s4",
+        ] {
+            let kernel = lower(&format!("s_set_gpr_idx_on s4, 1\n{instruction}")).unwrap();
+            let mut vm = interpreter(None);
+            vm.write_scalar_word(WAVE, Sgpr(4), 1, None)?;
+            vm.step(WAVE, &kernel)?;
+            assert_eq!(
+                vm.step(WAVE, &kernel),
+                Err(EvalError::UnsupportedInstruction)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn gpr_indexing_preserves_the_other_bits_of_m0_after_disable() -> Result<(), EvalError> {
+        let kernel = lower("s_set_gpr_idx_on s4, 1\ns_set_gpr_idx_off\ns_mov_b32 s5, m0").unwrap();
+
+        for (initial, expected) in [
+            (Some(0), Some(0x1003_u32)),
+            (Some(0xabcd_ef12), Some(0xabcd_1f03)),
+            (None, None),
+        ] {
+            let mut vm = interpreter(initial);
+            vm.write_scalar_word(WAVE, Sgpr(4), 0xff03, None)?;
+            vm.step(WAVE, &kernel)?;
+            assert_eq!(vm.waves[WAVE].src0_index, Some(3));
+
+            vm.step(WAVE, &kernel)?;
+            assert_eq!(vm.waves[WAVE].src0_index, None);
+            vm.step(WAVE, &kernel)?;
+            let read = vm.waves[WAVE].registers.read_sgpr(Sgpr(5))?;
+            match expected {
+                Some(word) => assert_eq!(vm.arena.as_int_const(read), Some(i64::from(word))),
+                None => assert!(vm.arena.is_undefined(read)),
+            }
+        }
         Ok(())
     }
 }

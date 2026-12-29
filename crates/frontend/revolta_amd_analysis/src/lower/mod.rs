@@ -492,6 +492,10 @@ fn lower_as_written(
             base,
             offset,
         ),
+        ("s_set_gpr_idx_on", [src, Operand::Imm(1)]) => Ok(SetGprIndex(Some(
+            sgpr(src).ok_or("expected an index SGPR")?,
+        ))),
+        ("s_set_gpr_idx_off", []) => Ok(SetGprIndex(None)),
         ("s_mov_b32", [dst, src]) => Ok(MovScalar32 {
             dst: scalar_dst32(dst)?,
             src: move_source32(src)?,

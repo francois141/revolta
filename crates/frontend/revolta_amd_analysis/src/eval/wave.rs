@@ -37,6 +37,7 @@ pub(crate) enum Status {
 #[derive(Debug)]
 pub(crate) struct WaveState {
     pub pc: InstrId,
+    pub src0_index: Option<u8>,
     pub registers: WaveRegisters,
     pub status: Status,
     /// EXEC: the lanes that run vector, memory and LDS instructions, one bit per lane. Scalar
@@ -56,12 +57,30 @@ impl WaveState {
     pub fn new(registers: WaveRegisters) -> Self {
         Self {
             pc: InstrId(0),
+            src0_index: None,
             registers,
             status: Status::Ready,
             exec: u64::MAX,
             conditions: None,
             lgkm_in_flight: VecDeque::new(),
         }
+    }
+
+    pub(super) fn set_src0_index(
+        &mut self,
+        arena: &mut ExprArena,
+        src: Option<Sgpr>,
+    ) -> Result<(), EvalError> {
+        self.src0_index = match src {
+            Some(reg) => {
+                let index = self.registers.read_sgpr_word(arena, reg)? as u8;
+                self.registers.update_m0_for_src0_index(arena, index)?;
+                Some(index)
+            }
+            None => None,
+        };
+
+        Ok(())
     }
 }
 
@@ -771,6 +790,34 @@ fn vector_slot(lane: usize, reg: Vgpr) -> Slot {
 }
 
 impl WaveRegisters {
+    pub(super) fn read_m0(&self, arena: &mut ExprArena) -> Result<ExprId, EvalError> {
+        match self.read_sgpr(Sgpr::M0) {
+            Err(EvalError::UninitializedSgpr(_)) => Ok(arena.undefined()),
+            read => read,
+        }
+    }
+
+    fn update_m0_for_src0_index(
+        &mut self,
+        arena: &mut ExprArena,
+        index: u8,
+    ) -> Result<(), EvalError> {
+        const INDEX_MASK: u32 = 0x00ff;
+        const MODE_MASK: u32 = 0xf000;
+        const SRC0_ENABLE: u32 = 0x1000;
+
+        let previous = self.read_m0(arena)?;
+        if arena.is_undefined(previous) {
+            return Ok(());
+        }
+
+        let m0 = concrete_word(arena, previous).ok_or(EvalError::SymbolicSgpr(Sgpr::M0))?;
+        let preserved_bits = m0 & !(INDEX_MASK | MODE_MASK);
+        let updated = preserved_bits | SRC0_ENABLE | u32::from(index);
+
+        self.write_sgpr(Sgpr::M0, arena.int(i64::from(updated)))
+    }
+
     /// Read an initialized scalar value whose load has completed.
     /// Reject symbolic lane masks, which must be read as individual lane predicates,
     /// because their comparison results are not yet known.

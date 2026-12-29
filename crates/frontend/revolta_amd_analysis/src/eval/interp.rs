@@ -183,8 +183,25 @@ impl<'a> Interpreter<'a> {
             .instructions
             .get(pc)
             .ok_or(EvalError::MissingEndPgm)?;
+
+        // TODO: This is abolutely hugly, implement support for the more general version soon.
+        // Currently only this version supports shifting the register automatically
+        if self.waves[wave].src0_index.is_some()
+            && !matches!(
+                instruction,
+                LoweredInstr::CvtF16F32 { .. }
+                    | LoweredInstr::Nop
+                    | LoweredInstr::SetGprIndex(None)
+            )
+        {
+            return Err(EvalError::UnsupportedInstruction);
+        }
+
         let mut next = InstrId(pc.0 + 1);
         match instruction {
+            LoweredInstr::SetGprIndex(src) => {
+                self.waves[wave].set_src0_index(&mut self.arena, *src)?
+            }
             LoweredInstr::EndPgm => {
                 // TODO: confirm in the CDNA4 ISA that `s_endpgm` implicitly performs `s_waitcnt 0`,
                 // then also complete the wave's vmcnt and expcnt waits here, not only lgkmcnt.
@@ -517,6 +534,9 @@ impl<'a> Interpreter<'a> {
                 src,
                 offset,
             } => self.execute_ds_bpermute(wave, *dst, *addr, *src, *offset),
+            LoweredInstr::CvtF16F32 { dst, src, half } => {
+                self.execute_cvt_f16_f32(wave, *dst, *src, *half)
+            }
             // Only the active lanes run these instructions. An inactive lane keeps its registers
             // and accesses no memory (CDNA4 §3.3).
             LoweredInstr::BinOp { .. }
@@ -554,7 +574,6 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::FmaMix { .. }
             | LoweredInstr::F16Binary { .. }
             | LoweredInstr::CvtF32F16 { .. }
-            | LoweredInstr::CvtF16F32 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
             | LoweredInstr::CvtPkF16F32 { .. }
             | LoweredInstr::CvtPkBf16F32 { .. }
@@ -565,7 +584,8 @@ impl<'a> Interpreter<'a> {
                 Ok(())
             }
             // `step` executes control and wait instructions itself.
-            LoweredInstr::EndPgm
+            LoweredInstr::SetGprIndex(_)
+            | LoweredInstr::EndPgm
             | LoweredInstr::Barrier
             | LoweredInstr::Branch { .. }
             | LoweredInstr::CondBranch { .. }
@@ -732,6 +752,38 @@ impl<'a> Interpreter<'a> {
         registers.write_lane_mask(&mut self.arena, dst, &conditions)
     }
 
+    fn execute_cvt_f16_f32(
+        &mut self,
+        wave: WaveId,
+        dst: Vgpr,
+        mut src: ModifiedSrc,
+        half: WordHalf,
+    ) -> Result<(), EvalError> {
+        let state = &mut self.waves[wave];
+
+        if let Some(index) = state.src0_index {
+            let Vop3Src::Vgpr(reg) = &mut src.src else {
+                return Err(EvalError::UnsupportedInstruction);
+            };
+            reg.0 = reg
+                .0
+                .checked_add(index)
+                .ok_or(EvalError::UnsupportedInstruction)?;
+        }
+
+        let registers = &mut state.registers;
+        for lane in active_lanes(state.exec) {
+            let value = registers.read_modified_src(&mut self.arena, lane, src)?;
+            let (low, high) = match half {
+                WordHalf::Low => (value, self.arena.real(Real::zero())),
+                WordHalf::High => (registers.f16_pair(&mut self.arena, lane, dst)?[0], value),
+            };
+            let packed = Word::pack_f16(&mut self.arena, low, high);
+            registers.write_vgpr_word(lane, dst, packed)?;
+        }
+        Ok(())
+    }
+
     /// Execute one instruction for an active lane of `wave` selected by the caller.
     pub(crate) fn execute_lane(
         &mut self,
@@ -782,14 +834,6 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::CvtF32F16 { dst, src, half } => {
                 let value = half.select(registers.f16_pair(&mut self.arena, lane, *src)?);
                 registers.write_vgpr(lane, *dst, value)
-            }
-            LoweredInstr::CvtF16F32 { dst, src, half } => {
-                let value = registers.read_modified_src(&mut self.arena, lane, *src)?;
-                let (low, high) = match half {
-                    WordHalf::Low => (value, self.arena.real(Real::zero())),
-                    WordHalf::High => (registers.f16_pair(&mut self.arena, lane, *dst)?[0], value),
-                };
-                registers.write_vgpr_word(lane, *dst, Word::pack_f16(&mut self.arena, low, high))
             }
             LoweredInstr::CvtPkRtzF16F32 { dst, srcs }
             | LoweredInstr::CvtPkF16F32 { dst, srcs } => {
