@@ -16,8 +16,8 @@ use crate::ir::{
     self, Agpr, BranchCondition, BufferAddress, BufferImmOffset, BufferLoadDst, BufferStoreSrc,
     DsReadDst, DsWriteData, F64Op, F64Src, GlobalAddress, GlobalLoadDst, GlobalStoreSrc, InstrId,
     LaneMask, LaneReg, LaneRegs, LdsAccesses, LoweredInstr, LoweredKernel, MfmaSrcC, ModifiedSrc,
-    PackedF32Op, ScalarCmpOp, ScalarDst64, ScalarLoadDst, ScalarSrc, ScalarSrc64, Sgpr, Src0, Vgpr,
-    Vop3Src,
+    PackedF32Op, RelativeMove, ScalarCmpOp, ScalarDst64, ScalarLoadDst, ScalarSrc, ScalarSrc64,
+    Sgpr, Src0, Vgpr, Vop3Src,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -212,6 +212,18 @@ fn lower_as_written(
         ("s_mov_b64", [dst, src]) => Ok(MovScalar64 {
             dst: scalar_dst64(dst)?,
             src: scalar_source64(src)?,
+        }),
+        ("s_movrels_b64", [dst, base]) => Ok(MovRelative {
+            op: RelativeMove::Read64 {
+                dst: scalar_dst64(dst)?,
+                base: sgprs(base).ok_or("expected an aligned base SGPR pair")?,
+            },
+        }),
+        ("s_movreld_b64", [base, src]) => Ok(MovRelative {
+            op: RelativeMove::Write64 {
+                base: sgprs(base).ok_or("expected an aligned base SGPR pair")?,
+                src: scalar_source64(src)?,
+            },
         }),
         ("s_abs_i32", [dst, src]) => lower_scalar_unary32(ir::ScalarUnaryOp32::AbsI32, dst, src),
         ("s_bcnt1_i32_b64", [dst, src]) => Ok(ScalarBitCount64 {
@@ -481,11 +493,20 @@ fn lower_as_written(
             offset,
         ),
         ("s_mov_b32", [dst, src]) => Ok(MovScalar32 {
-            dst: match dst {
-                Operand::M0 => Sgpr::M0,
-                _ => sgpr(dst).ok_or("expected one destination SGPR or m0")?,
+            dst: scalar_dst32(dst)?,
+            src: move_source32(src)?,
+        }),
+        ("s_movrels_b32", [dst, base]) => Ok(MovRelative {
+            op: RelativeMove::Read32 {
+                dst: scalar_dst32(dst)?,
+                base: sgpr(base).ok_or("expected a base SGPR")?,
             },
-            src: scalar_source(src).ok_or("expected an SGPR or a 32-bit constant source")?,
+        }),
+        ("s_movreld_b32", [base, src]) => Ok(MovRelative {
+            op: RelativeMove::Write32 {
+                base: sgpr(base).ok_or("expected a base SGPR")?,
+                src: move_source32(src)?,
+            },
         }),
         ("s_mulk_i32", [dst, src]) => {
             let dst = sgpr(dst).ok_or("expected one destination SGPR")?;
@@ -1214,6 +1235,8 @@ fn lower_as_written(
             | "s_load_dwordx16"
             | "s_movk_i32"
             | "s_mov_b64"
+            | "s_movrels_b64"
+            | "s_movreld_b64"
             | "s_abs_i32"
             | "s_brev_b32"
             | "s_not_b32"
@@ -1251,6 +1274,8 @@ fn lower_as_written(
             | "buffer_store_dwordx3"
             | "buffer_store_dwordx4"
             | "s_mov_b32"
+            | "s_movrels_b32"
+            | "s_movreld_b32"
             | "s_addk_i32"
             | "s_mulk_i32"
             | "s_setprio"
@@ -1935,10 +1960,7 @@ fn lower_scalar_op32(
     let (src0, src1) = scalar_sources(src0, src1)?;
     Ok(LoweredInstr::ScalarOp32 {
         op,
-        dst: match dst {
-            Operand::M0 => Sgpr::M0,
-            _ => sgpr(dst).ok_or("expected one destination SGPR or m0")?,
-        },
+        dst: scalar_dst32(dst)?,
         src0,
         src1,
     })
@@ -2092,6 +2114,20 @@ fn scalar_source64_and_word(
         return Err("expected at most one 32-bit literal");
     }
     Ok((src, word))
+}
+
+fn move_source32(operand: &Operand) -> Result<ScalarSrc, &'static str> {
+    match operand {
+        Operand::M0 => Ok(ScalarSrc::Sgpr(Sgpr::M0)),
+        _ => scalar_source(operand).ok_or("expected an SGPR, m0 or a 32-bit constant source"),
+    }
+}
+
+fn scalar_dst32(operand: &Operand) -> Result<Sgpr, &'static str> {
+    match operand {
+        Operand::M0 => Ok(Sgpr::M0),
+        _ => sgpr(operand).ok_or("expected one destination SGPR or m0"),
+    }
 }
 
 /// A 64-bit scalar destination: an aligned SGPR pair, VCC or EXEC.
@@ -2350,7 +2386,10 @@ fn sgprs<const N: usize>(operand: &Operand) -> Option<[Sgpr; N]> {
         return None;
     };
     let alignment = N.min(4) as u32;
-    if last.checked_sub(*first)? != N as u32 - 1 || *first % alignment != 0 || *last > 101 {
+    if last.checked_sub(*first)? != N as u32 - 1
+        || *first % alignment != 0
+        || *last > Sgpr::MAX_GENERAL_INDEX
+    {
         return None;
     }
     Some(std::array::from_fn(|i| Sgpr((*first + i as u32) as u8)))

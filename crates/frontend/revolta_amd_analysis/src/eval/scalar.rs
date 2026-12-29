@@ -2,9 +2,9 @@
 //! wave, as another `impl Interpreter`. The ALU operates on concrete words.
 
 use crate::ir::{
-    ExecCopy, ExecOrder, LaneMask, LoweredInstr, ScalarCmp64Op, ScalarCmpOp, ScalarDst64,
-    ScalarLoadDst, ScalarOp32, ScalarOp64, ScalarShift64, ScalarSrc, ScalarSrc64, ScalarUnaryOp32,
-    Sgpr,
+    ExecCopy, ExecOrder, LaneMask, LoweredInstr, RelativeMove, ScalarCmp64Op, ScalarCmpOp,
+    ScalarDst64, ScalarLoadDst, ScalarOp32, ScalarOp64, ScalarShift64, ScalarSrc, ScalarSrc64,
+    ScalarUnaryOp32, Sgpr,
 };
 
 use revolta_expr::symbolic_full::{ExprArena, ExprId};
@@ -63,18 +63,9 @@ impl Interpreter<'_> {
                 ScalarLoadDst::Dwordx8(regs) => self.scalar_load(wave, regs, *base, *offset),
                 ScalarLoadDst::Dwordx16(regs) => self.scalar_load(wave, regs, *base, *offset),
             },
-            LoweredInstr::MovScalar32 { dst, src } => {
-                let registers = &mut self.waves[wave].registers;
-                let value = match *src {
-                    ScalarSrc::Sgpr(reg) => registers.read_sgpr(reg)?,
-                    ScalarSrc::Const(bits) => self.arena.int(i64::from(bits)),
-                };
-                registers.write_sgpr(*dst, value)
-            }
-            LoweredInstr::MovScalar64 { dst, src } => {
-                let value = self.read_scalar64(wave, *src)?;
-                self.write_scalar64(wave, *dst, value)
-            }
+            LoweredInstr::MovRelative { op } => self.move_relative(wave, *op),
+            LoweredInstr::MovScalar32 { dst, src } => self.move_scalar32(wave, Some(*dst), *src),
+            LoweredInstr::MovScalar64 { dst, src } => self.move_scalar64(wave, Some(*dst), *src),
             LoweredInstr::ScalarUnary32 { op, dst, src } => {
                 let word = self.read_scalar_word(wave, *src)?;
                 let (value, scc) = match op {
@@ -358,7 +349,77 @@ impl Interpreter<'_> {
     }
 }
 
+fn relative_pair([low, high]: [Sgpr; 2], offset: u32) -> Result<Option<[Sgpr; 2]>, EvalError> {
+    if !offset.is_multiple_of(2) {
+        return Err(EvalError::UnalignedMovrelOffset(offset));
+    }
+
+    Ok(match (low.relative(offset), high.relative(offset)) {
+        (Some(low), Some(high)) => Some([low, high]),
+        _ => None,
+    })
+}
+
 impl Interpreter<'_> {
+    fn move_relative(&mut self, wave: WaveId, op: RelativeMove) -> Result<(), EvalError> {
+        let offset = self.waves[wave]
+            .registers
+            .read_sgpr_word(&self.arena, Sgpr::M0)?;
+
+        match op {
+            RelativeMove::Read32 { dst, base } => {
+                let src = base.relative(offset).unwrap_or(Sgpr(0));
+                self.move_scalar32(wave, Some(dst), ScalarSrc::Sgpr(src))
+            }
+            RelativeMove::Write32 { base, src } => {
+                self.move_scalar32(wave, base.relative(offset), src)
+            }
+            RelativeMove::Read64 { dst, base } => {
+                let src = relative_pair(base, offset)?.unwrap_or([Sgpr(0), Sgpr(1)]);
+                self.move_scalar64(wave, Some(dst), ScalarSrc64::Sgprs(src))
+            }
+            RelativeMove::Write64 { base, src } => {
+                let dst = relative_pair(base, offset)?.map(ScalarDst64::Sgprs);
+                self.move_scalar64(wave, dst, src)
+            }
+        }
+    }
+
+    fn move_scalar32(
+        &mut self,
+        wave: WaveId,
+        dst: Option<Sgpr>,
+        src: ScalarSrc,
+    ) -> Result<(), EvalError> {
+        let registers = &mut self.waves[wave].registers;
+        let value = match src {
+            ScalarSrc::Sgpr(Sgpr::M0) => match registers.read_sgpr(Sgpr::M0) {
+                Err(EvalError::UninitializedSgpr(_)) => self.arena.undefined(),
+                read => read?,
+            },
+            ScalarSrc::Sgpr(reg) => registers.read_sgpr(reg)?,
+            ScalarSrc::Const(bits) => self.arena.int(i64::from(bits)),
+        };
+
+        match dst {
+            Some(dst) => registers.write_sgpr(dst, value),
+            None => Ok(()),
+        }
+    }
+
+    fn move_scalar64(
+        &mut self,
+        wave: WaveId,
+        dst: Option<ScalarDst64>,
+        src: ScalarSrc64,
+    ) -> Result<(), EvalError> {
+        let value = self.read_scalar64(wave, src)?;
+        match dst {
+            Some(dst) => self.write_scalar64(wave, dst, value),
+            None => Ok(()),
+        }
+    }
+
     fn read_scalar_word(&self, wave: WaveId, src: ScalarSrc) -> Result<u32, EvalError> {
         match src {
             ScalarSrc::Sgpr(reg) => self.waves[wave].registers.read_sgpr_word(&self.arena, reg),
@@ -722,5 +783,84 @@ fn bfe_i64(value: u64, field: u32) -> u64 {
         // top bit, the field's sign, into every bit above the field.
         1..64 => ((shifted << (64 - width)) >> (64 - width)) as u64,
         _ => shifted as u64,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eval::{global::GlobalMemory, lds::Lds, wave::WaveState};
+    use revolta_graph::{GraphBuilder, Provenance};
+
+    const WAVE: WaveId = WaveId(0);
+
+    fn interpreter(m0: u32) -> Interpreter<'static> {
+        let mut arena = ExprArena::new();
+        let mut registers = WaveRegisters::default();
+        registers
+            .write_sgpr(Sgpr::M0, arena.int(i64::from(m0)))
+            .unwrap();
+
+        let provenance = Provenance {
+            kernel: "movrel".into(),
+            block_dim: (64, 1, 1),
+            grid_dim: (1, 1, 1),
+            thread_description: None,
+            targets: vec![],
+            instructions: vec![],
+        };
+
+        let kernarg = KernargBuffer {
+            address: 0,
+            bytes: &[],
+        };
+        Interpreter {
+            global: GlobalMemory::new(&[], &kernarg, &mut arena, 1).unwrap(),
+            arena,
+            kernarg,
+            lds: Lds::new(0, 1),
+            waves: id_collections::IdVec::from_vec(vec![WaveState::new(registers)]),
+            graph: GraphBuilder::new(provenance, 1),
+            workgroups: 1,
+        }
+    }
+
+    #[test]
+    fn movrel32_reads_and_writes_the_indexed_register() -> Result<(), EvalError> {
+        let mut vm = interpreter(3);
+        let base = Sgpr(10);
+        let src = ScalarSrc::Const(42);
+        let dst = Sgpr(4);
+
+        vm.move_relative(WAVE, RelativeMove::Write32 { base, src })?;
+        vm.move_relative(WAVE, RelativeMove::Read32 { dst, base })?;
+
+        let registers = &vm.waves[WAVE].registers;
+        assert_eq!(registers.read_sgpr_word(&vm.arena, Sgpr(13))?, 42);
+        assert_eq!(registers.read_sgpr_word(&vm.arena, dst)?, 42);
+        Ok(())
+    }
+
+    #[test]
+    fn movrel64_reads_and_writes_the_indexed_pair() -> Result<(), EvalError> {
+        let mut vm = interpreter(4);
+        let base = [Sgpr(10), Sgpr(11)];
+        let pair = [Sgpr(2), Sgpr(3)];
+        let src = ScalarSrc64::Sgprs(pair);
+        let dst = ScalarDst64::Sgprs([Sgpr(6), Sgpr(7)]);
+
+        let value = 0x1234_5678_9abc_def0;
+        vm.write_scalar64(WAVE, ScalarDst64::Sgprs(pair), value)?;
+        vm.move_relative(WAVE, RelativeMove::Write64 { base, src })?;
+        vm.move_relative(WAVE, RelativeMove::Read64 { dst, base })?;
+
+        let registers = &vm.waves[WAVE].registers;
+        assert_eq!(registers.read_sgpr_word(&vm.arena, Sgpr(14))?, 0x9abc_def0);
+        assert_eq!(registers.read_sgpr_word(&vm.arena, Sgpr(15))?, 0x1234_5678);
+        assert_eq!(
+            registers.read_sgpr_pair(&vm.arena, [Sgpr(6), Sgpr(7)])?,
+            value
+        );
+        Ok(())
     }
 }

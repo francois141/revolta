@@ -8,6 +8,7 @@ use crate::ir::{Agpr, Sgpr, Vgpr};
 #[derive(Debug, PartialEq, Eq)]
 pub enum EvalError {
     InvalidSgpr(Sgpr),
+    UnalignedMovrelOffset(u32),
     InvalidLane(usize),
     UninitializedSgpr(Sgpr),
     UninitializedVgpr {
@@ -140,6 +141,12 @@ impl fmt::Display for EvalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidSgpr(reg) => write!(f, "invalid scalar register s{}", reg.0),
+            Self::UnalignedMovrelOffset(offset) => {
+                write!(
+                    f,
+                    "64-bit relative scalar move requires even M0, got {offset}"
+                )
+            }
             Self::InvalidLane(lane) => write!(f, "invalid wave lane {lane}"),
             Self::UninitializedSgpr(reg) => write!(f, "uninitialized scalar register s{}", reg.0),
             Self::UninitializedVgpr { lane, reg } => {

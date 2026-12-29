@@ -24,8 +24,18 @@ pub struct LoweredKernel {
 pub struct Sgpr(pub u8);
 
 impl Sgpr {
+    pub(crate) const MAX_GENERAL_INDEX: u32 = 101;
+
     /// M0, at its operand encoding 124, past the general-purpose SGPRs.
     pub const M0: Sgpr = Sgpr(124);
+
+    pub(crate) fn relative(self, offset: u32) -> Option<Self> {
+        let index = u32::from(self.0).checked_add(offset)?;
+        if index > Self::MAX_GENERAL_INDEX {
+            return None;
+        }
+        Some(Self(index as u8))
+    }
 }
 
 /// A physical 32-bit vector register, with a separate value in each lane.
@@ -247,6 +257,14 @@ pub enum ScalarDst64 {
     Sgprs([Sgpr; 2]),
     Vcc,
     Exec,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelativeMove {
+    Read32 { dst: Sgpr, base: Sgpr },
+    Write32 { base: Sgpr, src: ScalarSrc },
+    Read64 { dst: ScalarDst64, base: [Sgpr; 2] },
+    Write64 { base: [Sgpr; 2], src: ScalarSrc64 },
 }
 
 /// A lane mask that selects or receives one bit per lane: VCC or an aligned SGPR pair.
@@ -1021,6 +1039,9 @@ pub enum LoweredInstr {
         base: [Sgpr; 2],
         offset: u32,
     },
+    MovRelative {
+        op: RelativeMove,
+    },
     MovScalar32 {
         dst: Sgpr,
         src: ScalarSrc,
@@ -1504,6 +1525,12 @@ impl LoweredInstr {
     pub fn name(&self) -> &'static str {
         match self {
             Self::ScalarLoad { .. } => "s_load",
+            Self::MovRelative { op } => match op {
+                RelativeMove::Read32 { .. } => "s_movrels_b32",
+                RelativeMove::Write32 { .. } => "s_movreld_b32",
+                RelativeMove::Read64 { .. } => "s_movrels_b64",
+                RelativeMove::Write64 { .. } => "s_movreld_b64",
+            },
             Self::MovScalar32 { .. } => "s_mov_b32",
             Self::MovScalar64 { .. } => "s_mov_b64",
             Self::ScalarUnary32 { op, .. } => op.name(),
