@@ -1,4 +1,4 @@
-//! The parsed form of one NKI kernel: HBM tensors, on-chip tiles, the
+//! The trace of one NKI kernel: HBM tensors, on-chip tiles, the
 //! `nki.isa` instructions over them, and the tensor it returns. `Display` renders a kernel one statement
 //! per line, the form of the fixtures' expected `.ast` files.
 
@@ -33,8 +33,6 @@ pub struct Param {
     pub contents: Option<Vec<u64>>,
 }
 
-/// The statements that remain once the parser has evaluated the kernel's integer
-/// arithmetic and checked its `assert`s against the call's shapes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Statement {
     /// `name = nl.ndarray((partitions, free, ...), dtype, buffer=...)`.
@@ -143,8 +141,6 @@ pub enum Buffer {
 }
 
 impl Buffer {
-    pub const ALL: [Self; 2] = [Self::Sbuf, Self::Psum];
-
     /// Its `nki.language` member: `nl.sbuf` is `sbuf`.
     pub fn name(self) -> &'static str {
         match self {
@@ -158,7 +154,6 @@ impl Buffer {
 pub struct Instruction {
     /// The `nki.isa` function, e.g. `dma_copy`.
     pub opcode: String,
-    /// Operands by keyword: the parser rejects positional ones, so each role is explicit.
     pub operands: BTreeMap<String, Operand>,
     pub origin: Origin,
 }
@@ -190,8 +185,6 @@ pub enum LoopKind {
     Affine,
     Sequential,
     Static,
-    /// Python's `range`, or a tuple's or list's items.
-    Python,
 }
 
 impl LoopKind {
@@ -200,7 +193,6 @@ impl LoopKind {
             Self::Affine => "affine_range",
             Self::Sequential => "sequential_range",
             Self::Static => "static_range",
-            Self::Python => "for",
         }
     }
 }
@@ -300,17 +292,6 @@ pub fn resolve_region(dims: &[Subscript], extents: &[u64]) -> Result<Vec<Selecte
                 }
             }
             Subscript::Index(_) => Err(RegionProblem::OutOfBounds { dimension }),
-        })
-        .collect()
-}
-
-/// The shape of a resolved region: its slices' extents, the indexed dimensions dropped.
-pub fn kept_extents(selected: &[Selected]) -> Vec<u64> {
-    selected
-        .iter()
-        .filter_map(|selected| match *selected {
-            Selected::Index(_) => None,
-            Selected::Slice { extent, .. } => Some(extent),
         })
         .collect()
 }

@@ -75,6 +75,7 @@ fn execute_and_check_graph(
     let execution = loaded
         .isa
         .execute(
+            &kernel_input.kernel_path,
             &loaded.source,
             loaded.kernel_name.as_deref(),
             &launch.config,

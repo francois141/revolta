@@ -1,28 +1,56 @@
 //! NKI kernels the analysis must reject: tile placements, access patterns, broadcasts,
 //! gathers and transposes it does not define, each with its expected lowering or execution error.
 
-use crate::common;
+use crate::common::trainium::{fixture_input, trace_fixture};
 
+use revolta_pipeline::{FrontendError, PipelineError, verify_race};
 use revolta_trainium_analysis::frontend::ast::{Operand, Statement, TensorName};
-use revolta_trainium_analysis::frontend::parse::{
-    Constant, KernelCall, parse_kernel, parse_kernel_for_call,
-};
+use revolta_trainium_analysis::frontend::trace::{FailureKind, TraceError};
 use revolta_trainium_analysis::{
-    EvalError, Index, InstrId, LowerError, PatternProblem, StatementError, evaluate, lower_kernel,
+    Constant, EvalError, Index, InstrId, KernelCall, LowerError, PatternProblem, StatementError,
+    evaluate, lower_kernel,
 };
+
+#[test]
+fn the_default_kernel_requires_one_local_jit_function() {
+    for (path, expected) in [
+        ("success/helpers.py", &[][..]),
+        (
+            "execution_error/indirect_errors.py",
+            &["two_groups", "on_gpsimd", "scatter", "gather"][..],
+        ),
+    ] {
+        let error = verify_race(&fixture_input(path)).unwrap_err();
+        let PipelineError::Frontend(FrontendError::NoDefaultKernel { found }) = error else {
+            panic!("expected a kernel selection error, got {error}");
+        };
+        assert_eq!(found, expected);
+    }
+}
+
+#[test]
+fn naming_a_helper_does_not_make_it_a_kernel() {
+    let mut input = fixture_input("success/helpers.py");
+    input.kernel_name = Some("row_sums".into());
+    let error = verify_race(&input).unwrap_err();
+    let PipelineError::Frontend(FrontendError::Analysis(message)) = error else {
+        panic!("expected a tracing error, got {error}");
+    };
+    assert!(message.contains("`row_sums` must be decorated with `@nki.jit`"));
+}
 
 /// Run `kernel` of `placement_errors.py` through lowering, for a call with `shapes`.
 fn lowered_placement_error(
     kernel: &str,
     shapes: &[(&str, &[u64])],
 ) -> Result<revolta_trainium_analysis::LoweredKernel, LowerError> {
-    let parsed = parse_kernel(
-        &common::trainium::fixture_source("execution_error/placement_errors"),
+    let traced = trace_fixture(
+        "execution_error/placement_errors",
         kernel,
-        shapes,
+        &KernelCall::new(shapes),
     )
     .unwrap();
-    lower_kernel(&parsed)
+    lower_kernel(&traced)
 }
 #[test]
 fn reading_bytes_another_placed_tile_wrote_is_an_error() {
@@ -63,26 +91,27 @@ fn placing_some_tiles_but_not_others_is_an_error() {
 }
 #[test]
 fn a_placed_tile_past_the_end_of_its_buffer_is_an_error() {
-    let error = parse_kernel(
-        &common::trainium::fixture_source("execution_error/placement_errors"),
+    let error = trace_fixture(
+        "execution_error/placement_errors",
         "overflowing_psum",
-        &[("a", &[2, 4])],
+        &KernelCall::new(&[("a", &[2, 4])]),
     )
     .unwrap_err();
-    assert!(
-        error.to_string().contains("does not fit in `nl.psum`"),
-        "{error}"
-    );
+    let TraceError::Kernel(failure) = error else {
+        panic!("expected a tile placement error, got {error}");
+    };
+    assert_eq!(failure.kind, FailureKind::Kernel);
+    assert!(failure.message.contains("does not fit in `nl.psum`"));
 }
-// The parser checks `nl.broadcast_to`'s shape, so the lowering's check is reached by
-// widening the parsed copy's source to a shape `row` does not broadcast to.
+// The tracer checks `nl.broadcast_to`'s shape, so the lowering's check is reached by
+// widening the traced copy's source to a shape `row` does not broadcast to.
 #[test]
 fn broadcasting_to_an_incompatible_shape_is_an_error() {
-    let source = common::trainium::fixture_source("check_failure/scan");
     let shapes: [(&str, &[u64]); 3] = [("a", &[2, 3]), ("b", &[1, 3]), ("c", &[2, 1])];
-    let mut parsed = parse_kernel(&source, "kernel", &shapes).unwrap();
+    let mut traced =
+        trace_fixture("check_failure/scan", "kernel", &KernelCall::new(&shapes)).unwrap();
     let mut widened = 0;
-    for statement in &mut parsed.body {
+    for statement in &mut traced.body {
         if let Statement::Instruction(instruction) = statement {
             for operand in instruction.operands.values_mut() {
                 if let Operand::Broadcast { shape, .. } = operand {
@@ -93,7 +122,7 @@ fn broadcasting_to_an_incompatible_shape_is_an_error() {
         }
     }
     assert_eq!(widened, 1);
-    match lower_kernel(&parsed).unwrap_err() {
+    match lower_kernel(&traced).unwrap_err() {
         LowerError::Statement {
             error: StatementError::BroadcastShape { tensor, .. },
             ..
@@ -103,9 +132,13 @@ fn broadcasting_to_an_incompatible_shape_is_an_error() {
 }
 /// The error lowering `kernel` of `pattern_errors.py` gives, for `a` of `shape`.
 fn pattern_error(kernel: &str, shape: &[u64]) -> StatementError {
-    let source = common::trainium::fixture_source("execution_error/pattern_errors");
-    let parsed = parse_kernel(&source, kernel, &[("a", shape)]).unwrap();
-    match lower_kernel(&parsed).unwrap_err() {
+    let traced = trace_fixture(
+        "execution_error/pattern_errors",
+        kernel,
+        &KernelCall::new(&[("a", shape)]),
+    )
+    .unwrap();
+    match lower_kernel(&traced).unwrap_err() {
         LowerError::Statement { error, .. } => error,
         other => panic!("{kernel}: expected a statement error, got {other}"),
     }
@@ -144,9 +177,8 @@ fn lowered_indirect_error(
     kernel: &str,
     call: &KernelCall,
 ) -> Result<revolta_trainium_analysis::LoweredKernel, LowerError> {
-    let source = common::trainium::fixture_source("execution_error/indirect_errors");
-    let parsed = parse_kernel_for_call(&source, &[], kernel, call).unwrap();
-    lower_kernel(&parsed)
+    let traced = trace_fixture("execution_error/indirect_errors", kernel, call).unwrap();
+    lower_kernel(&traced)
 }
 /// The error running `two_groups` gives with `first` and `second` as its groups' offsets.
 fn two_groups_error(contents: &[(&str, &[u64])]) -> EvalError {
@@ -192,27 +224,42 @@ fn a_gather_offset_outside_its_data_or_not_concrete_is_an_error() {
 }
 #[test]
 fn contents_not_matching_their_tensor_are_an_error() {
-    let source = common::trainium::fixture_source("execution_error/indirect_errors");
     let shapes: [(&str, &[u64]); 2] = [("a", &[16, 4]), ("idx", &[16, 1])];
     for (contents, message) in [
         (
             &[("idx", &[0u64; 15][..])][..],
             "gives 15 elements for `idx`",
         ),
-        (
-            &[("a", &[0u64; 64][..]), ("a", &[0u64; 64][..])][..],
-            "given twice",
-        ),
+        (&[("idx", &[u64::MAX; 16][..])][..], "is too large"),
         (&[("out", &[0u64; 1][..])][..], "not a tensor parameter"),
     ] {
         let call = KernelCall {
             contents,
             ..KernelCall::new(&shapes)
         };
-        let error = parse_kernel_for_call(&source, &[], "on_gpsimd", &call).unwrap_err();
-        assert!(error.to_string().contains(message), "{error}");
+        let error =
+            trace_fixture("execution_error/indirect_errors", "on_gpsimd", &call).unwrap_err();
+        let TraceError::Kernel(failure) = error else {
+            panic!("expected a tensor contents error, got {error}");
+        };
+        assert_eq!(failure.kind, FailureKind::Kernel);
+        assert!(failure.message.contains(message), "{failure}");
     }
 }
+
+#[test]
+fn repeated_arguments_are_rejected_before_serializing_the_call() {
+    let call = KernelCall {
+        contents: &[("a", &[0; 64]), ("a", &[1; 64])],
+        ..KernelCall::new(&[("a", &[16, 4]), ("idx", &[16, 1])])
+    };
+    let error = trace_fixture("execution_error/indirect_errors", "on_gpsimd", &call).unwrap_err();
+    assert!(matches!(
+        error,
+        TraceError::DuplicateArgument { field: "contents", name } if name == "a"
+    ));
+}
+
 /// The statement error lowering `gather` gives for `a` and `idx` of `shapes`, `count` columns.
 fn gather_error(shapes: [(&str, &[u64]); 2], count: i64) -> StatementError {
     let call = KernelCall {
@@ -263,14 +310,14 @@ fn gathers_the_docs_do_not_define_are_errors() {
 
 #[test]
 fn a_transpose_whose_moving_operand_is_not_the_identity_is_an_error() {
-    let parsed = parse_kernel(
-        &common::trainium::fixture_source("execution_error/transpose_errors"),
+    let traced = trace_fixture(
+        "execution_error/transpose_errors",
         "moving_not_identity",
-        &[("a", &[2, 3]), ("out", &[3, 2])],
+        &KernelCall::new(&[("a", &[2, 3]), ("out", &[3, 2])]),
     )
     .unwrap();
     assert_eq!(
-        evaluate(&lower_kernel(&parsed).unwrap()).unwrap_err(),
+        evaluate(&lower_kernel(&traced).unwrap()).unwrap_err(),
         EvalError::NotIdentity {
             instr: InstrId(2),
             tensor: "ones".into(),

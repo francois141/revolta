@@ -65,7 +65,7 @@ impl<'a> TensorState<'a> {
             }
             Initial::Integers(contents) => {
                 let value = contents[self.tensor.shape.offset(index) as usize];
-                let value = i64::try_from(value).expect("the parser bounds an index's contents");
+                let value = i64::try_from(value).expect("the tracer bounds an index's contents");
                 Ok(arena.real(Real::from_i64(value)))
             }
             Initial::Uninitialized => Err(EvalError::UninitializedRead {

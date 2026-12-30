@@ -10,7 +10,7 @@ use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
 use super::ast::{
@@ -18,7 +18,7 @@ use super::ast::{
     NoReorderId, Operand, Origin, Param, Partitions, Reordering, Scalar, Statement, Subscript,
     TensorName, TileDecl, TileShape,
 };
-use super::parse::{Constant, KernelCall};
+use crate::KernelCall;
 
 /// The tracer script, in this crate's source tree; its stand-in `nki` package is beside it.
 const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tracer/trace.py");
@@ -47,9 +47,19 @@ impl Tracer {
         self
     }
 
-    /// `$REVOLTA_PYTHON`, else `python3` on the `PATH`.
     pub fn from_env() -> Self {
-        Self::new(std::env::var_os("REVOLTA_PYTHON").unwrap_or_else(|| "python3".into()))
+        let python = std::env::var_os("REVOLTA_PYTHON")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                let venv = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../target/revolta-python/bin/python");
+                if venv.is_file() {
+                    venv
+                } else {
+                    "python3".into()
+                }
+            });
+        Self::new(python)
     }
 
     /// Kernel `kernel` of `file` for `call`, imported by its dotted name under the
@@ -62,12 +72,31 @@ impl Tracer {
         kernel: &str,
         call: &KernelCall,
     ) -> Result<Kernel, TraceError> {
-        let mut request = request(file, search_path, kernel, call);
+        let mut request = request(file, Some(kernel), call)?;
+        request["search_path"] = json!(search_path);
+        self.execute(request)
+    }
+
+    /// Execute trusted source under its original filename so sibling imports resolve.
+    pub fn trace_source(
+        &self,
+        file: &Path,
+        source: &str,
+        kernel: Option<&str>,
+        call: &KernelCall,
+    ) -> Result<Kernel, TraceError> {
+        let mut request = request(file, kernel, call)?;
+        request["source"] = json!(source);
+        self.execute(request)
+    }
+
+    fn execute(&self, mut request: Json) -> Result<Kernel, TraceError> {
         request["host_stubs"] = json!(self.host_stubs);
         let output = self.run(&request)?;
         let response: Response = serde_json::from_slice(&output)
             .map_err(|error| TraceError::Malformed(error.to_string()))?;
         match response {
+            Response::NoDefaultKernel(found) => Err(TraceError::NoDefaultKernel { found }),
             Response::Kernel(kernel) => kernel.read().map_err(TraceError::Invalid),
             Response::Error(failure) => Err(TraceError::Kernel(failure.read())),
         }
@@ -79,7 +108,7 @@ impl Tracer {
             error,
         };
         let mut child = Command::new(&self.python)
-            .arg("-I")
+            .args(["-I", "-B"])
             .arg(SCRIPT)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -102,46 +131,51 @@ impl Tracer {
     }
 }
 
-fn request(file: &Path, search_path: &[PathBuf], kernel: &str, call: &KernelCall) -> Json {
-    let constant = |constant: &Constant| match *constant {
-        Constant::Int(value) => json!(value),
-        Constant::Ints(values) => json!(values),
-        Constant::Bool(value) => json!(value),
-    };
-    let by_name = |pairs: Vec<(&str, Json)>| -> serde_json::Map<String, Json> {
-        pairs
-            .into_iter()
-            .map(|(name, value)| (name.to_string(), value))
-            .collect()
-    };
-    let sizes = call.tile_sizes;
-    json!({
+fn request(file: &Path, kernel: Option<&str>, call: &KernelCall) -> Result<Json, TraceError> {
+    Ok(json!({
         "file": file,
-        "search_path": search_path,
         "kernel": kernel,
-        "shapes": by_name(call.shapes.iter().map(|&(name, shape)| (name, json!(shape))).collect()),
-        "dtypes": by_name(call.dtypes.iter().map(|&(name, dtype)| (name, json!(dtype))).collect()),
-        "constants": by_name(call.constants.iter().map(|(name, c)| (*name, constant(c))).collect()),
-        "contents": by_name(call.contents.iter().map(|&(name, items)| (name, json!(items))).collect()),
+        "shapes": by_name("shape", call.shapes)?,
+        "dtypes": by_name("dtype", call.dtypes)?,
+        "constants": by_name("value", call.constants)?,
+        "contents": by_name("contents", call.contents)?,
         "nc_version": call.nc_version.generation(),
-        "tile_sizes": {
-            "pmax": sizes.pmax,
-            "gemm_stationary_fmax": sizes.gemm_stationary_fmax,
-            "gemm_moving_fmax": sizes.gemm_moving_fmax,
-            "sbuf_fmax_bytes": sizes.sbuf_fmax_bytes,
-        },
-    })
+        "tile_sizes": call.tile_sizes,
+    }))
+}
+
+fn by_name<T: Serialize>(field: &'static str, pairs: &[(&str, T)]) -> Result<Json, TraceError> {
+    let mut values = serde_json::Map::new();
+    for (name, value) in pairs {
+        if values.insert((*name).into(), json!(value)).is_some() {
+            return Err(TraceError::DuplicateArgument {
+                field,
+                name: (*name).into(),
+            });
+        }
+    }
+    Ok(Json::Object(values))
 }
 
 #[derive(Debug)]
 pub enum TraceError {
+    NoDefaultKernel {
+        found: Vec<String>,
+    },
+    DuplicateArgument {
+        field: &'static str,
+        name: String,
+    },
     /// The interpreter could not be started or spoken to.
     Start {
         python: PathBuf,
         error: std::io::Error,
     },
     /// The tracer itself failed, outside kernel code.
-    Crashed { status: String, stderr: String },
+    Crashed {
+        status: String,
+        stderr: String,
+    },
     /// The tracer's output is not the wire form.
     Malformed(String),
     /// The wire form names a kernel no `ast::Kernel` can be: a broken tracer invariant.
@@ -179,6 +213,12 @@ pub struct SourceLine {
 impl fmt::Display for TraceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NoDefaultKernel { found } => {
+                write!(f, "expected one `@nki.jit` function, found {found:?}")
+            }
+            Self::DuplicateArgument { field, name } => {
+                write!(f, "{field} for `{name}` given twice")
+            }
             Self::Start { python, error } => {
                 write!(
                     f,
@@ -220,6 +260,7 @@ impl std::error::Error for TraceError {}
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Response {
+    NoDefaultKernel(Vec<String>),
     Kernel(WireKernel),
     Error(WireFailure),
 }

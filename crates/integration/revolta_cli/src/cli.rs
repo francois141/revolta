@@ -38,10 +38,11 @@ pub(crate) enum Commands {
 
 #[derive(Args)]
 pub(crate) struct KernelArgs {
-    /// Kernel file (`.ptx` for NVIDIA, `.s` for AMD, or `.py` for Trainium)
+    /// Kernel file (`.ptx` for NVIDIA, `.s` for AMD, or `.py` for Trainium).
+    /// Trainium tracing executes Python code. Use only trusted files.
     pub(crate) file: PathBuf,
 
-    /// Kernel name to run (defaults to the first entry in the file)
+    /// Kernel name to run (defaults to the first PTX entry or the only AMD or NKI kernel)
     #[arg(short, long = "kernel", value_name = "KERNEL")]
     pub(crate) kernel_name: Option<String>,
 

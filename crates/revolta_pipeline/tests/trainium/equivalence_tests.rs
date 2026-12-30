@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::common::trainium::{
-    eval_kernel, fixture_input, fixture_source, fixtures_dir, lower_attention, lower_mamba,
+    eval_kernel, fixture_input, fixtures_dir, lower_attention, lower_fixture, lower_mamba,
     lower_sample, nki_sample_source, reduced_tiles, tileable_attention_kernels,
     tileable_mamba_kernels,
 };
@@ -14,7 +14,7 @@ use revolta_pipeline::{
     CanonicalBackend, CanonicalCheckError, CanonicalCoverage, EquivalenceFailure, Inequivalence,
     PipelineError, SpecInput, SpecSource, check_equivalence, verify_kernel_canonical, verify_race,
 };
-use revolta_trainium_analysis::frontend::parse::{Constant, KernelCall, TileSizes};
+use revolta_trainium_analysis::{Constant, KernelCall, TileSizes};
 
 #[test]
 fn nki_kernel_equal_to_its_spec_and_race_free_is_accepted() {
@@ -25,6 +25,7 @@ fn nki_kernel_equal_to_its_spec_and_race_free_is_accepted() {
         &CanonicalBackend::default(),
     )
     .unwrap();
+    assert!(verified.format_report(0).contains("stages: trace "));
     assert_eq!(
         verified.solution.equiv_report.coverage(),
         CanonicalCoverage::Full { total: 6 }
@@ -88,9 +89,8 @@ fn nki_kernel_with_a_race_is_rejected() {
 fn nki_gemm_relu_matches_specification_and_refutes_unclamped_product() {
     let shapes: [(&str, &[u64]); 3] = [("a_t", &[8, 4]), ("b", &[8, 4]), ("out", &[4, 4])];
     let dims = [("M", 4), ("N", 4), ("K", 8)];
-    let actual = eval_kernel(&lower_sample(
-        &fixture_source("success/gemm_relu"),
-        &[],
+    let actual = eval_kernel(&lower_fixture(
+        "success/gemm_relu",
         "kernel",
         &KernelCall::new(&shapes),
     ));
@@ -102,18 +102,16 @@ fn nki_gemm_relu_matches_specification_and_refutes_unclamped_product() {
 
 #[test]
 fn nki_softmax_and_fused_softmax_match_specification() {
-    let plain = eval_kernel(&lower_sample(
-        &fixture_source("success/softmax"),
-        &[],
+    let plain = eval_kernel(&lower_fixture(
+        "success/softmax",
         "kernel",
         &KernelCall::new(&[("x", &[2, 3])]),
     ));
     let plain_spec = spec_outputs("softmax", &[("P", 2), ("F", 3)]);
     assert_equivalent(&plain_spec, &plain, "kernel_out", 6);
 
-    let fused = eval_kernel(&lower_sample(
-        &fixture_source("success/fused_softmax"),
-        &[],
+    let fused = eval_kernel(&lower_fixture(
+        "success/fused_softmax",
         "kernel",
         &KernelCall::new(&[("x", &[2, 4])]),
     ));
@@ -190,8 +188,7 @@ fn nki_tensor_addition_matches_its_specification() {
         dtypes: &dtypes,
         ..KernelCall::new(&shapes)
     };
-    let kernels = nki_sample_source("tensor_addition_nki_kernels");
-    let actual = eval_kernel(&lower_sample(&kernels, &[], "nki_tensor_add", &call));
+    let actual = eval_kernel(&lower_sample("tensor_addition", "nki_tensor_add", &call));
     let reference = spec_outputs("tensor_addition", &[("M", 256), ("N", 1024)]);
     assert_equivalent(&reference, &actual, "c_output", 256 * 1024);
 }
@@ -248,10 +245,8 @@ fn nki_transpose2d_matches_its_specification() {
         constants: &constants,
         ..KernelCall::new(&[("in_tensor", &[5, 12])])
     };
-    let kernels = nki_sample_source("transpose2d_nki_kernels");
     let actual = eval_kernel(&lower_sample(
-        &kernels,
-        &[],
+        "transpose2d",
         "tensor_transpose2D_kernel_",
         &call,
     ));
@@ -261,7 +256,6 @@ fn nki_transpose2d_matches_its_specification() {
 
 #[test]
 fn nki_average_pool2d_matches_its_specification() {
-    let kernels = nki_sample_source("average_pool2d_nki_kernels");
     for [c, h, w, s] in [[2, 6, 6, 2], [3, 8, 12, 4]] {
         let shape: &[u64] = &[c, h, w];
         let shapes = [("in_tensor", shape)];
@@ -271,7 +265,11 @@ fn nki_average_pool2d_matches_its_specification() {
             constants: &constants,
             ..KernelCall::new(&shapes)
         };
-        let actual = eval_kernel(&lower_sample(&kernels, &[], "tensor_avgpool_kernel", &call));
+        let actual = eval_kernel(&lower_sample(
+            "average_pool2d",
+            "tensor_avgpool_kernel",
+            &call,
+        ));
         let dims = [
             ("C", c),
             ("H", h),
@@ -313,10 +311,8 @@ fn nki_tensor_indirection_matches_specification_and_refutes_changed_offset() {
         contents: &[("index_tensor", &offsets)],
         ..KernelCall::new(&shapes)
     };
-    let kernels = nki_sample_source("tensor_indirection_nki_kernels");
     let actual = eval_kernel(&lower_sample(
-        &kernels,
-        &[],
+        "tensor_indirection",
         "tensor_indirection_kernel",
         &call,
     ));
@@ -371,8 +367,7 @@ fn eval_matmul(
         constants,
         ..KernelCall::new(&shapes)
     };
-    let kernels = nki_sample_source("matrix_multiplication_nki_kernels");
-    eval_kernel(&lower_sample(&kernels, &[], kernel, &call))
+    eval_kernel(&lower_sample("matrix_multiplication", kernel, &call))
 }
 
 fn spec_outputs(name: &str, dims: &[(&str, u64)]) -> SymbolicOutputs {

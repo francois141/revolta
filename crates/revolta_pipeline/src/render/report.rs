@@ -9,6 +9,7 @@ use crate::backend::{
     CanonicalCheckError, CanonicalCoverage, CanonicalSolution, Inequivalence, LeanSolution,
 };
 use crate::error::{EquivalenceFailure, PipelineError};
+use crate::frontend::Isa;
 use crate::result::{AnalyzedKernel, KernelVerification};
 
 pub const DEFAULT_OUTPUTS_SHOWN: u64 = 8;
@@ -176,8 +177,12 @@ fn write_canonical_section(
     }
 
     let f = &verification.kernel.stage_times;
+    let input_stage = match verification.kernel.isa {
+        Isa::Trainium => "trace",
+        Isa::Ptx | Isa::Amd => "parse",
+    };
     let timings = [
-        ("parse", f.parse),
+        (input_stage, f.parse),
         ("execute", f.execute),
         ("graph", f.graph),
         ("lift", f.lift),

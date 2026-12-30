@@ -1,4 +1,4 @@
-//! Trainium kernel analysis for Revolta: NKI kernels, parsed (`frontend`),
+//! Trainium kernel analysis for Revolta: NKI kernels, traced (`frontend`),
 //! lowered (`lower`, `ir`) and symbolically executed (`eval`).
 
 pub mod frontend;
@@ -18,5 +18,5 @@ pub use ir::{
     LoweredInstr, LoweredKernel, Memory, Mover, NoReorderId, Origin, Reordering, ScalarOperand,
     ScalarStep, Shape, Tensor, TensorId, TensorRegion,
 };
-pub use launch::TrainiumAnalysisConfig;
+pub use launch::{Argument, Constant, KernelCall, NcVersion, TileSizes, TrainiumAnalysisConfig};
 pub use lower::{LowerError, PatternProblem, StatementError, lower_kernel};

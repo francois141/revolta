@@ -10,6 +10,7 @@ import importlib.abc
 import importlib.util
 import inspect
 import json
+import math
 import sys
 import traceback
 import types
@@ -60,14 +61,13 @@ class HostStubs(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 
 def main():
     request = json.load(sys.stdin)
-    sys.path[:0] = [str(TRACER), *request["search_path"]]
+    sys.path[:0] = [str(TRACER), *request.get("search_path", [])]
     sys.meta_path.insert(0, HostStubs(request["host_stubs"]))
     from nki import _trace
 
     try:
         with contextlib.redirect_stdout(sys.stderr):
-            kernel = trace(request, _trace)
-        result = {"kernel": kernel}
+            result = trace(request, _trace)
     except Exception as error:
         result = {"error": describe(error, _trace)}
     json.dump(result, sys.stdout)
@@ -77,12 +77,26 @@ def trace(request, _trace):
     trace = _trace.reset(
         _trace.TileSizes(**request["tile_sizes"]), request["nc_version"]
     )
-    module = load_module(Path(request["file"]).resolve(), request["search_path"])
-    function = getattr(module, request["kernel"], None)
+    module = load_module(request, _trace)
+    name = request["kernel"]
+    if name is None:
+        kernels = [
+            key
+            for key, value in vars(module).items()
+            if inspect.isfunction(value)
+            and value.__module__ == module.__name__
+            and value.__name__ == key
+            and getattr(value, "__nki_jit__", False)
+        ]
+        if len(kernels) != 1:
+            return {"no_default_kernel": kernels}
+        name = kernels[0]
+
+    function = getattr(module, name, None)
     if not callable(function):
-        raise _trace.KernelError(
-            f"no kernel `{request['kernel']}` in {request['file']}"
-        )
+        raise _trace.KernelError(f"no kernel `{name}` in {request['file']}")
+    if "source" in request and not getattr(function, "__nki_jit__", False):
+        raise _trace.KernelError(f"`{name}` must be decorated with `@nki.jit`")
     function = inspect.unwrap(function)
 
     params, arguments = bind(function, request, _trace)
@@ -97,17 +111,17 @@ def trace(request, _trace):
         body = renamed(body, returned.name, binding)
         returned.name = binding
     return {
-        "name": request["kernel"],
-        "params": params,
-        "body": body,
-        "returned": None if returned is None else returned.name,
+        "kernel": {
+            "name": name,
+            "params": params,
+            "body": body,
+            "returned": None if returned is None else returned.name,
+        }
     }
 
 
 def call_kernel(function, arguments):
-    """The kernel's return value, and the name of the kernel's own variable bound to it when
-    it returns: the output array's name when a helper declared the tensor, as the parser
-    names a tensor a helper returns after its caller's binding."""
+    """Return the output tensor and its binding in the kernel, even if a helper declared it."""
     seen = {}
 
     def profile(frame, event, arg):
@@ -137,10 +151,11 @@ def renamed(value, old, new):
     return value
 
 
-def load_module(file, search_path):
+def load_module(request, _trace):
     """`file` imported by its dotted name under the search path root holding it, so its
     relative imports resolve, else as a top-level module beside its own directory."""
-    for root in map(Path, search_path):
+    file = Path(request["file"]).resolve()
+    for root in map(Path, request.get("search_path", [])):
         root = root.resolve()
         if file.is_relative_to(root):
             parts = list(file.relative_to(root).with_suffix("").parts)
@@ -148,10 +163,14 @@ def load_module(file, search_path):
                 parts.pop()
             return importlib.import_module(".".join(parts))
     sys.path.insert(1, str(file.parent))
-    spec = importlib.util.spec_from_file_location(file.stem, file)
+    name = file.stem if file.stem not in sys.modules else "__revolta_kernel__"
+    spec = importlib.util.spec_from_file_location(name, file)
     module = importlib.util.module_from_spec(spec)
-    sys.modules[file.stem] = module
-    spec.loader.exec_module(module)
+    sys.modules[name] = module
+    if "source" in request:
+        exec(_trace.compile_module(request["source"], str(file)), module.__dict__)
+    else:
+        spec.loader.exec_module(module)
     return module
 
 
@@ -159,19 +178,30 @@ def bind(function, request, _trace):
     """The kernel's tensor parameters and every argument of the call: a tensor for each
     parameter with a shape, the call's constants, else the parameter's default."""
     signature = inspect.signature(function)
+    shapes = request["shapes"] or _trace.asserted_shapes(function)
+    for name in request["contents"]:
+        if name not in shapes:
+            raise _trace.KernelError(f"`{name}` is not a tensor parameter of the call")
+
     for given in ("shapes", "dtypes", "constants", "contents"):
         for name in request[given]:
             if name not in signature.parameters:
                 raise _trace.KernelError(
-                    f"`{request['kernel']}` has no parameter `{name}`"
+                    f"`{function.__name__}` has no parameter `{name}`"
                 )
 
     params, arguments = [], {}
     for name, parameter in signature.parameters.items():
         if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
             continue
-        if name in request["shapes"]:
-            shape = _trace.extents(request["shapes"][name], f"parameter `{name}`")
+        if name in shapes:
+            if name in request["constants"]:
+                raise _trace.KernelError(f"`{name}` is given both a shape and a value")
+            shape = _trace.extents(shapes[name], f"parameter `{name}`")
+            contents = request["contents"].get(name)
+            if contents is not None:
+                check_contents(name, shape, contents, _trace)
+
             dtype = request["dtypes"].get(name)
             arguments[name] = _trace.Tensor(name, shape, "hbm", None, dtype)
             _trace.TRACE.names.add(name)
@@ -179,7 +209,7 @@ def bind(function, request, _trace):
                 {
                     "name": name,
                     "shape": shape,
-                    "contents": request["contents"].get(name),
+                    "contents": contents,
                 }
             )
         elif name in request["constants"]:
@@ -192,6 +222,16 @@ def bind(function, request, _trace):
     return params, arguments
 
 
+def check_contents(name, shape, contents, _trace):
+    if len(contents) != math.prod(shape):
+        raise _trace.KernelError(
+            f"the call gives {len(contents)} elements for `{name}` of shape {shape}"
+        )
+    for value in contents:
+        if value >= 1 << 63:
+            raise _trace.KernelError(f"the element {value} of `{name}` is too large")
+
+
 def describe(error, _trace):
     """The error's kind, message, and the innermost line of kernel code it was raised in."""
     kinds = {
@@ -202,11 +242,20 @@ def describe(error, _trace):
     kind = next(
         (kind for cls, kind in kinds.items() if isinstance(error, cls)), "python"
     )
+    if isinstance(error, SyntaxError) and error.filename and error.lineno:
+        return {
+            "kind": kind,
+            "message": f"{type(error).__name__}: {error.msg}",
+            "location": {"file": error.filename, "line": error.lineno},
+        }
+
     location = None
+    message = str(error) if kind != "python" else f"{type(error).__name__}: {error}"
     for frame in traceback.extract_tb(error.__traceback__):
         if not Path(frame.filename).resolve().is_relative_to(TRACER):
             location = {"file": frame.filename, "line": frame.lineno}
-    message = str(error) if kind != "python" else f"{type(error).__name__}: {error}"
+            if kind == "assertion" and not error.args:
+                message = frame.line or "assert"
     return {"kind": kind, "message": message, "location": location}
 
 

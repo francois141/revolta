@@ -10,6 +10,7 @@ use crate::parse::{LaunchConfig, parse_kernel_input, set_log_level};
 use crate::result::RaceVerificationPy;
 
 /// Check a kernel for data races and synchronization errors.
+/// Trainium tracing executes Python code. Use only trusted files.
 #[pyfunction]
 #[pyo3(signature = (path, config=None, *, kernel=None, log_level="warn"))]
 pub(crate) fn verify_race(

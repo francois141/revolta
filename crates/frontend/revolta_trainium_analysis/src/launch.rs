@@ -18,16 +18,112 @@
 //! statements give its parameters' shapes, so a self-describing kernel needs no launch at all.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::eval::OrderingPolicy;
-use crate::frontend::ast::Kernel;
-use crate::frontend::error::ParseError;
-use crate::frontend::parse::{
-    Constant, KernelCall, NcVersion, TileSizes, asserted_shapes, parse_kernel_for_call,
-};
+use crate::frontend::ast::{Kernel, Partitions};
+use crate::frontend::trace::{TraceError, Tracer};
+
+/// The values a kernel reads from `nl.tile_size`. `Default` is the hardware's limits, as
+/// NKI defines them; smaller ones run a tiled kernel's loops on small inputs, the kernel
+/// tiled exactly as at full size but with smaller tiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct TileSizes {
+    /// `nl.tile_size.pmax`: a tile's partitions.
+    pub pmax: u64,
+    /// `nl.tile_size.gemm_stationary_fmax`: a matmul's stationary free size.
+    pub gemm_stationary_fmax: u64,
+    /// `nl.tile_size.gemm_moving_fmax`: a matmul's moving free size.
+    pub gemm_moving_fmax: u64,
+    /// `nl.tile_size.sbuf_fmax_bytes`: a tile's largest SBUF free size in bytes, which
+    /// bounds where `address=` may place an SBUF tile.
+    pub sbuf_fmax_bytes: u64,
+}
+
+impl Default for TileSizes {
+    fn default() -> Self {
+        Self::HARDWARE
+    }
+}
+
+impl TileSizes {
+    /// The hardware's limits, as NKI defines them.
+    pub const HARDWARE: Self = Self {
+        pmax: Partitions::MAX as u64,
+        gemm_stationary_fmax: 128,
+        gemm_moving_fmax: 512,
+        // A tile's largest SBUF free size in bytes, a whole partition: Trn2's 24 MiB
+        // over 128 partitions. The docs state no value; v10 reads it to bound its allocator.
+        sbuf_fmax_bytes: 192 * 1024,
+    };
+}
+
+/// What `@nki.jit` specializes a kernel to: each tensor parameter's shape, the dtypes
+/// of any the kernel compares or sizes a dtype of, its other parameters' values, and
+/// the `nl.tile_size` it reads.
+#[derive(Debug, Clone, Copy)]
+pub struct KernelCall<'a> {
+    pub shapes: &'a [(&'a str, &'a [u64])],
+    /// `nki.language` dtype names, e.g. `("q", "bfloat16")`.
+    pub dtypes: &'a [(&'a str, &'a str)],
+    /// The parameters that are not tensors, e.g. `("pool_size", Constant::Int(2))`;
+    /// one the call gives no value or shape takes its default.
+    pub constants: &'a [(&'a str, Constant<'a>)],
+    /// Tensor parameters whose elements the call gives, row-major, e.g. an index
+    /// tensor's offsets, which must be concrete to address another tensor.
+    pub contents: &'a [(&'a str, &'a [u64])],
+    pub tile_sizes: TileSizes,
+    /// What `nisa.get_nc_version()` returns.
+    pub nc_version: NcVersion,
+}
+
+/// A NeuronCore generation, as `nisa.nc_version` names it: gen3 is Trn2's, gen4 Trn3's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NcVersion {
+    Gen2,
+    /// Trn2's, whose memory sizes `TileSizes::HARDWARE` and the PSUM bound are.
+    #[default]
+    Gen3,
+    Gen4,
+}
+
+impl NcVersion {
+    /// The `n` of `nc_version.gen<n>`.
+    pub fn generation(self) -> u32 {
+        match self {
+            Self::Gen2 => 2,
+            Self::Gen3 => 3,
+            Self::Gen4 => 4,
+        }
+    }
+}
+
+/// A kernel argument that is not a tensor, a Python value the kernel computes with.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(untagged)]
+pub enum Constant<'a> {
+    Int(i64),
+    /// A tuple of integers, e.g. `(3, 4)`.
+    Ints(&'a [i64]),
+    Bool(bool),
+}
+
+impl<'a> KernelCall<'a> {
+    /// A call with `shapes`, no dtypes and the hardware's tile sizes.
+    pub fn new(shapes: &'a [(&'a str, &'a [u64])]) -> Self {
+        Self {
+            shapes,
+            dtypes: &[],
+            constants: &[],
+            contents: &[],
+            tile_sizes: TileSizes::default(),
+            nc_version: NcVersion::default(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrainiumAnalysisConfig {
@@ -131,17 +227,15 @@ impl TrainiumAnalysisConfig {
         })
     }
 
-    /// Kernel `name` of `source`, parsed for this config's call.
-    pub fn parse(&self, source: &str, name: &str) -> Result<Kernel, ParseError> {
-        let asserted;
-        let shapes = if self.shapes.is_empty() {
-            asserted = asserted_shapes(source, name)?;
-            &asserted
-        } else {
-            &self.shapes
-        };
-
-        let shapes: Vec<(&str, &[u64])> = shapes
+    /// Trace a trusted Python source file, defaulting to its only `@nki.jit` function.
+    pub fn trace(
+        &self,
+        file: &Path,
+        source: &str,
+        name: Option<&str>,
+    ) -> Result<Kernel, TraceError> {
+        let shapes: Vec<(&str, &[u64])> = self
+            .shapes
             .iter()
             .map(|(param, extents)| (param.as_str(), extents.as_slice()))
             .collect();
@@ -170,7 +264,7 @@ impl TrainiumAnalysisConfig {
             nc_version: self.nc_version,
         };
 
-        parse_kernel_for_call(source, &[], name, &call)
+        Tracer::from_env().trace_source(file, source, name, &call)
     }
 }
 

@@ -776,6 +776,12 @@ def operand(keyword, value):
 _MODULE_TREES = {}
 
 
+def compile_module(source, filename):
+    tree = ast.parse(source, filename)
+    _MODULE_TREES[filename] = tree
+    return compile(tree, filename, "exec")
+
+
 def _tree(filename):
     if filename not in _MODULE_TREES:
         try:
@@ -785,35 +791,72 @@ def _tree(filename):
     return _MODULE_TREES[filename]
 
 
+def asserted_shapes(function):
+    code = function.__code__
+    tree = _tree(code.co_filename)
+    if tree is None:
+        return {}
+
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        start = node.decorator_list[0] if node.decorator_list else node
+        if start.lineno == code.co_firstlineno:
+            return _shape_assertions(node.body)
+    return {}
+
+
+def _shape_assertions(body):
+    shapes = {}
+    for statement in body:
+        if not isinstance(statement, ast.Assert):
+            continue
+        match statement.test:
+            case ast.Compare(
+                left=ast.Attribute(value=ast.Name(id=name), attr="shape"),
+                ops=[ast.Eq()],
+                comparators=[ast.Tuple(elts=extents)],
+            ):
+                if all(
+                    isinstance(e, ast.Constant) and is_int(e.value) for e in extents
+                ):
+                    shapes.setdefault(name, [e.value for e in extents])
+    return shapes
+
+
 def _target(frame):
-    """The name the statement running in `frame` binds its current call's value to: `x`
-    for `x = call(...)` and `obj.x = call(...)`."""
+    """Follow direct returns to the frame that binds the result of a tensor allocation."""
     positions = list(frame.f_code.co_positions())
     index = frame.f_lasti // 2
     if index >= len(positions):
-        return None
+        return frame, None
+
     lineno, end_lineno, col, end_col = positions[index]
     tree = _tree(frame.f_code.co_filename)
     if tree is None or lineno is None:
-        return None
+        return frame, None
+
     for node in ast.walk(tree):
-        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
-            value = node.value
-            span = (
-                value.lineno,
-                value.end_lineno,
-                value.col_offset,
-                value.end_col_offset,
-            )
-            if span == (lineno, end_lineno, col, end_col):
-                target = (
-                    node.targets[0] if isinstance(node, ast.Assign) else node.target
-                )
-                if isinstance(target, ast.Name):
-                    return target.id
-                if isinstance(target, ast.Attribute):
-                    return target.attr
-    return None
+        if not isinstance(node, (ast.Assign, ast.AnnAssign, ast.Return)):
+            continue
+        value = node.value
+        if value is None:
+            continue
+        span = (value.lineno, value.end_lineno, value.col_offset, value.end_col_offset)
+        if span != (lineno, end_lineno, col, end_col):
+            continue
+
+        if isinstance(node, ast.Return):
+            if frame.f_code is TRACE.kernel_code or frame.f_back is None:
+                break
+            return _target(frame.f_back)
+
+        target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+        if isinstance(target, ast.Name):
+            return frame, target.id
+        if isinstance(target, ast.Attribute):
+            return frame, target.attr
+    return frame, None
 
 
 def caller_frame():
@@ -830,7 +873,9 @@ def tensor_name(name=None):
     assignment target; prefixed by each helper call it is declared in, outermost first, and
     suffixed by each enclosing NKI loop's index."""
     frame = caller_frame()
-    base = name or (_target(frame) if frame is not None else None) or "t"
+    if not name and frame is not None:
+        frame, name = _target(frame)
+    base = name or "t"
     prefixes = []
     while frame is not None and frame.f_code is not TRACE.kernel_code:
         code = frame.f_code

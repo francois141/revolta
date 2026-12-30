@@ -12,7 +12,7 @@ use crate::spec::{Spec, SpecBuildError};
 
 #[derive(Debug, Clone)]
 pub struct KernelInput {
-    /// Kernel file path (e.g., `.ptx` for NVIDIA, `.s` for AMD, or `.py` for Trainium).
+    /// Kernel file path. Trainium tracing executes Python code, so use only trusted files.
     pub kernel_path: PathBuf,
 
     /// Kernel name to run. If omitted, uses the launch file's `kernel` field or the default.

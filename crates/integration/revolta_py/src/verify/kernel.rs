@@ -15,6 +15,7 @@ use crate::parse::{
 use crate::result::KernelVerificationPy;
 
 /// Check a kernel for race freedom and equivalence against a spec.
+/// Trainium tracing executes Python code. Use only trusted files.
 #[pyfunction]
 #[pyo3(signature = (
     path, spec, config=None, *, kernel=None, dims=None, backend="canonical", sample=0,

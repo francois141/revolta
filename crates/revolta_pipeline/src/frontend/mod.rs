@@ -58,6 +58,7 @@ impl Isa {
 
     pub(crate) fn execute(
         self,
+        path: &Path,
         source: &str,
         kernel: Option<&str>,
         launch: &Map<String, Value>,
@@ -65,7 +66,7 @@ impl Isa {
         match self {
             Isa::Ptx => ptx::execute(source, kernel, launch),
             Isa::Amd => amd::execute(source, kernel, launch),
-            Isa::Trainium => nki::execute(source, kernel, launch),
+            Isa::Trainium => nki::execute(path, source, kernel, launch),
         }
     }
 }

@@ -1,6 +1,4 @@
-//! Lowering a parsed NKI kernel into its tensors and the instructions over them.
-//! A parameter's shape is the call's, which the parser records; a declared
-//! tensor's is its declaration's.
+//! Lower a traced NKI kernel into tensors and instructions.
 
 mod error;
 
@@ -1270,7 +1268,7 @@ struct Entry {
     address: Option<Address>,
 }
 
-/// The tensors named so far. The parser guarantees every name a statement uses
+/// The tensors named so far. The tracer guarantees every name a statement uses
 /// is a parameter or an earlier tile, and that no name is declared twice.
 #[derive(Default)]
 struct Scope {

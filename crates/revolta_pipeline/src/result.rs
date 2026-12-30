@@ -33,6 +33,7 @@ pub struct KernelVerification<S> {
 /// Time spent in each stage before solving (`execute` includes frontend IR lowering).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StageTimes {
+    /// Time spent parsing assembly or tracing a Trainium kernel.
     pub parse: Duration,
     pub execute: Duration,
     pub graph: Duration,

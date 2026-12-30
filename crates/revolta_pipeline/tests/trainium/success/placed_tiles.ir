@@ -14,10 +14,10 @@ kernel kernel(a_t, b, again) -> out
   redone_out: sbuf[2, 3] at (0, 160), 4 bytes each
   x = dma(a_t)
   y = dma(b)
-  acc = matmul(x[0:2, 0:2], y[0:2, 0:3], accumulate=False)  # in for#0[0] > for#1[0]
-  acc = matmul(x[2:4, 0:2], y[2:4, 0:3], accumulate=True)  # in for#0[0] > for#1[1]
-  acc = matmul(x[0:2, 0:2], y[0:2, 0:3], accumulate=False)  # in for#0[1] > for#2[0]
-  acc = matmul(x[2:4, 0:2], y[2:4, 0:3], accumulate=True)  # in for#0[1] > for#2[1]
+  acc = matmul(x[0:2, 0:2], y[0:2, 0:3], accumulate=False)
+  acc = matmul(x[2:4, 0:2], y[2:4, 0:3], accumulate=True)
+  acc = matmul(x[0:2, 0:2], y[0:2, 0:3], accumulate=False)
+  acc = matmul(x[2:4, 0:2], y[2:4, 0:3], accumulate=True)
   product = mov(acc)
   product_t = dma_transpose(product)
   staged = mov(product_t)

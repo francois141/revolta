@@ -9,7 +9,8 @@ from ._trace import Member
 def jit(function=None, **options):
     """`@nki.jit` and `@nki.jit(mode=...)`: the function itself, traced when Revolta calls it."""
     if function is None:
-        return lambda function: function
+        return jit
+    function.__nki_jit__ = True
     return function
 
 
