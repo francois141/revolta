@@ -27,3 +27,4 @@ pub use ir::{
     Signedness, Src0, TernaryOp, UnaryOp, Vgpr, Vop3BinOp, Vop3Src, WordHalf,
 };
 pub use lower::{LowerError, lower_kernel};
+pub use revolta_expr::arithmetic::encoding::F8Format;

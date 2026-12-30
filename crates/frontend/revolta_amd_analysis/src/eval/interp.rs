@@ -24,7 +24,6 @@ use super::arithm::{
     evaluate_packed_f32, evaluate_ternary_op, evaluate_unary_op, evaluate_vop3_bin_op,
 };
 use super::bf16::{execute_bf16_pair_lane, execute_sdwa_lane};
-use super::buffer::load_ushort;
 use super::dot::evaluate_dot;
 use super::f16_binary::evaluate_f16_binary;
 use super::fma_mix::execute_fma_mix;
@@ -1024,7 +1023,7 @@ impl<'a> Interpreter<'a> {
             }
             LoweredInstr::GlobalLoadUshort { dst, address } => {
                 let start = registers.global_address(&self.arena, lane, *address)?;
-                let value = load_ushort(&self.global, &mut self.arena, lane, start)?;
+                let value = self.global.load_ushort(start, &mut self.arena, lane)?;
                 registers.start_vector_load(lane, &[*dst], &[value], LoadCounter::Vm)
             }
             LoweredInstr::GlobalStoreShort { src, address } => {
@@ -1403,7 +1402,7 @@ fn transpose_source_lane(lane: usize, e: usize) -> usize {
 /// `v_cvt_pk_bf16_f32`'s rounding.
 pub(super) fn high_half(arena: &mut ExprArena, word: Word) -> Option<ExprId> {
     match word {
-        Word::E4m3(_) => None,
+        Word::Fp8 { .. } => None,
         Word::Bf16 { high, .. } => Some(high),
         Word::Value(value) => match word_select(arena, value) {
             Some((condition, then, otherwise)) => {

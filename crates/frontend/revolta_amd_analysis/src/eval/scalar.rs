@@ -329,10 +329,10 @@ impl Interpreter<'_> {
                 .load_dwords::<N>(address)?
                 .map(|word| self.arena.int(i64::from(word)))
         } else {
-            // Scalar registers hold single values, so a bf16 input is not loaded into one.
+            // Scalar registers hold single values, so they cannot load packed symbolic inputs.
             let mut load = |address: u64| match self.global.load_dword(address, &mut self.arena)? {
                 Word::Value(value) => Ok(value),
-                Word::E4m3(_) | Word::Bf16 { .. } => Err(EvalError::GlobalRead { address }),
+                Word::Fp8 { .. } | Word::Bf16 { .. } => Err(EvalError::GlobalRead { address }),
             };
             let first = load(address)?;
             let mut values = [first; N];

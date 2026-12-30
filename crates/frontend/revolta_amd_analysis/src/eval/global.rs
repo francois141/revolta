@@ -5,12 +5,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use revolta_expr::FullOutputs;
-use revolta_expr::symbolic_full::{ExprArena, ExprId, StringId, Type, Width};
+use revolta_expr::symbolic_full::{ExprArena, ExprId, Real, StringId, Type, Width};
 
 use super::EvalError;
 use super::scalar::KernargBuffer;
 use super::wave::{as_f32, concrete_word};
 use super::word::Word;
+use crate::F8Format;
+use crate::ir::WordHalf;
 
 /// How each 32-bit output element is interpreted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +40,7 @@ pub enum Element {
     /// A bf16 real per two bytes, two to a word, the lower address in the low half. Every
     /// element is a real, so an output's `OutputType` must be `F32`.
     Bf16,
-    E4m3,
+    Fp8(F8Format),
 }
 
 impl Element {
@@ -46,7 +48,7 @@ impl Element {
         match self {
             Element::Word => 4,
             Element::Bf16 => 2,
-            Element::E4m3 => 1,
+            Element::Fp8(_) => 1,
         }
     }
 }
@@ -77,13 +79,9 @@ impl Region {
     /// The index of the first element of the word at `address`, if the word lies in the array.
     /// A bf16 word may start at any element: ROCm runs gfx9 queues in unaligned access mode.
     fn element_at(&self, address: u64) -> Option<u64> {
-        let offset = address.checked_sub(self.base)?;
-        if !offset.is_multiple_of(self.element.bytes()) {
-            return None;
-        }
-        let index = offset / self.element.bytes();
+        let index = self.index_of_element(address)?;
         let elements_per_word = 4 / self.element.bytes();
-        (index + elements_per_word <= self.len).then_some(index)
+        (self.len - index >= elements_per_word).then_some(index)
     }
 
     /// The index of the element that starts at `address`, if there is one.
@@ -130,6 +128,13 @@ impl GlobalMemory {
         check_unique_names(arrays)?;
         let mut ranges = vec![kernarg_range(kernarg)?];
         for array in arrays {
+            if matches!(array.element, Element::Fp8(_)) && array.kind != ArrayKind::Input {
+                let label = array_label(array);
+                return Err(launch_error(format!(
+                    "{label} must be a symbolic FP8 input"
+                )));
+            }
+
             if array.element == Element::Bf16 && array.kind == ArrayKind::Output(OutputType::U32) {
                 let label = array_label(array);
                 return Err(launch_error(format!(
@@ -166,7 +171,7 @@ impl GlobalMemory {
         })
     }
 
-    /// The input word at `address`: its element's symbol, or the two symbols of a bf16 array.
+    /// Load one word, packing symbolic elements in increasing address order.
     pub fn load_dword(&self, address: u64, arena: &mut ExprArena) -> Result<Word, EvalError> {
         for region in &self.regions {
             let Some(index) = region.element_at(address) else {
@@ -177,9 +182,12 @@ impl GlobalMemory {
             }
             if region.kind == ArrayKind::Input {
                 return Ok(match region.element {
-                    Element::E4m3 => Word::E4m3(std::array::from_fn(|i| {
-                        arena.input_element(region.name, index + i as u64)
-                    })),
+                    Element::Fp8(format) => Word::Fp8 {
+                        format,
+                        values: std::array::from_fn(|i| {
+                            arena.input_element(region.name, index + i as u64)
+                        }),
+                    },
                     Element::Word => Word::Value(arena.input_element(region.name, index)),
                     Element::Bf16 => Word::Bf16 {
                         low: arena.input_element(region.name, index),
@@ -193,6 +201,59 @@ impl GlobalMemory {
         }
         self.load_written(address)
             .ok_or(EvalError::GlobalRead { address })
+    }
+
+    pub(super) fn load_ushort(
+        &self,
+        address: u64,
+        arena: &mut ExprArena,
+        lane: usize,
+    ) -> Result<Word, EvalError> {
+        if let Some((region, format, index)) = self.fp8_input_at(address) {
+            if region.len - index < 2 {
+                return Err(EvalError::GlobalRead { address });
+            }
+
+            let first = arena.input_element(region.name, index);
+            let second = arena.input_element(region.name, index + 1);
+            let zero = arena.real(Real::zero());
+            return Ok(Word::Fp8 {
+                format,
+                values: [first, second, zero, zero],
+            });
+        }
+
+        let byte_offset = address % 4;
+        let word_address = address - byte_offset;
+        let half = if byte_offset == 2 {
+            WordHalf::High
+        } else {
+            WordHalf::Low
+        };
+
+        match self.load_dword(word_address, arena)? {
+            Word::Bf16 { low, high } => Ok(Word::Bf16 {
+                low: half.select([low, high]),
+                high: arena.real(Real::zero()),
+            }),
+            Word::Value(value) => {
+                let bits = concrete_word(arena, value).ok_or(EvalError::NotBf16 { lane })?;
+                let selected = half.select([bits & 0xffff, bits >> 16]);
+                Ok(Word::Value(arena.int(i64::from(selected))))
+            }
+            Word::Fp8 { .. } => Err(EvalError::GlobalRead { address }),
+        }
+    }
+
+    fn fp8_input_at(&self, address: u64) -> Option<(&Region, F8Format, u64)> {
+        for region in &self.regions {
+            if let Element::Fp8(format) = region.element
+                && let Some(index) = region.index_of_element(address)
+            {
+                return Some((region, format, index));
+            }
+        }
+        None
     }
 
     /// The argument word at `address`, if all four of its bytes are in the argument buffer.
@@ -213,7 +274,7 @@ impl GlobalMemory {
         })?;
         let written = self.written.get(self.selected.unwrap_or(0))?;
         Some(match region.element {
-            Element::E4m3 => return None,
+            Element::Fp8(_) => return None,
             Element::Word => Word::Value(*written.get(&address)?),
             Element::Bf16 => Word::Bf16 {
                 low: *written.get(&address)?,
@@ -292,7 +353,7 @@ impl GlobalMemory {
 
         // Decode float constants without changing real expressions; integer outputs need known bits.
         let elements = match (element, word) {
-            (Element::E4m3, _) => return Err(EvalError::GlobalWrite { address }),
+            (Element::Fp8(_), _) => return Err(EvalError::GlobalWrite { address }),
             (Element::Bf16, word) => {
                 let [low, high] = word
                     .bf16_halves(arena)
@@ -469,4 +530,61 @@ fn array_label(array: &ArrayDef) -> String {
 
 fn launch_error(message: String) -> EvalError {
     EvalError::Launch { message }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eval::wave::same_word;
+
+    #[test]
+    fn fp8_loads_preserve_format_and_read_only_the_requested_bytes() {
+        for format in [F8Format::E4m3, F8Format::E5m2] {
+            let mut arena = ExprArena::new();
+            let input = ArrayDef {
+                name: "x".into(),
+                base: 0x10000,
+                len: 6,
+                kind: ArrayKind::Input,
+                element: Element::Fp8(format),
+            };
+            let base = input.base;
+            let kernarg = KernargBuffer {
+                address: 0,
+                bytes: &[],
+            };
+            let memory = GlobalMemory::new(&[input], &kernarg, &mut arena, 1).unwrap();
+
+            let name = memory.regions[0].name;
+            let [a, b, c, d, e] = [1, 2, 3, 4, 5].map(|i| arena.input_element(name, i));
+            let zero = arena.real(Real::zero());
+            let packed = |values| Word::Fp8 { format, values };
+
+            let word = memory.load_dword(base + 1, &mut arena).unwrap();
+            assert!(same_word(&arena, word, packed([a, b, c, d])));
+            for (offset, pair) in [(1, [a, b]), (3, [c, d]), (4, [d, e])] {
+                let short = memory.load_ushort(base + offset, &mut arena, 0).unwrap();
+                let expected = packed([pair[0], pair[1], zero, zero]);
+                assert!(same_word(&arena, short, expected));
+            }
+
+            let address = base + 5;
+            assert_eq!(
+                memory.load_ushort(address, &mut arena, 0),
+                Err(EvalError::GlobalRead { address })
+            );
+        }
+    }
+
+    #[test]
+    fn equal_symbolic_values_in_different_fp8_formats_are_distinct_words() {
+        let mut arena = ExprArena::new();
+        let values = std::array::from_fn(|_| arena.symbol());
+        let word = |format| Word::Fp8 { format, values };
+        assert!(!same_word(
+            &arena,
+            word(F8Format::E4m3),
+            word(F8Format::E5m2)
+        ));
+    }
 }

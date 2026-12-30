@@ -8,6 +8,7 @@ impl ExprArena {
         self.atom(ExprNode::IntConst(v))
     }
 
+    // TODO: Add a pub fn zero
     pub fn real(&mut self, v: Real) -> ExprId {
         self.atom(ExprNode::RealConst(v))
     }

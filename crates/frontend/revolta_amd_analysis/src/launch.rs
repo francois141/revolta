@@ -18,7 +18,7 @@
 //!
 //! Only `block`, the workgroup, is required; workgroup (0, 0, 0) of `grid` is analyzed. An
 //! array holds 32-bit words or pairs of 16-bit reals. Symbolic inputs may also hold four
-//! E4M3 values per word. Outputs are read as reals.
+//! E4M3 or E5M2 values per word. Outputs are read as reals.
 //! The parameters fill the argument buffer at `0x1000`
 //! as clang lays out kernel arguments, each at the next offset aligned to its size: a 64-bit
 //! array base (`ptr`), a 32-bit integer (`int`) or an f32 (`float`).
@@ -27,6 +27,7 @@ use revolta_common::launch::{self, ArrayKind as LaunchKind, Dims, ParamValue, Pl
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::F8Format;
 use crate::analysis::AmdAnalysisConfig;
 use crate::eval::{ArrayDef, ArrayKind, Element, OutputType, WorkgroupLaunch};
 
@@ -113,10 +114,11 @@ fn array(array: PlacedArray) -> Result<ArrayDef, String> {
     let element = match (array.elem_width, array.dtype.as_deref(), &kind) {
         (4, _, _) => Element::Word,
         (2, _, _) => Element::Bf16,
-        (1, Some("e4m3"), ArrayKind::Input) => Element::E4m3,
+        (1, Some("e4m3"), ArrayKind::Input) => Element::Fp8(F8Format::E4m3),
+        (1, Some("e5m2"), ArrayKind::Input) => Element::Fp8(F8Format::E5m2),
         (width, _, _) => {
             return Err(format!(
-                "array '{}' has {width}-byte elements; expected 32-bit words, 16-bit elements or E4M3 inputs",
+                "array '{}' has {width}-byte elements; expected 32-bit words, 16-bit elements or symbolic E4M3 or E5M2 inputs",
                 array.name
             ));
         }
@@ -169,16 +171,20 @@ mod tests {
     }
 
     #[test]
-    fn one_byte_elements_require_a_symbolic_e4m3_input() {
+    fn one_byte_elements_require_a_symbolic_input_with_an_explicit_fp8_format() {
         let launch = |array: &str| config(&format!(r#"{{"block": 1, "arrays": [{array}]}}"#));
-        let input = launch(r#"{"name":"x", "kind":"in", "dtype":"e4m3", "len":4}"#).unwrap();
-        assert_eq!(input.arrays[0].element, Element::E4m3);
+        for (dtype, format) in [("e4m3", F8Format::E4m3), ("e5m2", F8Format::E5m2)] {
+            let array = format!(r#"{{"name":"x", "kind":"in", "dtype":"{dtype}", "len":4}}"#);
+            let input = launch(&array).unwrap();
+            assert_eq!(input.arrays[0].element, Element::Fp8(format));
+        }
 
         for array in [
             r#"{"name":"x", "kind":"in", "dtype":"u8", "len":4}"#,
-            r#"{"name":"x", "kind":"in", "dtype":"e5m2", "len":4}"#,
+            r#"{"name":"x", "kind":"in", "dtype":"fp8", "len":4}"#,
             r#"{"name":"x", "kind":"in", "elem_width":1, "len":4}"#,
             r#"{"name":"x", "kind":"out", "dtype":"e4m3", "len":4}"#,
+            r#"{"name":"x", "kind":"out", "dtype":"e5m2", "len":4}"#,
             r#"{"name":"x", "kind":"in", "dtype":"e4m3", "len":4, "contents":[0,1,2,3]}"#,
         ] {
             let error = launch(array).unwrap_err();

@@ -3,10 +3,7 @@
 
 use crate::ir::{BufferAddress, BufferLdsWidth, LaneReg, ScalarSrc, Sgpr, Vgpr};
 
-use revolta_expr::symbolic_full::{ExprArena, Real};
-
-use super::global::GlobalMemory;
-use super::wave::{LoadCounter, WaveId, concrete_word};
+use super::wave::{LoadCounter, WaveId};
 use super::word::Word;
 use super::{EvalError, Interpreter};
 
@@ -105,8 +102,7 @@ impl Interpreter<'_> {
         }
     }
 
-    /// Load 16 bits zero-extended: a bf16 element as the low half of a word whose high half is
-    /// +0, or the 16 bits of a concrete word; zero outside the buffer.
+    /// Load 16 bits zero-extended, or zero outside the buffer.
     pub(super) fn buffer_load_ushort(
         &mut self,
         wave: WaveId,
@@ -116,7 +112,7 @@ impl Interpreter<'_> {
     ) -> Result<(), EvalError> {
         let value = match self.buffer_byte_range(wave, lane, address, 2)? {
             BufferRange::Outside => Word::Value(self.arena.int(0)),
-            BufferRange::Inside(start) => load_ushort(&self.global, &mut self.arena, lane, start)?,
+            BufferRange::Inside(start) => self.global.load_ushort(start, &mut self.arena, lane)?,
         };
         self.waves[wave]
             .registers
@@ -231,31 +227,4 @@ impl Interpreter<'_> {
         }
         Ok(())
     }
-}
-
-/// The 16 bits at the 2-byte aligned `start`, zero-extended: a bf16 element as the low half of
-/// a word whose high half is +0, or the 16 bits of a concrete word.
-pub(super) fn load_ushort(
-    global: &GlobalMemory,
-    arena: &mut ExprArena,
-    lane: usize,
-    start: u64,
-) -> Result<Word, EvalError> {
-    let high_half = start % 4 == 2;
-    Ok(match global.load_dword(start - start % 4, arena)? {
-        Word::E4m3(bytes) => {
-            let i = if high_half { 2 } else { 0 };
-            let zero = arena.real(Real::zero());
-            Word::E4m3([bytes[i], bytes[i + 1], zero, zero])
-        }
-        Word::Bf16 { low, high } => Word::Bf16 {
-            low: if high_half { high } else { low },
-            high: arena.real(Real::zero()),
-        },
-        Word::Value(value) => {
-            let bits = concrete_word(arena, value).ok_or(EvalError::NotBf16 { lane })?;
-            let half = if high_half { bits >> 16 } else { bits & 0xffff };
-            Word::Value(arena.int(i64::from(half)))
-        }
-    })
 }
