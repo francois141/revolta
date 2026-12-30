@@ -4,7 +4,7 @@
 //! instruction these do not cover is left to the ordinary evaluation.
 
 use revolta_expr::arithmetic::{permute, select};
-use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
+use revolta_expr::symbolic_full::{ExprArena, ExprId, Real, Type, Width};
 
 use crate::F8Format;
 use crate::ir::{
@@ -257,10 +257,22 @@ pub(super) fn execute_bf16_pair_lane(
             src0,
             src1,
         } if is_inline(src0, 16) => {
-            let [_, high] = bf16_pair(registers, lane, src1)?;
-            let word = Word::Bf16 {
-                low: high,
-                high: zero_half(arena),
+            let word = match registers.read_vgpr_word(lane, plain_vgpr(src1)?).ok()? {
+                Word::Fp8 {
+                    format,
+                    values: [_, _, a, b],
+                } => {
+                    let zero = arena.real(Real::zero());
+                    Word::Fp8 {
+                        format,
+                        values: [a, b, zero, zero],
+                    }
+                }
+                Word::Bf16 { high, .. } => Word::Bf16 {
+                    low: high,
+                    high: zero_half(arena),
+                },
+                Word::Value(_) => return None,
             };
             Some(registers.write_vgpr_word(lane, dst, word))
         }
@@ -649,7 +661,6 @@ fn select_half(arena: &mut ExprArena, condition: ExprId, a: ExprId, b: ExprId) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use revolta_expr::symbolic_full::Real;
 
     #[test]
     fn fp8_shift_or_only_packs_non_overlapping_whole_bytes() {
