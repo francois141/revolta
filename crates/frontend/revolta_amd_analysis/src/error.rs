@@ -307,10 +307,7 @@ impl fmt::Display for EvalError {
                 )
             }
             Self::GlobalRead { address } => {
-                write!(
-                    f,
-                    "4-byte read at {address:#x} is not an element of an input array"
-                )
+                write!(f, "cannot read global memory at {address:#x}")
             }
             Self::GlobalWrite { address } => {
                 write!(

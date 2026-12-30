@@ -1112,6 +1112,10 @@ fn lower_as_written(
             src: lane_reg(src).ok_or("expected one VGPR or AGPR source")?,
             address: global_address(vaddr, saddr, offset)?,
         }),
+        ("global_load_ubyte", [dst, vaddr, saddr, offset @ ..]) => Ok(GlobalLoadUbyte {
+            dst: vgpr(dst).ok_or("expected one destination VGPR")?,
+            address: global_address(vaddr, saddr, offset)?,
+        }),
         ("global_load_ushort", [dst, vaddr, saddr, offset @ ..]) => Ok(GlobalLoadUshort {
             dst: vgpr(dst).ok_or("expected one destination VGPR")?,
             address: global_address(vaddr, saddr, offset)?,
@@ -1316,6 +1320,7 @@ fn lower_as_written(
             | "scratch_store_dword"
             | "scratch_store_dwordx2"
             | "scratch_store_dwordx4"
+            | "global_load_ubyte"
             | "global_load_dword"
             | "global_load_dwordx2"
             | "global_load_dwordx3"

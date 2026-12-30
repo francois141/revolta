@@ -303,6 +303,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ScratchLoad { .. }
             | LoweredInstr::ScratchStore { .. }
             | LoweredInstr::GlobalStoreHigh16 { .. }
+            | LoweredInstr::GlobalLoadUbyte { .. }
             | LoweredInstr::GlobalLoadUshort { .. }
             | LoweredInstr::GlobalStoreShort { .. }
             | LoweredInstr::BufferLoad { .. }
@@ -568,6 +569,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::ScratchLoad { .. }
             | LoweredInstr::ScratchStore { .. }
             | LoweredInstr::GlobalStoreHigh16 { .. }
+            | LoweredInstr::GlobalLoadUbyte { .. }
             | LoweredInstr::GlobalLoadUshort { .. }
             | LoweredInstr::GlobalStoreShort { .. }
             | LoweredInstr::BufferLoad { .. }
@@ -1020,6 +1022,11 @@ impl<'a> Interpreter<'a> {
                 self.global.store_bf16(start, high)?;
                 registers.count_vm_store(lane);
                 Ok(())
+            }
+            LoweredInstr::GlobalLoadUbyte { dst, address } => {
+                let start = registers.global_address(&self.arena, lane, *address)?;
+                let value = self.global.load_ubyte(start, &mut self.arena)?;
+                registers.start_vector_load(lane, &[*dst], &[value], LoadCounter::Vm)
             }
             LoweredInstr::GlobalLoadUshort { dst, address } => {
                 let start = registers.global_address(&self.arena, lane, *address)?;

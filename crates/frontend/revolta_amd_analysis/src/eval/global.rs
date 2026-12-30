@@ -86,10 +86,14 @@ impl Region {
 
     /// The index of the element that starts at `address`, if there is one.
     fn index_of_element(&self, address: u64) -> Option<u64> {
-        let offset = address.checked_sub(self.base)?;
+        let offset = self.byte_offset(address)?;
         let bytes = self.element.bytes();
-        let index = offset / bytes;
-        (offset.is_multiple_of(bytes) && index < self.len).then_some(index)
+        offset.is_multiple_of(bytes).then_some(offset / bytes)
+    }
+
+    fn byte_offset(&self, address: u64) -> Option<u64> {
+        let offset = address.checked_sub(self.base)?;
+        (offset < self.len * self.element.bytes()).then_some(offset)
     }
 }
 
@@ -203,13 +207,37 @@ impl GlobalMemory {
             .ok_or(EvalError::GlobalRead { address })
     }
 
+    pub(super) fn load_ubyte(
+        &self,
+        address: u64,
+        arena: &mut ExprArena,
+    ) -> Result<Word, EvalError> {
+        let (region, offset) = self
+            .region_at_byte(address)
+            .ok_or(EvalError::GlobalRead { address })?;
+
+        let Element::Fp8(format) = region.element else {
+            return Err(EvalError::UnsupportedInstruction);
+        };
+
+        let byte = arena.input_element(region.name, offset);
+        let zero = arena.real(Real::zero());
+
+        Ok(Word::Fp8 {
+            format,
+            values: [byte, zero, zero, zero],
+        })
+    }
+
     pub(super) fn load_ushort(
         &self,
         address: u64,
         arena: &mut ExprArena,
         lane: usize,
     ) -> Result<Word, EvalError> {
-        if let Some((region, format, index)) = self.fp8_input_at(address) {
+        if let Some((region, index)) = self.region_at_byte(address)
+            && let Element::Fp8(format) = region.element
+        {
             if region.len - index < 2 {
                 return Err(EvalError::GlobalRead { address });
             }
@@ -245,15 +273,10 @@ impl GlobalMemory {
         }
     }
 
-    fn fp8_input_at(&self, address: u64) -> Option<(&Region, F8Format, u64)> {
-        for region in &self.regions {
-            if let Element::Fp8(format) = region.element
-                && let Some(index) = region.index_of_element(address)
-            {
-                return Some((region, format, index));
-            }
-        }
-        None
+    fn region_at_byte(&self, address: u64) -> Option<(&Region, u64)> {
+        self.regions
+            .iter()
+            .find_map(|region| Some((region, region.byte_offset(address)?)))
     }
 
     /// The argument word at `address`, if all four of its bytes are in the argument buffer.
@@ -569,8 +592,16 @@ mod tests {
             }
 
             let address = base + 5;
+            let byte = memory.load_ubyte(address, &mut arena).unwrap();
+            assert!(same_word(&arena, byte, packed([e, zero, zero, zero])));
             assert_eq!(
                 memory.load_ushort(address, &mut arena, 0),
+                Err(EvalError::GlobalRead { address })
+            );
+
+            let address = base + 6;
+            assert_eq!(
+                memory.load_ubyte(address, &mut arena),
                 Err(EvalError::GlobalRead { address })
             );
         }

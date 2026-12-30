@@ -1444,6 +1444,10 @@ pub enum LoweredInstr {
         src: LaneReg,
         address: GlobalAddress,
     },
+    GlobalLoadUbyte {
+        dst: Vgpr,
+        address: GlobalAddress,
+    },
     /// `global_load_ushort`: 16 bits zero-extended, as `buffer_load_ushort` loads them.
     GlobalLoadUshort {
         dst: Vgpr,
@@ -1637,6 +1641,7 @@ impl LoweredInstr {
             Self::DsReadTrB16 { .. } => "ds_read_b64_tr_b16",
             Self::GlobalLoad { .. } => "global_load",
             Self::GlobalStoreHigh16 { .. } => "global_store_short_d16_hi",
+            Self::GlobalLoadUbyte { .. } => "global_load_ubyte",
             Self::GlobalLoadUshort { .. } => "global_load_ushort",
             Self::GlobalStoreShort { .. } => "global_store_short",
             Self::ScratchLoad { .. } => "scratch_load",
