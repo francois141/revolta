@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use id_collections::IdVec;
-use revolta_expr::arithmetic::encoding::F8Format;
+use revolta_expr::arithmetic::encoding::{F8Format, HalfFormat};
 
 use crate::frontend::ast::{Counter, Instruction, Kernel, Operand, RegFile, SdwaSel};
 use crate::inline::{self, InlineFormat, is_inline_integer};
@@ -959,10 +959,17 @@ fn lower_as_written(
                 src_c: mfma_src_c(dst, src_c)?,
             })
         }
-        ("v_mfma_f32_32x32x16_bf16", [dst, src_a, src_b, src_c]) => {
+        ("v_mfma_f32_32x32x16_f16" | "v_mfma_f32_32x32x16_bf16", [dst, src_a, src_b, src_c]) => {
+            let format = if opcode.ends_with("_f16") {
+                HalfFormat::F16
+            } else {
+                HalfFormat::Bf16
+            };
+
             let dst = lane_regs(dst)
                 .ok_or("expected an aligned sixteen-VGPR or sixteen-AGPR destination")?;
-            Ok(Mfma32x32x16Bf16 {
+            Ok(Mfma32x32x16 {
+                format,
                 dst,
                 src_a: lane_regs(src_a).ok_or("expected an aligned four-register A source")?,
                 src_b: lane_regs(src_b).ok_or("expected an aligned four-register B source")?,
@@ -1317,6 +1324,7 @@ fn lower_as_written(
             | "s_mulk_i32"
             | "s_setprio"
             | "v_mfma_f32_16x16x4_f32"
+            | "v_mfma_f32_32x32x16_f16"
             | "v_mfma_f32_32x32x16_bf16"
             | "v_mfma_f32_16x16x32_bf16"
             | "v_cvt_pk_bf16_f32"

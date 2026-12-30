@@ -1360,11 +1360,11 @@ pub enum LoweredInstr {
         src_b: LaneRegs<4>,
         src_c: MfmaSrcC,
     },
-    /// The wave's `D = A * B + C` over bf16 `A` and `B` and f32 `C` and `D`, for a 32 x 16 `A`,
-    /// a 16 x 32 `B` and 32 x 32 `C` and `D`: lane `l` holds `A[l % 32][8 * (l / 32) + j]` and
-    /// `B[8 * (l / 32) + j][l % 32]` as the `j`th bf16 of its source registers, low half first,
-    /// and its `r`th accumulator register `C[8 * (r / 4) + 4 * (l / 32) + r % 4][l % 32]`.
-    Mfma32x32x16Bf16 {
+    /// Lane `l` holds `A[l % 32][8 * (l / 32) + j]` and `B[8 * (l / 32) + j][l % 32]` as
+    /// the `j`th half of its source registers, low half first. Accumulator register `r` holds
+    /// `C[8 * (r / 4) + 4 * (l / 32) + r % 4][l % 32]`.
+    Mfma32x32x16 {
+        format: HalfFormat,
         dst: LaneRegs<16>,
         src_a: LaneRegs<4>,
         src_b: LaneRegs<4>,
@@ -1618,7 +1618,10 @@ impl LoweredInstr {
             Self::CvtFromF64 { .. } => "v_cvt from f64",
             Self::PackedF32 { .. } => "packed f32 op",
             Self::Mfma16x16x4F32 { .. } => "v_mfma_f32_16x16x4_f32",
-            Self::Mfma32x32x16Bf16 { .. } => "v_mfma_f32_32x32x16_bf16",
+            Self::Mfma32x32x16 { format, .. } => match format {
+                HalfFormat::F16 => "v_mfma_f32_32x32x16_f16",
+                HalfFormat::Bf16 => "v_mfma_f32_32x32x16_bf16",
+            },
             Self::Mfma16x16x32Bf16 { .. } => "v_mfma_f32_16x16x32_bf16",
             Self::MfmaScale16x16x128Fp8 { .. } => "v_mfma_scale_f32_16x16x128_f8f6f4",
             Self::Dot { format, .. } => match format {

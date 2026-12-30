@@ -702,7 +702,16 @@ impl WaveRegisters {
         lane: usize,
         reg: Vgpr,
     ) -> Result<[ExprId; 2], EvalError> {
-        match self.read_vgpr_word(lane, reg)? {
+        self.read_f16_halves(arena, lane, LaneReg::Vgpr(reg))
+    }
+
+    pub(super) fn read_f16_halves(
+        &self,
+        arena: &mut ExprArena,
+        lane: usize,
+        reg: LaneReg,
+    ) -> Result<[ExprId; 2], EvalError> {
+        match self.read_lane_word(lane, reg)? {
             Word::Bf16 { low, high } => Ok([low, high]),
             Word::Value(bits) if arena.as_int_const(bits) == Some(0) => {
                 Ok([arena.real(Real::zero()); 2])

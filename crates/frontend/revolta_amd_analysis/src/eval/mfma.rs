@@ -1,6 +1,7 @@
 //! Matrix core instructions, which read their operands from every lane of a wave and write
 //! their result to every lane.
 
+use revolta_expr::arithmetic::encoding::HalfFormat;
 use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 
 use crate::F8Format;
@@ -113,13 +114,11 @@ fn read_wave(
     Ok(values)
 }
 
-/// `v_mfma_f32_32x32x16_bf16`: D[i][j] = C[i][j] + sum_k A[i][k] * B[k][j], with bf16 `A` and
-/// `B`, whose halves are exact reals, and f32 `C` and `D`.
-///
 /// Every source is read before `dst` is written, as `dst` may also be the accumulator.
-pub(super) fn execute_mfma_32x32x16_bf16(
+pub(super) fn execute_mfma_32x32x16(
     arena: &mut ExprArena,
     registers: &mut WaveRegisters,
+    format: HalfFormat,
     dst: LaneRegs<16>,
     src_a: LaneRegs<4>,
     src_b: LaneRegs<4>,
@@ -141,8 +140,8 @@ pub(super) fn execute_mfma_32x32x16_bf16(
         (lane, reg)
     };
 
-    let a = read_bf16_wave(arena, registers, src_a, LANES)?;
-    let b = read_bf16_wave(arena, registers, src_b, LANES)?;
+    let a = read_half_wave(arena, registers, src_a, format)?;
+    let b = read_half_wave(arena, registers, src_b, format)?;
     let c = match src_c {
         MfmaSrcC::Regs(regs) => regs
             .regs()
@@ -192,8 +191,8 @@ pub(super) fn execute_mfma_16x16x32_bf16(
     src_b: LaneRegs<4>,
     src_c: MfmaSrcC,
 ) -> Result<(), EvalError> {
-    let a = read_bf16_wave(arena, registers, src_a, 64)?;
-    let b = read_bf16_wave(arena, registers, src_b, 64)?;
+    let a = read_half_wave(arena, registers, src_a, HalfFormat::Bf16)?;
+    let b = read_half_wave(arena, registers, src_b, HalfFormat::Bf16)?;
 
     mfma_16x16(arena, registers, dst, &a, &b, src_c)
 }
@@ -305,18 +304,21 @@ fn mfma_16x16<const PER_LANE: usize>(
     Ok(())
 }
 
-/// Each lane's eight bf16 values in four registers, low half first.
-fn read_bf16_wave(
+/// Each lane's eight values in four registers, low half first.
+fn read_half_wave(
     arena: &mut ExprArena,
     registers: &WaveRegisters,
     regs: LaneRegs<4>,
-    lanes: usize,
+    format: HalfFormat,
 ) -> Result<Vec<[ExprId; 8]>, EvalError> {
-    (0..lanes)
+    (0..64)
         .map(|lane| {
             let mut values = [None; 8];
             for (r, reg) in regs.regs().into_iter().enumerate() {
-                let [low, high] = registers.read_bf16_halves(arena, lane, reg)?;
+                let [low, high] = match format {
+                    HalfFormat::F16 => registers.read_f16_halves(arena, lane, reg)?,
+                    HalfFormat::Bf16 => registers.read_bf16_halves(arena, lane, reg)?,
+                };
                 values[2 * r] = Some(low);
                 values[2 * r + 1] = Some(high);
             }

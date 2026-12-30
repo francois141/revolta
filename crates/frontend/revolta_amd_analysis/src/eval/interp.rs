@@ -31,7 +31,7 @@ use super::global::{ArrayDef, GlobalMemory, OutputArrays, OutputConflict};
 use super::launch::{WorkgroupLaunch, grid_workgroups, initialize_waves, vary_workgroup_ids};
 use super::lds::{Lds, LdsLaneAccess, LdsRace};
 use super::mfma::{
-    execute_mfma_16x16x4_f32, execute_mfma_16x16x32_bf16, execute_mfma_32x32x16_bf16,
+    execute_mfma_16x16x4_f32, execute_mfma_16x16x32_bf16, execute_mfma_32x32x16,
     execute_mfma_scale_16x16x128_fp8,
 };
 use super::scalar::KernargBuffer;
@@ -264,7 +264,7 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::CarryOp32 { .. }
             | LoweredInstr::Mad64 { .. }
             | LoweredInstr::Mfma16x16x4F32 { .. }
-            | LoweredInstr::Mfma32x32x16Bf16 { .. }
+            | LoweredInstr::Mfma32x32x16 { .. }
             | LoweredInstr::Mfma16x16x32Bf16 { .. }
             | LoweredInstr::MfmaScale16x16x128Fp8 { .. }
             | LoweredInstr::Dot { .. }
@@ -490,14 +490,16 @@ impl<'a> Interpreter<'a> {
                 *src_c,
                 *scales,
             ),
-            LoweredInstr::Mfma32x32x16Bf16 {
+            LoweredInstr::Mfma32x32x16 {
+                format,
                 dst,
                 src_a,
                 src_b,
                 src_c,
-            } => execute_mfma_32x32x16_bf16(
+            } => execute_mfma_32x32x16(
                 &mut self.arena,
                 &mut self.waves[wave].registers,
+                *format,
                 *dst,
                 *src_a,
                 *src_b,
