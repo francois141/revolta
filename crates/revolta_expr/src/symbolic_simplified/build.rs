@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use super::node::{
     ExprArena, ExprId, ExprNode, IntegerRounding, NanError, Real, RealRepr, StringId, SymbolId,
+    structurally_equal,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -757,41 +758,70 @@ impl ExprArena {
         self.push(ExprNode::Select(cond, then_val, else_val))
     }
 
-    /// Fold the `setp.{gt,neu}` + `selp` + `selp` signed-step idiom `(v != 0) ? ((v > 0) ? c : -c)
-    /// : 0` (same `v` by `ExprId`) to `sign(v) * c`, so a `.spec` file's `sign()` and the compiled
-    /// branch canonicalize to one atom rather than unmatchable opaque `Select`s.
+    /// Return `(outer_operand, inner_operand, positive_arm)` for a zero-guarded signed-step select.
+    pub fn signed_step(
+        &self,
+        cond: ExprId,
+        then_val: ExprId,
+        else_val: ExprId,
+    ) -> Option<(ExprId, ExprId, ExprId)> {
+        let against_zero = |left, right| {
+            self.is_zero_const(right)
+                .then_some(left)
+                .or_else(|| self.is_zero_const(left).then_some(right))
+        };
+        let (outer, nonzero_arm, zero_arm) = match *self.node(cond) {
+            ExprNode::Ne(left, right) => (against_zero(left, right)?, then_val, else_val),
+            ExprNode::Eq(left, right) => (against_zero(left, right)?, else_val, then_val),
+            _ => return None,
+        };
+        if !self.is_zero_const(zero_arm) {
+            return None;
+        }
+        let ExprNode::Select(inner_cond, inner_then, inner_else) = *self.node(nonzero_arm) else {
+            return None;
+        };
+        let (high, low) = match *self.node(inner_cond) {
+            ExprNode::Gt(left, right) | ExprNode::Ge(left, right) => (left, right),
+            ExprNode::Lt(left, right) | ExprNode::Le(left, right) => (right, left),
+            _ => return None,
+        };
+        let (inner, pos_arm, neg_arm) = if self.is_zero_const(low) {
+            (high, inner_then, inner_else)
+        } else if self.is_zero_const(high) {
+            (low, inner_else, inner_then)
+        } else {
+            return None;
+        };
+        if self.finite_nonzero_real(pos_arm)?.neg() != self.finite_nonzero_real(neg_arm)? {
+            return None;
+        }
+        Some((outer, inner, pos_arm))
+    }
+
     fn try_fold_sign_select(
         &mut self,
         cond: ExprId,
         then_val: ExprId,
         else_val: ExprId,
     ) -> Option<ExprId> {
-        let &ExprNode::Ne(v, zero_v) = self.node(cond) else {
-            return None;
-        };
-        if !self.is_zero_const(zero_v) || !self.is_zero_const(else_val) {
+        let (outer, inner, pos_arm) = self.signed_step(cond, then_val, else_val)?;
+        if !structurally_equal(self, outer, self, inner) {
             return None;
         }
-        let &ExprNode::Select(inner_cond, a, b) = self.node(then_val) else {
-            return None;
+        let sign_v = self.sign(outer);
+        Some(self.mul(sign_v, pos_arm))
+    }
+
+    fn finite_nonzero_real(&self, id: ExprId) -> Option<Real> {
+        let value = match self.node(id) {
+            &ExprNode::IntConst(n) => Real::from_i64(n),
+            ExprNode::RealConst(x) => x.clone(),
+            _ => return None,
         };
-        let &ExprNode::Gt(v2, zero2) = self.node(inner_cond) else {
-            return None;
-        };
-        if v2 != v || !self.is_zero_const(zero2) {
-            return None;
-        }
-        let (ExprNode::RealConst(ca), ExprNode::RealConst(cb)) = (self.node(a), self.node(b))
-        else {
-            return None;
-        };
-        if ca.is_zero() || ca.neg() != cb.clone() {
-            return None;
-        }
-        let c = ca.clone();
-        let sign_v = self.sign(v);
-        let c_id = self.real(c);
-        Some(self.mul(sign_v, c_id))
+        // Reject infinities because the select evaluates to `0` at `v = 0` while `0 * inf` is
+        // undefined.
+        (!value.is_zero() && !value.is_infinite()).then_some(value)
     }
 
     /// Whether `id` is the exact constant zero (int or real).

@@ -206,14 +206,6 @@ impl Coeff {
         Ok(Coeff { num, den, exp2 })
     }
 
-    pub fn neg(&self) -> Coeff {
-        Coeff {
-            num: -self.num,
-            den: self.den,
-            exp2: self.exp2,
-        }
-    }
-
     /// Multiplicative inverse; error on zero.
     pub fn recip(&self) -> Result<Coeff, CoeffError> {
         if self.is_zero() {
@@ -221,16 +213,6 @@ impl Coeff {
         }
         let exp2 = self.exp2.checked_neg().ok_or(CoeffError::Overflow)?;
         Coeff::reduced(self.den, self.num, exp2)
-    }
-
-    /// Approximate value (for diagnostics only; never used in decisions).
-    pub fn to_f64(&self) -> f64 {
-        // Scale in two halves: a single `2^exp2` flushes to zero or to
-        // infinity for exponents whose full product is still finite.
-        let half = self.exp2 / 2;
-        (self.num as f64 / self.den as f64)
-            * f64::from(half).exp2()
-            * f64::from(self.exp2 - half).exp2()
     }
 }
 
@@ -271,7 +253,7 @@ mod tests {
         assert_eq!(coeff_of(0.0).unwrap(), Coeff::ZERO);
         // 1e-5 is NOT 1/100000 in binary; conversion must be bit-exact.
         let c = coeff_of(1e-5).unwrap();
-        assert_eq!(c.to_f64(), 1e-5);
+        assert_eq!(c, Coeff::reduced(0x14_f8b5_88e3_68f1, 1, -69).unwrap());
         assert_ne!(c, reduced(1, 100000));
     }
 
@@ -303,10 +285,10 @@ mod tests {
     fn test_subnormal_float32_constant() {
         let bits = f32::from_bits(0x0001_16C2);
         let c = coeff_of(bits as f64).unwrap();
-        assert_eq!(c.to_f64(), bits as f64);
+        assert_eq!(c, Coeff::reduced(35_681, 1, -148).unwrap());
         assert_eq!(
-            c.mul(&Coeff::from_int(2)).unwrap().to_f64(),
-            2.0 * bits as f64
+            c.mul(&Coeff::from_int(2)).unwrap(),
+            Coeff::reduced(35_681, 1, -147).unwrap()
         );
     }
 
@@ -323,9 +305,10 @@ mod tests {
     fn test_arithmetic() {
         let half = coeff_of(0.5).unwrap();
         let quarter = coeff_of(0.25).unwrap();
+        let neg_half = half.mul(&Coeff::MINUS_ONE).unwrap();
         assert_eq!(half.mul(&half).unwrap(), quarter);
         assert_eq!(quarter.add(&quarter).unwrap(), half);
-        assert_eq!(half.add(&half.neg()).unwrap(), Coeff::ZERO);
+        assert_eq!(half.add(&neg_half).unwrap(), Coeff::ZERO);
         assert_eq!(half.recip().unwrap(), Coeff::from_int(2));
     }
 
@@ -335,9 +318,10 @@ mod tests {
         let third = reduced(1, 3);
         let sixth = reduced(1, 6);
         let half = reduced(1, 2);
+        let neg_half = half.mul(&Coeff::MINUS_ONE).unwrap();
         let sum = third.add(&sixth).unwrap();
         assert_eq!(sum, half);
-        assert!(sum.add(&half.neg()).unwrap().is_zero());
+        assert!(sum.add(&neg_half).unwrap().is_zero());
     }
 
     #[test]

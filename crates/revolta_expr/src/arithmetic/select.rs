@@ -16,7 +16,10 @@ pub fn equal_arms(
     otherwise: ExprId,
 ) -> Option<ExprId> {
     match *arena.node(condition) {
-        ExprNode::Eq(x, y) if (x, y) == (then, otherwise) || (x, y) == (otherwise, then) => {
+        ExprNode::Eq(x, y)
+            if (same_value(arena, x, then) && same_value(arena, y, otherwise))
+                || (same_value(arena, x, otherwise) && same_value(arena, y, then)) =>
+        {
             Some(otherwise)
         }
         _ => None,
@@ -188,6 +191,11 @@ fn scaled_root(
         else {
             continue;
         };
+        // Reject non-positive multipliers before squaring so `-k * sqrt(s * v)` cannot collapse
+        // to `+sqrt(v)`.
+        if outer_scale.cmp0() != std::cmp::Ordering::Greater {
+            continue;
+        }
 
         let Some((input, scaled_is_reciprocal)) = root_input(arena, root, scaled_when) else {
             continue;

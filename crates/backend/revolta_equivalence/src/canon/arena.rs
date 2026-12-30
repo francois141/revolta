@@ -51,10 +51,6 @@ impl Term {
             exp: None,
         }
     }
-
-    pub fn is_constant(&self) -> bool {
-        self.factors.is_empty() && self.exp.is_none()
-    }
 }
 
 /// A canonical polynomial: sorted by *descending* `TermId`, no zero coeffs.
@@ -90,8 +86,6 @@ pub enum UninterpOp {
     LShr,
     Eq,
     Ne,
-    Lt,
-    Le,
     Gt,
     Ge,
     And,

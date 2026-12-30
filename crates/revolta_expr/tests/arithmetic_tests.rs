@@ -48,10 +48,10 @@ fn narrow_formats_decode_and_round_trip_through_encode() {
     assert_eq!(encode_f64(FloatFormat::E4m3, f64::INFINITY), None);
 }
 
-// Test that ordering selects against constants lift to `Max` / `Min` while equality selects
-// collapse to the fallback arm.
+// Test that `select` lifts constant clamps, collapses positive denormal-rescaled roots while
+// rejecting negative outer multipliers, and drops equal-arm guards.
 #[test]
-fn select_readings_lift_constant_clamps_and_collapse_equal_arms() {
+fn select_readings_lift_clamps_rescaled_roots_and_equal_arms() {
     let mut arena = ExprArena::new();
     let f32_type = Type::Float(Width(32));
     let array_name = arena.intern_string("a");
@@ -70,10 +70,22 @@ fn select_readings_lift_constant_clamps_and_collapse_equal_arms() {
         select::real_arms(&mut arena, f32_type, is_below_four, first_input, four).unwrap();
     assert_eq!(arena.node(clamped_above), &ExprNode::Min(four, first_input));
 
+    let quadrupled = arena.mul(f32_type, first_input, four);
+    let guarded = arena.select(f32_type, is_below_four, quadrupled, first_input);
+    let root = arena.sqrt(f32_type, guarded);
+    let [pos_root, neg_root] = [0.5, -0.5].map(|factor| {
+        let scale = arena.float_from_f64(factor).unwrap();
+        let scaled = arena.mul(f32_type, scale, root);
+        select::real_arms(&mut arena, f32_type, is_below_four, scaled, root)
+    });
+    assert_eq!(arena.node(pos_root.unwrap()), &ExprNode::Sqrt(first_input));
+    assert_eq!(neg_root, None);
+
     let is_equal = arena.eq(Type::Pred, first_input, second_input);
+    let repeated_first = arena.input_element(array_name, 0);
     assert_eq!(
-        select::equal_arms(&arena, is_equal, second_input, first_input),
-        Some(first_input)
+        select::equal_arms(&arena, is_equal, second_input, repeated_first),
+        Some(repeated_first)
     );
     assert_eq!(
         select::real_arms(&mut arena, f32_type, is_equal, second_input, first_input),

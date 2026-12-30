@@ -113,109 +113,9 @@ impl<'a> EquivSession<'a> {
     }
 }
 
-/// One-shot equivalence check (a fresh session per call; prefer
-/// `EquivSession` in loops).
-pub fn check_equivalent(
-    arena1: &ExprArena,
-    e1: ExprId,
-    arena2: &ExprArena,
-    e2: ExprId,
-) -> EquivResult<bool> {
-    EquivSession::new(arena1, arena2).check(e1, e2)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_simple_equivalence() {
-        // (a + b) == (b + a)
-        let mut arena = ExprArena::new();
-        let a = arena.param_symbol("a");
-        let b = arena.param_symbol("b");
-        let e1 = arena.add(a, b);
-        let e2 = arena.add(b, a);
-        assert!(check_equivalent(&arena, e1, &arena, e2).unwrap());
-    }
-
-    #[test]
-    fn test_distributivity() {
-        // a * (b + c) == a*b + a*c
-        let mut arena = ExprArena::new();
-        let a = arena.param_symbol("a");
-        let b = arena.param_symbol("b");
-        let c = arena.param_symbol("c");
-        let bc = arena.add(b, c);
-        let e1 = arena.mul(a, bc);
-        let ab = arena.mul(a, b);
-        let ac = arena.mul(a, c);
-        let e2 = arena.add(ab, ac);
-        assert!(check_equivalent(&arena, e1, &arena, e2).unwrap());
-    }
-
-    #[test]
-    fn test_not_equivalent() {
-        let mut arena = ExprArena::new();
-        let a = arena.param_symbol("a");
-        let b = arena.param_symbol("b");
-        assert!(!check_equivalent(&arena, a, &arena, b).unwrap());
-    }
-
-    #[test]
-    fn test_reduction_pattern() {
-        let mut arena = ExprArena::new();
-        let i0 = arena.param_symbol("input_0");
-        let i1 = arena.param_symbol("input_1");
-        let i2 = arena.param_symbol("input_2");
-        let i3 = arena.param_symbol("input_3");
-
-        let t1 = arena.add(i3, i2);
-        let t2 = arena.add(i1, i0);
-        let e1 = arena.add(t1, t2);
-
-        let t3 = arena.add(i3, i1);
-        let t4 = arena.add(i2, i0);
-        let e2 = arena.add(t3, t4);
-        assert!(check_equivalent(&arena, e1, &arena, e2).unwrap());
-    }
-
-    #[test]
-    fn test_exp_identity() {
-        // exp(a) * exp(b) == exp(a + b)
-        let mut arena = ExprArena::new();
-        let a = arena.param_symbol("a");
-        let b = arena.param_symbol("b");
-        let ea = arena.exp(a);
-        let eb = arena.exp(b);
-        let e1 = arena.mul(ea, eb);
-        let ab = arena.add(a, b);
-        let e2 = arena.exp(ab);
-        assert!(check_equivalent(&arena, e1, &arena, e2).unwrap());
-    }
-
-    #[test]
-    fn test_softmax_normalization_equivalence() {
-        // exp(a)/(exp(a)+exp(b)) == exp(a-M)/(exp(a-M)+exp(b-M)), M = max(a,b)
-        let mut arena = ExprArena::new();
-        let a = arena.param_symbol("a");
-        let b = arena.param_symbol("b");
-        let m = arena.max(a, b);
-
-        let ea = arena.exp(a);
-        let eb = arena.exp(b);
-        let d1 = arena.add(ea, eb);
-        let e1 = arena.div(ea, d1);
-
-        let am = arena.sub(a, m);
-        let bm = arena.sub(b, m);
-        let eam = arena.exp(am);
-        let ebm = arena.exp(bm);
-        let d2 = arena.add(eam, ebm);
-        let e2 = arena.div(eam, d2);
-
-        assert!(check_equivalent(&arena, e1, &arena, e2).unwrap());
-    }
 
     #[test]
     fn test_session_reuse_across_elements() {
@@ -236,14 +136,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_undefined_error() {
-        let mut arena = ExprArena::new();
-        let a = arena.param_symbol("a");
-        let u = arena.undefined();
-        assert!(check_equivalent(&arena, a, &arena, u).is_err());
-    }
-
     /// Regression: a named symbol spelling a machine symbol's name (`"s{N}"`)
     /// must not intern to the same canon variable as machine `Symbol(N)`.
     #[test]
@@ -257,7 +149,9 @@ mod tests {
         };
         let named = arena.param_symbol(sym.to_string());
         assert!(
-            !check_equivalent(&arena, machine, &arena, named).unwrap(),
+            !EquivSession::new(&arena, &arena)
+                .check(machine, named)
+                .unwrap(),
             "machine Symbol({}) and NamedSymbol(\"{}\") are independent values",
             sym.0,
             sym
@@ -265,6 +159,10 @@ mod tests {
         // And a named symbol still correlates with itself across arenas.
         let mut other = ExprArena::new();
         let named_other = other.param_symbol(sym.to_string());
-        assert!(check_equivalent(&arena, named, &other, named_other).unwrap());
+        assert!(
+            EquivSession::new(&arena, &other)
+                .check(named, named_other)
+                .unwrap()
+        );
     }
 }

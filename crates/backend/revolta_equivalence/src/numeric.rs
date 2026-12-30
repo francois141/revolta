@@ -13,6 +13,7 @@ pub enum NumericError {
     Undefined,
     /// An integer-only operation (bitwise, remainder, or array index) received a real value.
     NonInteger,
+    ZeroRemainderDivisor,
 }
 
 impl std::fmt::Display for NumericError {
@@ -24,6 +25,9 @@ impl std::fmt::Display for NumericError {
                     f,
                     "numeric evaluation reached an integer-only operation on a real value"
                 )
+            }
+            Self::ZeroRemainderDivisor => {
+                write!(f, "numeric evaluation divided by zero in remainder")
             }
         }
     }
@@ -135,9 +139,13 @@ fn eval_inner(
         ExprNode::Sub(a, b) => Val::Real(ev(*a, memo)? - ev(*b, memo)?),
         ExprNode::Mul(a, b) => Val::Real(ev(*a, memo)? * ev(*b, memo)?),
         ExprNode::Div(a, b) => Val::Real(ev(*a, memo)? / ev(*b, memo)?),
-        ExprNode::Rem(a, b) => {
-            let (x, y) = (int(*a, memo)?, int(*b, memo)?);
-            Val::Int(x.wrapping_rem(y.max(1)))
+        ExprNode::Rem(left, right) => {
+            let left_val = eval_memo(arena, *left, seed, memo)?;
+            let divisor = int(*right, memo)?;
+            if divisor == 0 {
+                return Err(NumericError::ZeroRemainderDivisor);
+            }
+            Val::Int(left_val.as_int()?.wrapping_rem(divisor))
         }
         ExprNode::Neg(a) => Val::Real(-ev(*a, memo)?),
 
@@ -382,10 +390,22 @@ mod tests {
         assert_eq!(eval_f64(&ar, flipped_one, 1), Err(NumericError::NonInteger));
         assert!(verify_verdict(&ar, flipped_one, &ar, neg_one, false).is_err());
 
-        // Remainder requires integer operands and rejects a real.
-        let two = ar.int(2);
-        let rem_real = ar.rem(x, two);
+        // Remainder rejects reals and zero divisors while preserving negative integer divisors.
+        let (two, ten, neg_three, zero) = (ar.int(2), ar.int(10), ar.int(-3), ar.int(0));
+        let x_pos = ar.gt(x, zero);
+        let unfolded_neg_three = ar.select(x_pos, neg_three, neg_three);
+        let (rem_real, rem_neg, rem_zero) = (
+            ar.rem(x, two),
+            ar.rem(ten, unfolded_neg_three),
+            ar.rem(x, zero),
+        );
+        assert!(matches!(ar.node(rem_neg), ExprNode::Rem(..)));
         assert_eq!(eval_f64(&ar, rem_real, 1), Err(NumericError::NonInteger));
+        assert_eq!(eval_f64(&ar, rem_neg, 1), Ok(1.0));
+        assert_eq!(
+            eval_f64(&ar, rem_zero, 1),
+            Err(NumericError::ZeroRemainderDivisor)
+        );
 
         // Pure integer bitwise operations continue to evaluate normally.
         let six = ar.int(6);

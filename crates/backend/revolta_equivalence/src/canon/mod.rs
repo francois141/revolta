@@ -11,10 +11,9 @@ use std::collections::HashMap;
 
 use revolta_expr::{ExprArena, ExprId};
 
-pub use arena::{CanonArena, Rat};
-pub use coeff::{Coeff, CoeffError};
+pub use coeff::CoeffError;
 
-use arena::TermId;
+use arena::{CanonArena, Rat, TermId};
 
 /// Which kernel of a VC pair an expression comes from (memo key component;
 /// the two kernels have independent `ExprArena`s with overlapping ids).
@@ -93,11 +92,6 @@ impl Session {
             ops: 0,
             budget,
         }
-    }
-
-    /// Term operations performed so far (diagnostics).
-    pub fn ops_used(&self) -> u64 {
-        self.ops
     }
 
     /// Number of interned terms - the dominant memory consumer. Recycle the
@@ -447,6 +441,43 @@ mod tests {
             Err(CanonError::Undefined)
         ));
     }
+
+    // Test that `Select` folds signed steps with algebraically equal operands, equates reversed
+    // equality conditions, and collapses branches whose canonical forms match.
+    #[test]
+    fn test_select_rules() {
+        let mut ar = ExprArena::new();
+        let (x, y) = (ar.param_symbol("x"), ar.param_symbol("y"));
+        let (zero, one, neg_one) = (ar.int(0), ar.int(1), ar.int(-1));
+        let step = |ar: &mut ExprArena, outer, inner| {
+            let pos = ar.gt(inner, zero);
+            let arm = ar.select(pos, one, neg_one);
+            let nz = ar.ne(outer, zero);
+            ar.select(nz, arm, zero)
+        };
+        let two_x = ar.add(x, x);
+        let x_alg = ar.sub(two_x, x);
+        let (good, bad, sign_x) = (step(&mut ar, x, x_alg), step(&mut ar, x, y), ar.sign(x));
+        assert!(check(&ar, good, sign_x) && !check(&ar, bad, sign_x));
+
+        let (eq_xy, eq_yx) = (ar.eq(x, y), ar.eq(y, x));
+        let (xy, yx) = (ar.add(x, y), ar.add(y, x));
+        let (sel_xy, sel_yx, same_arms) = (
+            ar.select(eq_xy, x, zero),
+            ar.select(eq_yx, x, zero),
+            ar.select(eq_xy, xy, yx),
+        );
+        assert!(check(&ar, sel_xy, sel_yx) && check(&ar, same_arms, xy));
+
+        // Equal arms must still reject division by zero inside the condition.
+        let rem_zero = ar.rem(x, zero);
+        let zero_cond = ar.eq(rem_zero, zero);
+        let guarded_rem_zero = ar.select(zero_cond, x, x);
+        assert!(matches!(
+            Session::new().check_equivalent(&ar, guarded_rem_zero, &ar, x),
+            Err(CanonError::DivisionByZero)
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -468,7 +499,7 @@ mod chain_perf_tests {
         }
         let mut session = Session::new();
         let _ = session.canonicalize(Side::Reference, &ar, acc).unwrap();
-        let ops = session.ops_used();
+        let ops = session.ops;
         assert!(
             ops < 20_000,
             "chain of {} steps took {} term ops (expected O(K))",

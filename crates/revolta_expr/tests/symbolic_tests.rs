@@ -183,6 +183,22 @@ fn test_select_folds_sign_idiom() {
     let is_nonzero = arena.ne(v, zero);
     let not_folded = arena.select(is_nonzero, inner, zero);
     assert!(matches!(arena.node(not_folded), ExprNode::Select(..)));
+
+    // Distinct reads of the same input element with reversed zero comparisons still fold.
+    let arr = arena.intern_string("x");
+    let (x1, x2) = (arena.input_element(arr, 3), arena.input_element(arr, 3));
+    let (one, neg_one) = (arena.int(1), arena.int(-1));
+    let (x2_pos, x1_zero) = (arena.lt(zero, x2), arena.eq(zero, x1));
+    let rev_inner = arena.select(x2_pos, one, neg_one);
+    let rev_folded = arena.select(x1_zero, zero, rev_inner);
+    assert_eq!(arena.node(rev_folded), &ExprNode::Sign(x1));
+
+    // Infinite arms stay unfolded because `sign(0) * inf` is undefined while the select is `0`.
+    let pos_inf = real_of(&mut arena, f64::INFINITY);
+    let neg_inf = real_of(&mut arena, f64::NEG_INFINITY);
+    let inf_inner = arena.select(is_positive, pos_inf, neg_inf);
+    let inf_sel = arena.select(is_nonzero, inf_inner, zero);
+    assert!(matches!(arena.node(inf_sel), ExprNode::Select(..)));
 }
 
 // ---------------------------------------------------------------

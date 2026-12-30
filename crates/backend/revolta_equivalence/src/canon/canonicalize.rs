@@ -202,12 +202,32 @@ impl Session {
                         return self.canon_value(side, arena, *f);
                     }
                 }
+                // Fold signed steps whose outer and inner operands only become equal after
+                // polynomial canonicalization, such as `x` and `2*x - x`.
+                if let Some((outer, inner, pos_arm)) = arena.signed_step(*c, *t, *f) {
+                    let r_outer = self.canon_value(side, arena, outer)?;
+                    let r_outer = self.ratv_intern(r_outer);
+                    let r_inner = self.canon_value(side, arena, inner)?;
+                    let r_inner = self.ratv_intern(r_inner);
+                    if r_outer == r_inner {
+                        let sign = self.arena.atom_poly(Atom::Uninterp {
+                            op: UninterpOp::Sign,
+                            args: vec![r_outer],
+                        });
+                        let sign = RatV::from_rat(self.arena.rat_poly(sign));
+                        let scale = self.canon_value(side, arena, pos_arm)?;
+                        return self.rat_mul_v(sign, scale);
+                    }
+                }
                 let rc = self.canon_value(side, arena, *c)?;
                 let rc = self.ratv_intern(rc);
                 let rt = self.canon_value(side, arena, *t)?;
                 let rt = self.ratv_intern(rt);
                 let rf = self.canon_value(side, arena, *f)?;
                 let rf = self.ratv_intern(rf);
+                if rt == rf {
+                    return Ok(RatV::from_rat(rt));
+                }
                 let p = self.arena.atom_poly(Atom::Uninterp {
                     op: UninterpOp::Select,
                     args: vec![rc, rt, rf],
@@ -483,11 +503,20 @@ impl Session {
         let ra = self.canon_value(side, arena, a)?;
         let ra = self.ratv_intern(ra);
         let rb = self.canon_value(side, arena, b)?;
+        if op == UninterpOp::Rem && self.pv_is_zero(&rb.numer) {
+            return Err(CanonError::DivisionByZero);
+        }
         let rb = self.ratv_intern(rb);
         let mut args = vec![ra, rb];
         if matches!(
             op,
-            UninterpOp::BitAnd | UninterpOp::BitOr | UninterpOp::BitXor
+            UninterpOp::BitAnd
+                | UninterpOp::BitOr
+                | UninterpOp::BitXor
+                | UninterpOp::Eq
+                | UninterpOp::Ne
+                | UninterpOp::And
+                | UninterpOp::Or
         ) {
             args.sort_by_key(|r| (r.numer.0, r.denom.0));
         }
