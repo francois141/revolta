@@ -17,9 +17,9 @@
 //! ```
 //!
 //! Only `block`, the workgroup, is required; workgroup (0, 0, 0) of `grid` is analyzed. An
-//! array is `in` or `out`, its elements 32-bit words (an `in` array's `contents` concrete
-//! ones) or bf16 pairs by its `dtype`'s width, laid out as `revolta_common::launch` says;
-//! every output word is read as an f32. The parameters fill the argument buffer at `0x1000`
+//! array holds 32-bit words or pairs of 16-bit reals. Symbolic inputs may also hold four
+//! E4M3 values per word. Outputs are read as reals.
+//! The parameters fill the argument buffer at `0x1000`
 //! as clang lays out kernel arguments, each at the next offset aligned to its size: a 64-bit
 //! array base (`ptr`), a 32-bit integer (`int`) or an f32 (`float`).
 
@@ -110,12 +110,13 @@ fn array(array: PlacedArray) -> Result<ArrayDef, String> {
         }
     };
 
-    let element = match array.elem_width {
-        4 => Element::Word,
-        2 => Element::Bf16,
-        width => {
+    let element = match (array.elem_width, array.dtype.as_deref(), &kind) {
+        (4, _, _) => Element::Word,
+        (2, _, _) => Element::Bf16,
+        (1, Some("e4m3"), ArrayKind::Input) => Element::E4m3,
+        (width, _, _) => {
             return Err(format!(
-                "array '{}' has {width}-byte elements; AMD arrays hold 32-bit words or bf16",
+                "array '{}' has {width}-byte elements; expected 32-bit words, 16-bit elements or E4M3 inputs",
                 array.name
             ));
         }
@@ -165,6 +166,24 @@ mod tests {
 
     fn config(text: &str) -> Result<AmdAnalysisConfig, String> {
         AmdAnalysisConfig::from_launch(&LaunchFile::from_json(text)?.config)
+    }
+
+    #[test]
+    fn one_byte_elements_require_a_symbolic_e4m3_input() {
+        let launch = |array: &str| config(&format!(r#"{{"block": 1, "arrays": [{array}]}}"#));
+        let input = launch(r#"{"name":"x", "kind":"in", "dtype":"e4m3", "len":4}"#).unwrap();
+        assert_eq!(input.arrays[0].element, Element::E4m3);
+
+        for array in [
+            r#"{"name":"x", "kind":"in", "dtype":"u8", "len":4}"#,
+            r#"{"name":"x", "kind":"in", "dtype":"e5m2", "len":4}"#,
+            r#"{"name":"x", "kind":"in", "elem_width":1, "len":4}"#,
+            r#"{"name":"x", "kind":"out", "dtype":"e4m3", "len":4}"#,
+            r#"{"name":"x", "kind":"in", "dtype":"e4m3", "len":4, "contents":[0,1,2,3]}"#,
+        ] {
+            let error = launch(array).unwrap_err();
+            assert!(error.contains("array 'x' has 1-byte elements"), "{error}");
+        }
     }
 
     #[test]
