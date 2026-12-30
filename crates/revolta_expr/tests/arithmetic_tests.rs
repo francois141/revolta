@@ -1,6 +1,80 @@
 use revolta_expr::arithmetic::encoding::{self, FloatFormat};
-use revolta_expr::arithmetic::{lut, permute, select};
+use revolta_expr::arithmetic::{float_fields, lut, packed, permute, select};
 use revolta_expr::symbolic_full::{ExprArena, ExprNode, PrmtSelector, Real, Type, Width};
+
+#[test]
+fn packed_and_only_keeps_or_clears_whole_lanes() {
+    let mut arena = ExprArena::new();
+    let pair = [arena.symbol(), arena.symbol()];
+    let [low, high] = pair;
+    let zero = arena.real(Real::zero());
+    let mask = |masks| packed::mask_lanes(pair, masks, 0xffff, zero);
+
+    assert_eq!(mask([0xffff, 0]), Some([low, zero]));
+    assert_eq!(mask([0, 0xffff]), Some([zero, high]));
+    assert_eq!(mask([0xffff; 2]), Some(pair));
+    assert_eq!(mask([0; 2]), Some([zero; 2]));
+    assert_eq!(mask([0x7f80, 0]), None);
+    assert_eq!(mask([0xffff, 1]), None);
+
+    let zero = arena.int(0);
+    let full = i64::from(u32::MAX);
+    assert_eq!(packed::mask_lane(low, full, full, zero), Some(low));
+    assert_eq!(packed::mask_lane(low, 0xffff, full, zero), None);
+}
+
+#[test]
+fn packed_or_requires_a_known_zero_in_each_lane() {
+    let mut arena = ExprArena::new();
+    let [a, b, c, d] = std::array::from_fn(|_| arena.symbol());
+    let z = arena.int(0);
+    let real_zero = arena.real(Real::zero());
+    let is_zero = |value| arena.as_int_const(value) == Some(0);
+
+    let left = [a, z, c, z];
+    let right = [z, b, z, d];
+    assert_eq!(
+        packed::merge_disjoint(left, right, is_zero),
+        Some([a, b, c, d])
+    );
+    assert_eq!(
+        packed::merge_disjoint(right, left, is_zero),
+        Some([a, b, c, d])
+    );
+    assert_eq!(
+        packed::merge_disjoint([a, z], [z, z], is_zero),
+        Some([a, z])
+    );
+
+    assert_eq!(packed::merge_disjoint([a, z], [b, z], is_zero), None);
+    assert_eq!(
+        packed::merge_disjoint([a, z], [real_zero, b], is_zero),
+        None
+    );
+}
+
+#[test]
+fn packed_shifts_move_whole_lanes_and_fill_with_the_supplied_zero() {
+    let mut arena = ExprArena::new();
+    let [a, b, c, d] = std::array::from_fn(|_| arena.symbol());
+    let zero = arena.real(Real::zero());
+    assert_eq!(permute::shift_left([a, b], 1, zero), [zero, a]);
+    assert_eq!(permute::shift_right([a, b], 1, zero), [b, zero]);
+
+    let lanes = [a, b, c, d];
+    let z = arena.int(0);
+    assert_eq!(permute::shift_left(lanes, 0, z), lanes);
+    assert_eq!(permute::shift_left(lanes, 1, z), [z, a, b, c]);
+    assert_eq!(permute::shift_left(lanes, 2, z), [z, z, a, b]);
+    assert_eq!(permute::shift_left(lanes, 3, z), [z, z, z, a]);
+    assert_eq!(permute::shift_left(lanes, 4, z), [z; 4]);
+
+    assert_eq!(permute::shift_right(lanes, 0, z), lanes);
+    assert_eq!(permute::shift_right(lanes, 1, z), [b, c, d, z]);
+    assert_eq!(permute::shift_right(lanes, 2, z), [c, d, z, z]);
+    assert_eq!(permute::shift_right(lanes, 3, z), [d, z, z, z]);
+    assert_eq!(permute::shift_right(lanes, 4, z), [z; 4]);
+}
 
 #[test]
 fn packed_bytes_use_the_same_order_for_ptx_and_amd() {

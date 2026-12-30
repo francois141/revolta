@@ -3,7 +3,7 @@
 //! out as an f32, and SDWA's half-word sources. Each half stays the real it encodes; an
 //! instruction these do not cover is left to the ordinary evaluation.
 
-use revolta_expr::arithmetic::{permute, select};
+use revolta_expr::arithmetic::{float_fields, packed, permute, select};
 use revolta_expr::symbolic_full::{ExprArena, ExprId, Real, Type, Width};
 
 use crate::F8Format;
@@ -15,7 +15,7 @@ use crate::ir::{
 use super::EvalError;
 use super::interp::high_half;
 use super::wave::{WaveRegisters, concrete_word, same_value};
-use super::word::{Word, bf16_field, bf16_from_bits, is_zero_half};
+use super::word::{Word, bf16_from_bits, is_zero_half};
 
 const BF16: Type = Type::Float(Width(16));
 const PACK_TRUNCATED_BF16: [u8; 4] = [2, 3, 6, 7];
@@ -50,17 +50,14 @@ pub(super) fn execute_bf16_pair_lane(
                 Some(mask) => (mask, src1),
                 None => (concrete_src(arena, registers, lane, src1)?, src0),
             };
-            let [low, high] = bf16_pair(registers, lane, value)?;
+            let pair = bf16_pair(registers, lane, value)?;
             let word = match mask {
-                0xffff_0000 => Word::Bf16 {
-                    low: zero_half(arena),
-                    high,
-                },
-                0xffff => Word::Bf16 {
-                    low,
-                    high: zero_half(arena),
-                },
-                1..0xffff => Word::Value(bf16_field(arena, low, mask as u16)),
+                0xffff_0000 | 0xffff => {
+                    let masks = [mask & 0xffff, mask >> 16].map(i64::from);
+                    let [low, high] = packed::mask_lanes(pair, masks, 0xffff, zero_half(arena))?;
+                    Word::Bf16 { low, high }
+                }
+                1..0xffff => Word::Value(float_fields::bf16_field(arena, pair[0], mask as u16)),
                 _ => return None,
             };
             Some(registers.write_vgpr_word(lane, dst, word))
@@ -123,8 +120,6 @@ pub(super) fn execute_bf16_pair_lane(
             };
             Some(registers.write_vgpr_word(lane, dst, word))
         }
-        // `v_alignbit_b32 dst, a, b, 16` is the middle word of `a:b`: `b`'s high half below
-        // `a`'s low half.
         LoweredInstr::TernaryOp {
             op: TernaryOp::AlignBit32,
             dst,
@@ -133,12 +128,9 @@ pub(super) fn execute_bf16_pair_lane(
             if concrete_src(arena, registers, lane, amount)? & 31 != 16 {
                 return None;
             }
-            let [[_, middle_low], [middle_high, _]] =
-                halves_of(arena, registers, lane, [low_src, high_src])?;
-            let word = Word::Bf16 {
-                low: middle_low,
-                high: middle_high,
-            };
+            let words = halves_of(arena, registers, lane, [low_src, high_src])?;
+            let [low, high] = permute::funnel_shift_16(words);
+            let word = Word::Bf16 { low, high };
             Some(registers.write_vgpr_word(lane, dst, word))
         }
         // `v_bfi_b32 dst, mask, a, b` with a half-word mask takes that half from `a` and the
@@ -200,11 +192,9 @@ pub(super) fn execute_bf16_pair_lane(
             src0,
             src1,
         } if is_inline(src0, 16) => {
-            let [low, _] = bf16_pair(registers, lane, src1)?;
-            let word = Word::Bf16 {
-                low: zero_half(arena),
-                high: low,
-            };
+            let pair = bf16_pair(registers, lane, src1)?;
+            let [low, high] = permute::shift_left(pair, 1, zero_half(arena));
+            let word = Word::Bf16 { low, high };
             Some(registers.write_vgpr_word(lane, dst, word))
         }
         LoweredInstr::BinOp {
@@ -258,20 +248,18 @@ pub(super) fn execute_bf16_pair_lane(
             src1,
         } if is_inline(src0, 16) => {
             let word = match registers.read_vgpr_word(lane, plain_vgpr(src1)?).ok()? {
-                Word::Fp8 {
+                Word::Fp8 { format, values } => Word::Fp8 {
                     format,
-                    values: [_, _, a, b],
-                } => {
-                    let zero = arena.real(Real::zero());
-                    Word::Fp8 {
-                        format,
-                        values: [a, b, zero, zero],
-                    }
-                }
-                Word::Bf16 { high, .. } => Word::Bf16 {
-                    low: high,
-                    high: zero_half(arena),
+                    values: permute::shift_right(values, 2, arena.real(Real::zero())),
                 },
+                Word::Bf16 {
+                    low: src_low,
+                    high: src_high,
+                } => {
+                    let [low, high] =
+                        permute::shift_right([src_low, src_high], 1, zero_half(arena));
+                    Word::Bf16 { low, high }
+                }
                 Word::Value(_) => return None,
             };
             Some(registers.write_vgpr_word(lane, dst, word))
@@ -348,15 +336,16 @@ pub(super) fn execute_sdwa_lane(
                 Word::Value(bits) => {
                     let bits =
                         concrete_word(arena, bits).ok_or(EvalError::SymbolicWord { lane })?;
-                    arena.int(i64::from(bits & mask))
+                    Word::Value(arena.int(i64::from(bits & mask)))
                 }
-                Word::Bf16 { low, .. } => match mask & 0xffff {
-                    0 => arena.int(0),
-                    0xffff => return registers.write_vgpr_word(lane, dst, src0),
-                    field => bf16_field(arena, low, field as u16),
-                },
+                Word::Bf16 { low, .. } => {
+                    let mask = mask as u16;
+                    let zero = Word::Value(arena.int(0));
+                    packed::mask_lane(src0, i64::from(mask), 0xffff, zero)
+                        .unwrap_or_else(|| Word::Value(float_fields::bf16_field(arena, low, mask)))
+                }
             };
-            registers.write_vgpr(lane, dst, result)
+            registers.write_vgpr_word(lane, dst, result)
         }
         SdwaOp::Or32 => {
             let src1 = match src1 {
@@ -371,7 +360,7 @@ pub(super) fn execute_sdwa_lane(
                     let bits = bits(arena, a)? | bits(arena, b)?;
                     Word::Value(arena.int(i64::from(bits)))
                 }
-                words => or_words(arena, words.to_vec()).ok_or(EvalError::SymbolicWord { lane })?,
+                words => or_words(arena, words).ok_or(EvalError::SymbolicWord { lane })?,
             };
             registers.write_vgpr_word(lane, dst, word)
         }
@@ -430,8 +419,8 @@ fn fp8_values(
 }
 
 fn shift_or_bytes(
-    arena: &ExprArena,
-    mut base: [ExprId; 4],
+    arena: &mut ExprArena,
+    base: [ExprId; 4],
     insert: [ExprId; 4],
     shift: u32,
 ) -> Option<[ExprId; 4]> {
@@ -440,14 +429,8 @@ fn shift_or_bytes(
         return None;
     }
 
-    for (dst, src) in base.iter_mut().skip((bits / 8) as usize).zip(insert) {
-        if is_zero_half(arena, *dst) {
-            *dst = src;
-        } else if !is_zero_half(arena, src) {
-            return None;
-        }
-    }
-    Some(base)
+    let shifted = permute::shift_left(insert, (bits / 8) as usize, arena.real(Real::zero()));
+    packed::merge_disjoint(base, shifted, |byte| is_zero_half(arena, byte))
 }
 
 fn truncated_bf16(
@@ -482,7 +465,7 @@ fn or_halves(
 }
 
 /// The OR of words whose halves are each zero in all but at most one of them.
-fn or_words(arena: &mut ExprArena, words: Vec<Word>) -> Option<Word> {
+fn or_words(arena: &mut ExprArena, words: impl IntoIterator<Item = Word>) -> Option<Word> {
     let mut halves = [None, None];
     for word in words {
         let word_halves = match word {
@@ -492,6 +475,7 @@ fn or_words(arena: &mut ExprArena, words: Vec<Word>) -> Option<Word> {
             }
             Word::Value(value) => {
                 let bits = concrete_word(arena, value)?;
+                // BF16 -0 decodes to real zero, but its sign bit still occupies the half.
                 let mut half = |bits: u32| match bits & 0xffff {
                     0 => Some(None),
                     bits => bf16_from_bits(arena, bits as u16).map(Some),
@@ -499,14 +483,7 @@ fn or_words(arena: &mut ExprArena, words: Vec<Word>) -> Option<Word> {
                 [half(bits)?, half(bits >> 16)?]
             }
         };
-        for (half, nonzero) in halves.iter_mut().zip(word_halves) {
-            if let Some(nonzero) = nonzero {
-                if half.is_some() {
-                    return None;
-                }
-                *half = Some(nonzero);
-            }
-        }
+        halves = packed::merge_disjoint(halves, word_halves, |half| half.is_none())?;
     }
     let [low, high] = halves.map(|half| half.unwrap_or_else(|| zero_half(arena)));
     Some(Word::Bf16 { low, high })
@@ -663,6 +640,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bf16_or_checks_raw_bits_before_decoding_zero() {
+        let mut arena = ExprArena::new();
+        let low = arena.symbol();
+        let high = arena.symbol();
+        let zero = zero_half(&mut arena);
+
+        let lower = Word::Bf16 { low, high: zero };
+        let upper = Word::Bf16 { low: zero, high };
+
+        let empty = Word::Value(arena.int(0));
+        let sign = Word::Value(arena.int(0x8000));
+        assert_eq!(
+            or_words(&mut arena, [lower, empty, upper]),
+            Some(Word::Bf16 { low, high })
+        );
+        assert_eq!(or_words(&mut arena, [sign, upper, lower]), None);
+        assert_eq!(or_words(&mut arena, [lower, upper, sign]), None);
+    }
+
+    #[test]
     fn fp8_shift_or_only_packs_non_overlapping_whole_bytes() {
         let mut arena = ExprArena::new();
         let [a, b, c, d] = std::array::from_fn(|_| arena.symbol());
@@ -670,14 +667,17 @@ mod tests {
         let base = [a, b, zero, zero];
         let insert = [c, d, zero, zero];
 
-        assert_eq!(shift_or_bytes(&arena, base, insert, 16), Some([a, b, c, d]));
         assert_eq!(
-            shift_or_bytes(&arena, base, insert, 24),
+            shift_or_bytes(&mut arena, base, insert, 16),
+            Some([a, b, c, d])
+        );
+        assert_eq!(
+            shift_or_bytes(&mut arena, base, insert, 24),
             Some([a, b, zero, c])
         );
 
         // An 8-bit shift puts `c` over `b`, and neither byte is known to be zero.
-        assert_eq!(shift_or_bytes(&arena, base, insert, 8), None);
-        assert_eq!(shift_or_bytes(&arena, base, insert, 15), None);
+        assert_eq!(shift_or_bytes(&mut arena, base, insert, 8), None);
+        assert_eq!(shift_or_bytes(&mut arena, base, insert, 15), None);
     }
 }

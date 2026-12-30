@@ -14,15 +14,8 @@ use crate::ir::types::ScalarTypeExt;
 use crate::ir::{BinOp, Clamp, CmpOp, InstrId, IntegerRounding, Operand, UnaryOp};
 use revolta_common::logging::warn;
 use revolta_expr::arithmetic::encoding::FloatFormat;
-use revolta_expr::arithmetic::{clamp, compare, convert, float_fields, sign};
+use revolta_expr::arithmetic::{clamp, compare, convert, float_fields, packed, permute, sign};
 use revolta_expr::symbolic_full::{ExprArena, ExprId, ExprNode, Signedness, Type, Width};
-
-/// Which 16-bit half of a `.b32` funnel-shift operand to read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LaneHalf {
-    Low,
-    High,
-}
 
 impl<'p> Interpreter<'p> {
     /// Evaluate a binary op: exact width/signedness semantics on concrete
@@ -872,7 +865,6 @@ impl<'p> Interpreter<'p> {
             }
         };
         let is_zero = |this: &Self, e: ExprId| this.arena.as_int_const(e) == Some(0);
-        let is_all_ones = |this: &Self, e: ExprId| this.arena.as_int_const(e) == Some(lane_mask);
         match op {
             BinOp::Shl | BinOp::Shr => {
                 let Value::Pair(lo, hi) = a else {
@@ -885,19 +877,20 @@ impl<'p> Interpreter<'p> {
                         "packed pair shifted by a packed pair".to_string(),
                     ));
                 };
-                let half_bits = i64::from(ty.bits() / 2);
-                if self.arena.as_int_const(amount) != Some(half_bits) || ty.is_signed_int() {
-                    return Err(unsupported(format!(
-                        "packed pair shifted by other than a logical {half_bits} ({:?} on {:?})",
-                        op, ty
-                    )));
-                }
+
                 let zero = self.arena.int(0);
-                Ok(Some(if op == BinOp::Shl {
-                    Value::Pair(zero, lo)
-                } else {
-                    Value::Pair(hi, zero)
-                }))
+
+                let Some([low, high]) = self
+                    .arena
+                    .as_int_const(amount)
+                    .and_then(|bits| packed_shift(op, ty, bits, [lo, hi], zero))
+                else {
+                    return Err(unsupported(format!(
+                        "packed pair shifted by other than a logical {lane_bits} ({op:?} on {ty:?})"
+                    )));
+                };
+
+                Ok(Some(Value::Pair(low, high)))
             }
             BinOp::Or => {
                 let (a_lo, a_hi) = lanes(self, a)?;
@@ -926,23 +919,24 @@ impl<'p> Interpreter<'p> {
             BinOp::And => {
                 let (a_lo, a_hi) = lanes(self, a)?;
                 let (b_lo, b_hi) = lanes(self, b)?;
+                let zero = self.arena.int(0);
+
                 let mut keep = |x: ExprId, y: ExprId| -> EvalResult<ExprId> {
-                    if is_all_ones(self, y) {
-                        Ok(x)
-                    } else if is_all_ones(self, x) {
-                        Ok(y)
-                    } else if is_zero(self, x) || is_zero(self, y) {
-                        Ok(self.arena.int(0))
-                    } else {
-                        match (self.arena.as_int_const(x), self.arena.as_int_const(y)) {
-                            (Some(_), Some(_)) => {
-                                self.eval_binop(t, pc, BinOp::And, ScalarType::U32, x, y)
-                            }
-                            _ => Err(unsupported(format!(
-                                "and.b{} masking inside a packed pair's lane",
-                                ty.bits()
-                            ))),
+                    let mask = |value, bits| {
+                        packed::mask_lane(value, self.arena.as_int_const(bits)?, lane_mask, zero)
+                    };
+                    if let Some(value) = mask(x, y).or_else(|| mask(y, x)) {
+                        return Ok(value);
+                    }
+
+                    match (self.arena.as_int_const(x), self.arena.as_int_const(y)) {
+                        (Some(_), Some(_)) => {
+                            self.eval_binop(t, pc, BinOp::And, ScalarType::U32, x, y)
                         }
+                        _ => Err(unsupported(format!(
+                            "and.b{} masking inside a packed pair's lane",
+                            ty.bits()
+                        ))),
                     }
                 };
                 let lo = keep(a_lo, b_lo)?;
@@ -979,16 +973,20 @@ impl<'p> Interpreter<'p> {
         let lo_v = self.operand_value(t, pc, lo)?;
         let hi_v = self.operand_value(t, pc, hi)?;
 
-        // Packed f16 lanes have no bit pattern: shifting by 0 or 32 selects
-        // one operand, by 16 the middle lanes `Pair(lo.high, hi.low)`.
         if matches!(lo_v, Value::Pair(..)) || matches!(hi_v, Value::Pair(..)) {
             match (dir, n) {
                 (ShiftDir::Right, 0) | (ShiftDir::Left, WIDTH) => return Ok(lo_v),
                 (ShiftDir::Left, 0) | (ShiftDir::Right, WIDTH) => return Ok(hi_v),
                 (_, HALF_WIDTH) => {
-                    let result_lo = self.shf_lane(t, pc, lo_v, LaneHalf::High)?;
-                    let result_hi = self.shf_lane(t, pc, hi_v, LaneHalf::Low)?;
-                    return Ok(Value::Pair(result_lo, result_hi));
+                    let words = [self.shf_halves(t, pc, lo_v)?, self.shf_halves(t, pc, hi_v)?];
+                    let [Some(low), Some(high)] = permute::funnel_shift_16(words) else {
+                        return Err(EvalError::Unsupported {
+                            pc,
+                            what: "shf reading the high 16-bit lane of a symbolic 32-bit operand"
+                                .to_string(),
+                        });
+                    };
+                    return Ok(Value::Pair(low, high));
                 }
                 _ => {}
             }
@@ -1024,48 +1022,33 @@ impl<'p> Interpreter<'p> {
         Ok(Value::Scalar(d))
     }
 
-    /// One 16-bit lane of a `.b32` funnel-shift operand for [`Self::eval_shf`].
-    /// A symbolic scalar is accepted for its low lane only (the zero-extended
-    /// narrow-load idiom); its high lane is a loud error.
-    fn shf_lane(
+    /// A symbolic scalar can supply the low half of a narrow load. Its high half is unknown.
+    fn shf_halves(
         &mut self,
         t: ThreadId,
         pc: InstrId,
-        v: Value,
-        half: LaneHalf,
-    ) -> EvalResult<ExprId> {
-        const LANE_BITS: u32 = 16;
-        const LANE_MASK: i64 = 0xFFFF;
-        let e = match v {
-            Value::Pair(lo, hi) => {
-                return Ok(match half {
-                    LaneHalf::Low => lo,
-                    LaneHalf::High => hi,
-                });
+        value: Value,
+    ) -> EvalResult<[Option<ExprId>; 2]> {
+        match value {
+            Value::Pair(low, high) => Ok([Some(low), Some(high)]),
+            Value::Scalar(value) => {
+                let Some(bits) = self.arena.as_int_const(value) else {
+                    return Ok([Some(value), None]);
+                };
+
+                let low = self.arena.int(bits & 0xffff);
+                let high = self.arena.int((bits >> 16) & 0xffff);
+                Ok([Some(low), Some(high)])
             }
-            Value::Scalar(e) => e,
-            Value::Quad(..) => {
-                return Err(EvalError::ValueKindMismatch {
-                    thread: t,
-                    pc,
-                    what: "shf operand holds a packed byte quad",
-                });
-            }
-            Value::Mbarrier(_) => {
-                return Err(EvalError::ValueKindMismatch {
-                    thread: t,
-                    pc,
-                    what: "mbarrier handle used as a shf operand",
-                });
-            }
-        };
-        match (self.arena.as_int_const(e), half) {
-            (Some(c), LaneHalf::Low) => Ok(self.arena.int(c & LANE_MASK)),
-            (Some(c), LaneHalf::High) => Ok(self.arena.int((c >> LANE_BITS) & LANE_MASK)),
-            (None, LaneHalf::Low) => Ok(e),
-            (None, LaneHalf::High) => Err(EvalError::Unsupported {
+            Value::Quad(..) => Err(EvalError::ValueKindMismatch {
+                thread: t,
                 pc,
-                what: "shf reading the high 16-bit lane of a symbolic 32-bit operand".to_string(),
+                what: "shf operand holds a packed byte quad",
+            }),
+            Value::Mbarrier(_) => Err(EvalError::ValueKindMismatch {
+                thread: t,
+                pc,
+                what: "mbarrier handle used as a shf operand",
             }),
         }
     }
@@ -1146,28 +1129,44 @@ impl<'p> Interpreter<'p> {
         };
 
         let amount = self.concrete_operand(t, pc, src_b, "packed quad shift amount")?;
-        let unsupported = || EvalError::Unsupported {
-            pc,
-            what: format!(
-                "packed quad shifted by other than a logical 16, 32 or 48 ({op:?} by {amount} on {ty:?})"
-            ),
+        let Some([a, b, c, d]) = packed_shift(op, ty, amount, [l0, l1, l2, l3], self.arena.int(0))
+        else {
+            return Err(EvalError::Unsupported {
+                pc,
+                what: format!(
+                    "packed quad shifted by other than a logical 16, 32 or 48 ({op:?} by {amount} on {ty:?})"
+                ),
+            });
         };
-        if ty.is_signed_int() {
-            return Err(unsupported());
-        }
 
-        // Lane 0 is the lowest: a right shift moves the lanes down, a left shift up.
-        let zero = self.arena.int(0);
-        let shifted = match (op, amount) {
-            (BinOp::Shr, 16) => Value::Quad(l1, l2, l3, zero),
-            (BinOp::Shr, 32) => Value::Quad(l2, l3, zero, zero),
-            (BinOp::Shr, 48) => Value::Quad(l3, zero, zero, zero),
-            (BinOp::Shl, 16) => Value::Quad(zero, l0, l1, l2),
-            (BinOp::Shl, 32) => Value::Quad(zero, zero, l0, l1),
-            (BinOp::Shl, 48) => Value::Quad(zero, zero, zero, l0),
-            _ => return Err(unsupported()),
-        };
-        Ok(Some(shifted))
+        Ok(Some(Value::Quad(a, b, c, d)))
+    }
+}
+
+fn packed_shift<const N: usize>(
+    op: BinOp,
+    ty: ScalarType,
+    bits: i64,
+    values: [ExprId; N],
+    zero: ExprId,
+) -> Option<[ExprId; N]> {
+    let bits = usize::try_from(bits).ok()?;
+    let width = ty.bits() as usize;
+    let lane_bits = match (width, N) {
+        (32, 2) | (64, 4) => 16,
+        (64, 2) => 32,
+        _ => return None,
+    };
+
+    if ty.is_signed_int() || bits == 0 || bits >= width || !bits.is_multiple_of(lane_bits) {
+        return None;
+    }
+
+    let count = bits / lane_bits;
+    match op {
+        BinOp::Shl => Some(permute::shift_left(values, count, zero)),
+        BinOp::Shr => Some(permute::shift_right(values, count, zero)),
+        _ => None,
     }
 }
 
@@ -1220,4 +1219,28 @@ pub(in crate::eval) fn wide_type(ty: ScalarType) -> Type {
         Signedness::Unsigned
     };
     Type::Int(signedness, Width(2 * ty.bits().min(64) as u16))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_shifts_require_whole_lanes_and_a_logical_shift_within_the_word() {
+        let mut arena = ExprArena::new();
+        let [a, b, c, d] = std::array::from_fn(|_| arena.symbol());
+
+        let z = arena.int(0);
+        let lanes = [a, b, c, d];
+        let quad = |op, bits| packed_shift(op, ScalarType::B64, bits, lanes, z);
+
+        for (bits, left, right) in [
+            (16, [z, a, b, c], [b, c, d, z]),
+            (32, [z, z, a, b], [c, d, z, z]),
+            (48, [z, z, z, a], [d, z, z, z]),
+        ] {
+            assert_eq!(quad(BinOp::Shl, bits), Some(left));
+            assert_eq!(quad(BinOp::Shr, bits), Some(right));
+        }
+    }
 }

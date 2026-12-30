@@ -1,12 +1,14 @@
-//! Integer arithmetic on an f32's bits, read as the reals it computes: libdevice's `logf`
-//! splits `v` into `k = floor(log2(v / c))` (`(bits(v) - bits(c)) & 0xff800000`) and `v *
-//! 2^-k`, and its accurate `expf` builds `2^n` by shifting a magic-number-rounded integer into
-//! the exponent field.
+//! Bit fields of BF16 and f32 values. Libdevice's `logf` splits an f32 into
+//! `k = floor(log2(v / c))` and `v * 2^-k`. Its accurate `expf` builds `2^n`
+//! by shifting a magic-number-rounded integer into the exponent field.
 
 use crate::symbolic_full::{ExprArena, ExprId, ExprNode, Signedness, Type, Width};
 
 use super::clamp::is_clamped_to_unit_interval;
 use super::is_float_value;
+
+const BITS16: Type = Type::Bits(Width(16));
+const BF16_EXPONENT: u16 = 0x7f80;
 
 const EXPONENT_MASK: u32 = 0xff80_0000;
 const MANTISSA_UNIT: i64 = 1 << 23;
@@ -17,6 +19,50 @@ const EXPONENT_BIAS: f64 = 127.0;
 const MAX_NORMAL_EXPONENT: f64 = 254.0;
 const F32: Type = Type::Float(Width(32));
 const I32: Type = Type::Int(Signedness::Signed, Width(32));
+
+pub fn bf16_field(arena: &mut ExprArena, half: ExprId, mask: u16) -> ExprId {
+    let mask = arena.int(i64::from(mask));
+    arena.bit_and(BITS16, half, mask)
+}
+
+fn bf16_field_mask(arena: &ExprArena, field: ExprId) -> Option<u16> {
+    let ExprNode::BitAnd(_, mask) = *arena.node(field) else {
+        return None;
+    };
+    if arena.ty(field) != Some(BITS16) {
+        return None;
+    }
+
+    u16::try_from(arena.as_int_const(mask)?).ok()
+}
+
+/// The caller must know that a 16-bit AND here masks a finite BF16 value.
+/// Only infinities and NaNs have an all-ones exponent.
+pub fn compare_bf16_field(
+    arena: &mut ExprArena,
+    equal: bool,
+    a: ExprId,
+    b: ExprId,
+) -> Option<ExprId> {
+    let operands = |field, other| {
+        let mask = bf16_field_mask(arena, field)?;
+        let constant = arena.as_int_const(other)?;
+        Some((field, mask, constant))
+    };
+
+    let (field, mask, constant) = operands(a, b).or_else(|| operands(b, a))?;
+
+    if mask == BF16_EXPONENT && constant == i64::from(BF16_EXPONENT) {
+        return Some(arena.bool_val(!equal));
+    }
+
+    let constant = arena.int(constant);
+    Some(if equal {
+        arena.eq(BITS16, field, constant)
+    } else {
+        arena.ne(BITS16, field, constant)
+    })
+}
 
 /// `(v - bits(c)) & 0xff800000` in a 32-bit `and` of type `ty`, for a float `v`: its exponent
 /// field `k * 2^23` below `c`, typed i32.

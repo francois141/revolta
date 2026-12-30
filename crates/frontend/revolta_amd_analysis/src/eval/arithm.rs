@@ -4,7 +4,7 @@
 use std::num::NonZeroI64;
 
 use revolta_expr::arithmetic::encoding::{F8Format, FloatFormat};
-use revolta_expr::arithmetic::{compare, convert, exponent, lut, select};
+use revolta_expr::arithmetic::{compare, convert, exponent, float_fields, lut, select};
 use revolta_expr::symbolic_full::{
     self, ExprArena, ExprId, ExprNode, IntegerRounding, Real, Type, Width,
 };
@@ -25,7 +25,6 @@ const U32: Type = Type::Int(symbolic_full::Signedness::Unsigned, Width(32));
 const I32: Type = Type::Int(symbolic_full::Signedness::Signed, Width(32));
 use super::wave::{WaveRegisters, apply_modifiers, as_f32, concrete_word};
 use super::word::Word;
-use super::word::compare_bf16_field;
 use super::word_select::{distribute, is_word, select_words};
 
 enum OperandType {
@@ -1026,16 +1025,18 @@ fn compare(
     a: ExprId,
     b: ExprId,
 ) -> Result<ExprId, EvalError> {
-    if matches!(op, CmpOp::EqU32 | CmpOp::NeU32)
-        && let Some(predicate) = compare_bf16_field(arena, op == CmpOp::EqU32, a, b)
-    {
-        return Ok(predicate);
+    if matches!(op, CmpOp::EqU32 | CmpOp::NeU32) {
+        let is_equality = op == CmpOp::EqU32;
+
+        if let Some(predicate) = float_fields::compare_bf16_field(arena, is_equality, a, b) {
+            return Ok(predicate);
+        }
+
+        if let Some(predicate) = compare_real_words(arena, is_equality, a, b) {
+            return Ok(predicate);
+        }
     }
-    if matches!(op, CmpOp::EqU32 | CmpOp::NeU32)
-        && let Some(predicate) = compare_real_words(arena, op == CmpOp::EqU32, a, b)
-    {
-        return Ok(predicate);
-    }
+
     let words = |arena: &ExprArena| match (concrete_word(arena, a), concrete_word(arena, b)) {
         (Some(a), Some(b)) => Ok((a, b)),
         _ => Err(EvalError::SymbolicWord { lane }),

@@ -8,6 +8,7 @@ pub mod encoding;
 pub mod exponent;
 pub mod float_fields;
 pub mod lut;
+pub mod packed;
 pub mod permute;
 pub mod select;
 pub mod sign;

@@ -1,5 +1,27 @@
 use crate::symbolic_full::ExprId;
 
+/// Lane 0 is the least significant, so a left shift moves values to higher indices.
+pub fn shift_left<const N: usize>(values: [ExprId; N], count: usize, zero: ExprId) -> [ExprId; N] {
+    let mut shifted = [zero; N];
+    if count < N {
+        shifted[count..].copy_from_slice(&values[..N - count]);
+    }
+    shifted
+}
+
+pub fn shift_right<const N: usize>(values: [ExprId; N], count: usize, zero: ExprId) -> [ExprId; N] {
+    let mut shifted = [zero; N];
+    if count < N {
+        shifted[..N - count].copy_from_slice(&values[count..]);
+    }
+    shifted
+}
+
+/// A 16-bit funnel shift in either direction keeps the middle halves of `high:low`.
+pub fn funnel_shift_16<T: Copy>([low_word, high_word]: [[T; 2]; 2]) -> [T; 2] {
+    [low_word[1], high_word[0]]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnavailableByte(pub u8);
 
