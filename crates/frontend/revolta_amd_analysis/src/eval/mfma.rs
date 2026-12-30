@@ -3,10 +3,12 @@
 
 use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 
-use crate::ir::{LaneReg, LaneRegs, MfmaSrcC};
+use crate::F8Format;
+use crate::ir::{LaneReg, LaneRegs, MfmaSrcC, Vgpr};
 
 use super::EvalError;
-use super::wave::{WaveRegisters, as_f32, f32_from_bits};
+use super::wave::{WaveRegisters, as_f32, concrete_word, f32_from_bits};
+use super::word::Word;
 
 /// `v_mfma_f32_16x16x4_f32`:
 /// D[i][j] = C[i][j] + sum_k A[i][k] * B[k][j].
@@ -190,16 +192,88 @@ pub(super) fn execute_mfma_16x16x32_bf16(
     src_b: LaneRegs<4>,
     src_c: MfmaSrcC,
 ) -> Result<(), EvalError> {
+    let a = read_bf16_wave(arena, registers, src_a, 64)?;
+    let b = read_bf16_wave(arena, registers, src_b, 64)?;
+
+    mfma_16x16(arena, registers, dst, &a, &b, src_c)
+}
+
+pub(super) fn execute_mfma_scale_16x16x128_fp8(
+    arena: &mut ExprArena,
+    registers: &mut WaveRegisters,
+    dst: LaneRegs<4>,
+    src_a: [Vgpr; 8],
+    src_b: [Vgpr; 8],
+    src_c: MfmaSrcC,
+    scales: [Vgpr; 2],
+) -> Result<(), EvalError> {
+    ensure_scale_1(arena, registers, scales)?;
+
+    let a = read_fp8_wave(registers, src_a)?;
+    let b = read_fp8_wave(registers, src_b)?;
+
+    mfma_16x16(arena, registers, dst, &a, &b, src_c)
+}
+
+fn ensure_scale_1(
+    arena: &ExprArena,
+    registers: &WaveRegisters,
+    scales: [Vgpr; 2],
+) -> Result<(), EvalError> {
+    const E8M0_ONE: u32 = 127;
+
+    for lane in 0..64 {
+        for reg in scales {
+            let scale = registers.read_vgpr(arena, lane, reg)?;
+            let scale_byte = concrete_word(arena, scale).map(|bits| bits & 0xff);
+
+            if scale_byte != Some(E8M0_ONE) {
+                todo!("Implement support for other scales");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn read_fp8_wave(
+    registers: &WaveRegisters,
+    regs: [Vgpr; 8],
+) -> Result<Vec<[ExprId; 32]>, EvalError> {
+    (0..64)
+        .map(|lane| read_fp8_lane(registers, lane, regs))
+        .collect()
+}
+
+fn read_fp8_lane(
+    registers: &WaveRegisters,
+    lane: usize,
+    regs: [Vgpr; 8],
+) -> Result<[ExprId; 32], EvalError> {
+    let mut lane_values = Vec::with_capacity(32);
+
+    for reg in regs {
+        match registers.read_vgpr_word(lane, reg)? {
+            Word::Fp8 { format, values } if format == F8Format::E4m3 => lane_values.extend(values),
+            _ => return Err(EvalError::UnsupportedInstruction),
+        }
+    }
+
+    Ok(lane_values.try_into().expect("8 registers of 4 FP8 values"))
+}
+
+fn mfma_16x16<const PER_LANE: usize>(
+    arena: &mut ExprArena,
+    registers: &mut WaveRegisters,
+    dst: LaneRegs<4>,
+    a: &[[ExprId; PER_LANE]],
+    b: &[[ExprId; PER_LANE]],
+    src_c: MfmaSrcC,
+) -> Result<(), EvalError> {
     const N: usize = 16;
-    const K: usize = 32;
     const LANES: usize = 64;
-    const K_PER_LANE: usize = 8;
 
-    let operand_location = |x: usize, k: usize| (x + N * (k / K_PER_LANE), k % K_PER_LANE);
     let accumulator_location = |i: usize, j: usize| (N * (i / 4) + j, i % 4);
-
-    let a = read_bf16_wave(arena, registers, src_a, LANES)?;
-    let b = read_bf16_wave(arena, registers, src_b, LANES)?;
     let c = match src_c {
         MfmaSrcC::Regs(regs) => regs
             .regs()
@@ -212,28 +286,21 @@ pub(super) fn execute_mfma_16x16x32_bf16(
         }
     };
 
-    let mut results = Vec::with_capacity(N * N);
+    let dst_regs = dst.regs();
     for i in 0..N {
         for j in 0..N {
             let (lane, reg) = accumulator_location(i, j);
             let mut sum = c[reg][lane];
-            for k in 0..K {
-                let (a_lane, a_element) = operand_location(i, k);
-                let (b_lane, b_element) = operand_location(j, k);
-                sum = arena.fma(
-                    Type::Float(Width(32)),
-                    a[a_lane][a_element],
-                    b[b_lane][b_element],
-                    sum,
-                );
-            }
-            results.push((lane, reg, sum));
-        }
-    }
 
-    let dst_regs = dst.regs();
-    for (lane, reg, value) in results {
-        registers.write_lane_reg(lane, dst_regs[reg], value)?;
+            // Both matrices use the same K permutation within a wave.
+            for base in (0..LANES).step_by(N) {
+                for (&x, &y) in a[base + i].iter().zip(&b[base + j]) {
+                    sum = arena.fma(Type::Float(Width(32)), x, y, sum);
+                }
+            }
+
+            registers.write_lane_reg(lane, dst_regs[reg], sum)?;
+        }
     }
     Ok(())
 }
