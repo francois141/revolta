@@ -1,6 +1,63 @@
 use revolta_expr::arithmetic::encoding::{self, FloatFormat};
-use revolta_expr::arithmetic::{lut, select};
-use revolta_expr::symbolic_full::{ExprArena, ExprNode, Real, Type, Width};
+use revolta_expr::arithmetic::{lut, permute, select};
+use revolta_expr::symbolic_full::{ExprArena, ExprNode, PrmtSelector, Real, Type, Width};
+
+#[test]
+fn packed_bytes_use_the_same_order_for_ptx_and_amd() {
+    let mut arena = ExprArena::new();
+    let [a, b, c, d, e, f, g, h] = std::array::from_fn(|_| arena.symbol());
+    let words = [[a, b, c, d].map(Some), [e, f, g, h].map(Some)];
+    let ptx = PrmtSelector(0x6341).bytes().map(|source| source.index());
+    let amd = 0x0603_0401_u32.to_le_bytes();
+
+    assert_eq!(ptx, amd);
+    assert_eq!(permute::bytes(words, ptx), Ok([b, e, d, g]));
+    assert_eq!(permute::bytes(words, [0, 0, 7, 7]), Ok([a, a, h, h]));
+    assert_eq!(
+        permute::bytes(words, [1, 4, 3, 8]),
+        Err(permute::UnavailableByte(8))
+    );
+}
+
+#[test]
+fn packed_bytes_require_only_the_selected_lanes() {
+    let mut arena = ExprArena::new();
+    let [a, b] = std::array::from_fn(|_| arena.symbol());
+    let words = [a, b].map(|value| [Some(value), None, None, None]);
+
+    assert_eq!(permute::bytes(words, [0, 4, 4, 0]), Ok([a, b, b, a]));
+    assert_eq!(
+        permute::bytes(words, [0, 4, 5, 0]),
+        Err(permute::UnavailableByte(5))
+    );
+}
+
+#[test]
+fn packed_halves_require_two_aligned_bytes_in_order() {
+    let mut arena = ExprArena::new();
+    let [a, b, c, d] = std::array::from_fn(|_| arena.symbol());
+    let words = [[a, b].map(Some), [c, d].map(Some)];
+
+    assert_eq!(permute::halves(words, [0, 1, 4, 5]), Some([a, c]));
+    assert_eq!(permute::halves(words, [6, 7, 2, 3]), Some([d, b]));
+    assert_eq!(permute::halves(words, [1, 2, 4, 5]), None);
+    assert_eq!(permute::halves(words, [0, 1, 5, 4]), None);
+    assert_eq!(permute::halves(words, [0, 1, 8, 9]), None);
+}
+
+#[test]
+fn packed_halves_require_only_the_selected_halves() {
+    let mut arena = ExprArena::new();
+    let [a, b] = std::array::from_fn(|_| arena.symbol());
+    let words = [[None, Some(a)], [None, Some(b)]];
+    let ptx = PrmtSelector(0x7632).bytes().map(|source| source.index());
+    let amd = 0x0706_0302_u32.to_le_bytes();
+
+    assert_eq!(ptx, amd);
+    assert_eq!(permute::halves(words, amd), Some([a, b]));
+    assert_eq!(permute::halves(words, [0, 1, 6, 7]), None);
+    assert_eq!(permute::halves(words, [2, 3, 4, 5]), None);
+}
 
 // Test narrow-format bit layouts (`F16`, `Bf16`, `E4m3` without infinity, `E5m2` matching `F16`'s
 // upper byte) and verify `encode` inverts decoding while rejecting inexact values.

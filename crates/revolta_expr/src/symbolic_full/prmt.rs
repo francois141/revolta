@@ -33,6 +33,16 @@ pub struct SourceByte {
     pub(crate) take: ByteTake,
 }
 
+impl SourceByte {
+    pub fn index(self) -> u8 {
+        self.operand.of(0, 4) + self.byte as u8
+    }
+
+    pub fn is_sign(self) -> bool {
+        self.take == ByteTake::Sign
+    }
+}
+
 /// A `prmt` selector. A nibble's bits 0 and 1 are the source byte, its bit 2 the operand (`b`
 /// when set) and its bit 3 the sign fill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

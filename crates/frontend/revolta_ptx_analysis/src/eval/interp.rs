@@ -41,7 +41,7 @@ use crate::ir::{
     Operand, TensormapFence,
 };
 use revolta_common::logging::{info, warn};
-use revolta_expr::arithmetic::{lut, select};
+use revolta_expr::arithmetic::{lut, permute, select};
 use revolta_expr::symbolic_full::{
     ExprArena, ExprId, ExprNode, PrmtSelector, Real, StringId, Type, Width,
 };
@@ -982,25 +982,20 @@ impl<'p> Interpreter<'p> {
                 let src_b = self.operand_value(t, pc, src_b)?;
                 let (src_a, src_b) = (as_scalar(self, src_a), as_scalar(self, src_b));
                 let source_bytes = PrmtSelector(selector).bytes();
+                let indices = source_bytes.map(|from| from.index());
                 let reads_past_byte_0 = source_bytes.iter().any(|from| from.byte != 0);
 
                 if let (Value::Pair(a_lo, a_hi), Value::Pair(b_lo, b_hi)) = (src_a, src_b) {
-                    // Exact only when each result half takes one source half whole
-                    // (Triton's `0x5410`/`0x7632` f16 interleave).
-                    let select = |byte_pair: u16| match byte_pair {
-                        0x10 => Ok(a_lo),
-                        0x32 => Ok(a_hi),
-                        0x54 => Ok(b_lo),
-                        0x76 => Ok(b_hi),
-                        _ => Err(EvalError::Unsupported {
+                    let words = [[a_lo, a_hi].map(Some), [b_lo, b_hi].map(Some)];
+                    let [low, high] = permute::halves(words, indices)
+                        .filter(|_| !source_bytes.iter().any(|from| from.is_sign()))
+                        .ok_or_else(|| EvalError::Unsupported {
                             pc,
                             what: format!(
                                 "prmt selector {selector:#06x} splits a packed pair's 16-bit half"
                             ),
-                        }),
-                    };
-                    let pair = Value::Pair(select(selector & 0xff)?, select(selector >> 8)?);
-                    self.write_reg(t, *dst, pair);
+                        })?;
+                    self.write_reg(t, *dst, Value::Pair(low, high));
                 } else if let (Value::Scalar(a), Value::Scalar(b)) = (src_a, src_b)
                     && reads_past_byte_0
                 {
@@ -1042,28 +1037,23 @@ impl<'p> Interpreter<'p> {
                             what: "mbarrier handle used as a prmt source",
                         }),
                     };
-                    let a = lanes(self, src_a)?;
-                    let b = lanes(self, src_b)?;
-                    let select_byte = |this: &mut Self, nibble: u16| -> EvalResult<ExprId> {
-                        let source = if nibble & 7 < 4 { &a } else { &b };
-                        let byte = source[(nibble & 3) as usize].ok_or(EvalError::Unsupported {
+                    let words = [lanes(self, src_a)?, lanes(self, src_b)?];
+                    let mut bytes = permute::bytes(words, indices).map_err(
+                        |permute::UnavailableByte(index)| EvalError::Unsupported {
                             pc,
                             what: format!(
-                                "prmt selector {selector:#06x}: byte {} is unavailable from a scalar \
-                                 FP8 input",
-                                nibble & 7
+                                "prmt selector {selector:#06x}: byte {index} is unavailable from a scalar \
+                                 FP8 input"
                             ),
-                        })?;
-                        Ok(if nibble & 8 == 0 {
-                            byte
-                        } else {
-                            this.arena.neg(Type::Float(Width(8)), byte)
-                        })
-                    };
-                    let b0 = select_byte(self, selector & 0xf)?;
-                    let b1 = select_byte(self, (selector >> 4) & 0xf)?;
-                    let b2 = select_byte(self, (selector >> 8) & 0xf)?;
-                    let b3 = select_byte(self, (selector >> 12) & 0xf)?;
+                        },
+                    )?;
+
+                    for (byte, source) in bytes.iter_mut().zip(source_bytes) {
+                        if source.is_sign() {
+                            *byte = self.arena.neg(Type::Float(Width(8)), *byte);
+                        }
+                    }
+                    let [b0, b1, b2, b3] = bytes;
                     self.write_reg(t, *dst, Value::Quad(b0, b1, b2, b3));
                 }
             }

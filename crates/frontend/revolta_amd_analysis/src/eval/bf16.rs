@@ -3,9 +3,10 @@
 //! out as an f32, and SDWA's half-word sources. Each half stays the real it encodes; an
 //! instruction these do not cover is left to the ordinary evaluation.
 
-use revolta_expr::arithmetic::select;
+use revolta_expr::arithmetic::{permute, select};
 use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
 
+use crate::F8Format;
 use crate::ir::{
     BinOp, HalfExtension, LaneMask, LoweredInstr, ModifiedSrc, SdwaOp, Src0, TernaryOp, UnaryOp,
     Vgpr, Vop3Src, WordHalf,
@@ -17,6 +18,7 @@ use super::wave::{WaveRegisters, concrete_word, same_value};
 use super::word::{Word, bf16_field, bf16_from_bits, is_zero_half};
 
 const BF16: Type = Type::Float(Width(16));
+const PACK_TRUNCATED_BF16: [u8; 4] = [2, 3, 6, 7];
 
 /// One lane of an instruction that moves or selects a word holding two bf16 halves, or takes one
 /// half out as an f32. `None` leaves the instruction to the ordinary evaluation.
@@ -68,11 +70,31 @@ pub(super) fn execute_bf16_pair_lane(
             dst,
             srcs: [high_src, low_src, selector],
         } => {
-            let selector = concrete_src(arena, registers, lane, selector)?;
-            let word = pack_truncated(arena, registers, lane, selector, [low_src, high_src])
-                .or_else(|| {
-                    permute_halves(arena, registers, lane, selector, [low_src, high_src])
-                })?;
+            let indices = concrete_src(arena, registers, lane, selector)?.to_le_bytes();
+            let word = match source_word(arena, registers, lane, low_src)? {
+                Word::Fp8 {
+                    format,
+                    values: low,
+                } => {
+                    let high = fp8_values(registers, lane, high_src, format)?;
+                    let words = [low.map(Some), high.map(Some)];
+                    let values = permute::bytes(words, indices).ok()?;
+                    Word::Fp8 { format, values }
+                }
+                Word::Bf16 { .. } | Word::Value(_) => {
+                    let sources = [low_src, high_src];
+                    let words = match halves_of(arena, registers, lane, sources) {
+                        Some(pairs) => pairs.map(|pair| pair.map(Some)),
+                        None if indices == PACK_TRUNCATED_BF16 => {
+                            sources.map(|src| [None, truncated_bf16(arena, registers, lane, src)])
+                        }
+                        None => return None,
+                    };
+
+                    let [low, high] = permute::halves(words, indices)?;
+                    Word::Bf16 { low, high }
+                }
+            };
             Some(registers.write_vgpr_word(lane, dst, word))
         }
         // `v_bfe_{u,i}32 dst, vN, 0 or 16, 16` takes one bf16 half to the low half; above it go
@@ -357,51 +379,28 @@ pub(super) fn execute_sdwa_lane(
     }
 }
 
-/// `v_perm_b32 dst, a, b, 0x07060302` packs the high halves of `b` and `a`, the bf16 pair of
-/// two f32 words truncated, which this model packs exactly as `v_cvt_pk_bf16_f32` does.
-fn pack_truncated(
-    arena: &mut ExprArena,
+fn fp8_values(
     registers: &WaveRegisters,
     lane: usize,
-    selector: u32,
-    [low_src, high_src]: [ModifiedSrc; 2],
-) -> Option<Word> {
-    if selector != 0x0706_0302 {
-        return None;
+    src: ModifiedSrc,
+    expected: F8Format,
+) -> Option<[ExprId; 4]> {
+    match registers.read_vgpr_word(lane, plain_vgpr(src)?).ok()? {
+        Word::Fp8 { format, values } if format == expected => Some(values),
+        _ => None,
     }
-    let high_of = |arena: &mut ExprArena, src: ModifiedSrc| -> Option<ExprId> {
-        match registers.read_vgpr_word(lane, plain_vgpr(src)?).ok()? {
-            Word::Value(value) if concrete_word(arena, value).is_some() => None,
-            word => high_half(arena, word),
-        }
-    };
-    Some(Word::Bf16 {
-        low: high_of(arena, low_src)?,
-        high: high_of(arena, high_src)?,
-    })
 }
 
-/// `v_perm_b32` whose selector picks each result half as a whole, aligned half of `a:b`:
-/// selector bytes `2k, 2k + 1` give half `k` of `b`'s low, `b`'s high, `a`'s low, `a`'s high.
-fn permute_halves(
+fn truncated_bf16(
     arena: &mut ExprArena,
     registers: &WaveRegisters,
     lane: usize,
-    selector: u32,
-    srcs: [ModifiedSrc; 2],
-) -> Option<Word> {
-    let [[b_low, b_high], [a_low, a_high]] = halves_of(arena, registers, lane, srcs)?;
-    let halves = [b_low, b_high, a_low, a_high];
-    let pick = |result_half: u32| {
-        let low_byte = (selector >> (16 * result_half)) & 0xff;
-        let high_byte = (selector >> (16 * result_half + 8)) & 0xff;
-        (low_byte.is_multiple_of(2) && high_byte == low_byte + 1 && high_byte <= 7)
-            .then(|| halves[low_byte as usize / 2])
-    };
-    Some(Word::Bf16 {
-        low: pick(0)?,
-        high: pick(1)?,
-    })
+    src: ModifiedSrc,
+) -> Option<ExprId> {
+    match registers.read_vgpr_word(lane, plain_vgpr(src)?).ok()? {
+        Word::Value(value) if concrete_word(arena, value).is_some() => None,
+        word => high_half(arena, word),
+    }
 }
 
 /// The OR of words each of whose halves is zero in all but at most one of them, as packing
