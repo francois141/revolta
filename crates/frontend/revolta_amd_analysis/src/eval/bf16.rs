@@ -224,6 +224,32 @@ pub(super) fn execute_bf16_pair_lane(
             let word = or_halves(arena, registers, lane, &srcs)?;
             Some(registers.write_vgpr_word(lane, dst, word))
         }
+        LoweredInstr::TernaryOp {
+            op: TernaryOp::LShlOr32,
+            dst,
+            srcs: [shifted, shift, base],
+        } => {
+            let word = match registers.read_vgpr_word(lane, plain_vgpr(base)?).ok()? {
+                Word::Fp8 {
+                    format,
+                    values: base,
+                } => {
+                    let insert = fp8_values(registers, lane, shifted, format)?;
+                    let shift = concrete_src(arena, registers, lane, shift)?;
+                    let values = shift_or_bytes(arena, base, insert, shift)?;
+                    Word::Fp8 { format, values }
+                }
+                Word::Bf16 { low, high } if is_inline(shift, 16) && is_zero_half(arena, high) => {
+                    let [shifted_low, _] = bf16_pair(registers, lane, shifted)?;
+                    Word::Bf16 {
+                        low,
+                        high: shifted_low,
+                    }
+                }
+                Word::Bf16 { .. } | Word::Value(_) => return None,
+            };
+            Some(registers.write_vgpr_word(lane, dst, word))
+        }
         // `v_lshrrev_b32 dst, 16, vN` moves the high half down, zeroing the high half.
         LoweredInstr::BinOp {
             op: BinOp::LShrRev32,
@@ -389,6 +415,27 @@ fn fp8_values(
         Word::Fp8 { format, values } if format == expected => Some(values),
         _ => None,
     }
+}
+
+fn shift_or_bytes(
+    arena: &ExprArena,
+    mut base: [ExprId; 4],
+    insert: [ExprId; 4],
+    shift: u32,
+) -> Option<[ExprId; 4]> {
+    let bits = shift & 31;
+    if !bits.is_multiple_of(8) {
+        return None;
+    }
+
+    for (dst, src) in base.iter_mut().skip((bits / 8) as usize).zip(insert) {
+        if is_zero_half(arena, *dst) {
+            *dst = src;
+        } else if !is_zero_half(arena, src) {
+            return None;
+        }
+    }
+    Some(base)
 }
 
 fn truncated_bf16(
@@ -597,4 +644,29 @@ fn select_half(arena: &mut ExprArena, condition: ExprId, a: ExprId, b: ExprId) -
     }
     select::ordered_arms(arena, BF16, condition, b, a)
         .unwrap_or_else(|| arena.select(BF16, condition, b, a))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use revolta_expr::symbolic_full::Real;
+
+    #[test]
+    fn fp8_shift_or_only_packs_non_overlapping_whole_bytes() {
+        let mut arena = ExprArena::new();
+        let [a, b, c, d] = std::array::from_fn(|_| arena.symbol());
+        let zero = arena.real(Real::zero());
+        let base = [a, b, zero, zero];
+        let insert = [c, d, zero, zero];
+
+        assert_eq!(shift_or_bytes(&arena, base, insert, 16), Some([a, b, c, d]));
+        assert_eq!(
+            shift_or_bytes(&arena, base, insert, 24),
+            Some([a, b, zero, c])
+        );
+
+        // An 8-bit shift puts `c` over `b`, and neither byte is known to be zero.
+        assert_eq!(shift_or_bytes(&arena, base, insert, 8), None);
+        assert_eq!(shift_or_bytes(&arena, base, insert, 15), None);
+    }
 }
