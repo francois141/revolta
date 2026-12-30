@@ -976,6 +976,15 @@ fn lower_as_written(
                 src_c: mfma_src_c16(dst, src_c)?,
             })
         }
+        ("v_mfma_f32_32x32x64_f8f6f4", [dst, a, b, c]) => {
+            let dst = lane_regs(dst).ok_or("expected sixteen aligned destination registers")?;
+            Ok(Mfma32x32x64Fp8 {
+                dst,
+                src_a: vgprs(a).ok_or("expected eight aligned FP8 A registers")?,
+                src_b: vgprs(b).ok_or("expected eight aligned FP8 B registers")?,
+                src_c: mfma_src_c16(dst, c)?,
+            })
+        }
         ("v_mfma_scale_f32_16x16x128_f8f6f4", [dst, a, b, c, scale_a, scale_b]) => {
             let dst = lane_regs(dst).ok_or("expected four aligned destination registers")?;
             Ok(MfmaScale16x16x128Fp8 {
@@ -1326,6 +1335,7 @@ fn lower_as_written(
             | "v_mfma_f32_16x16x4_f32"
             | "v_mfma_f32_32x32x16_f16"
             | "v_mfma_f32_32x32x16_bf16"
+            | "v_mfma_f32_32x32x64_f8f6f4"
             | "v_mfma_f32_16x16x32_bf16"
             | "v_cvt_pk_bf16_f32"
             | "v_permlane32_swap_b32_e32"

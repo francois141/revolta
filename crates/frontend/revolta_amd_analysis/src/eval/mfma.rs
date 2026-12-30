@@ -124,13 +124,38 @@ pub(super) fn execute_mfma_32x32x16(
     src_b: LaneRegs<4>,
     src_c: MfmaSrcC<16>,
 ) -> Result<(), EvalError> {
-    const N: usize = 32;
-    const K: usize = 16;
-    const LANES: usize = 64;
-    // Each lane holds eight consecutive K elements, two per register.
-    const K_PER_LANE: usize = 8;
+    let a = read_half_wave(arena, registers, src_a, format)?;
+    let b = read_half_wave(arena, registers, src_b, format)?;
 
-    // Lane and element index holding A[x][k] or B[k][x].
+    mfma_32x32(arena, registers, dst, &a, &b, src_c)
+}
+
+pub(super) fn execute_mfma_32x32x64_fp8(
+    arena: &mut ExprArena,
+    registers: &mut WaveRegisters,
+    dst: LaneRegs<16>,
+    src_a: [Vgpr; 8],
+    src_b: [Vgpr; 8],
+    src_c: MfmaSrcC<16>,
+) -> Result<(), EvalError> {
+    let a = read_fp8_wave(registers, src_a)?;
+    let b = read_fp8_wave(registers, src_b)?;
+
+    mfma_32x32(arena, registers, dst, &a, &b, src_c)
+}
+
+fn mfma_32x32<const K_PER_LANE: usize>(
+    arena: &mut ExprArena,
+    registers: &mut WaveRegisters,
+    dst: LaneRegs<16>,
+    a: &[[ExprId; K_PER_LANE]],
+    b: &[[ExprId; K_PER_LANE]],
+    src_c: MfmaSrcC<16>,
+) -> Result<(), EvalError> {
+    const N: usize = 32;
+    const LANES: usize = 64;
+
+    // Both operands use the same K permutation, so we can pair them in register order.
     let operand_location = |x: usize, k: usize| (x + N * (k / K_PER_LANE), k % K_PER_LANE);
 
     // Lane and accumulator register holding C[i][j] or D[i][j].
@@ -140,8 +165,6 @@ pub(super) fn execute_mfma_32x32x16(
         (lane, reg)
     };
 
-    let a = read_half_wave(arena, registers, src_a, format)?;
-    let b = read_half_wave(arena, registers, src_b, format)?;
     let c = match src_c {
         MfmaSrcC::Regs(regs) => regs
             .regs()
@@ -159,7 +182,7 @@ pub(super) fn execute_mfma_32x32x16(
         for j in 0..N {
             let (lane, reg) = accumulator_location(i, j);
             let mut sum = c[reg][lane];
-            for k in 0..K {
+            for k in 0..(2 * K_PER_LANE) {
                 let (a_lane, a_element) = operand_location(i, k);
                 let (b_lane, b_element) = operand_location(j, k);
                 sum = arena.fma(
