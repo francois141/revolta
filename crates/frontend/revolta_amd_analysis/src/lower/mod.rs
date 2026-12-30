@@ -2,6 +2,7 @@
 
 mod dot;
 mod f16_binary;
+mod f8;
 mod fma_mix;
 
 use std::collections::BTreeMap;
@@ -1027,6 +1028,19 @@ fn lower_as_written(
             src: modified_src(src).ok_or("expected a float source")?,
             half: ir::WordHalf::High,
         }),
+        (opcode, operands) if let Some((form, encoding)) = f8::decode(opcode) => {
+            f8::lower(form, encoding, operands)
+        }
+        ("v_cvt_scalef32_pk_f32_fp8", [dst, src, Operand::InlineFloat(bits)])
+            if *bits == 1.0f32.to_bits() =>
+        {
+            Ok(CvtPkF32F8 {
+                format: F8Format::E4m3,
+                dst: vgprs(dst).ok_or("expected a VGPR pair")?,
+                src: single_vgpr(src)?,
+                half: ir::WordHalf::Low,
+            })
+        }
         ("v_cvt_pkrtz_f16_f32", [dst, a, b]) => Ok(CvtPkRtzF16F32 {
             dst: single_vgpr(dst)?,
             srcs: [single_vgpr(a)?, single_vgpr(b)?],
@@ -1457,7 +1471,7 @@ fn lower_sdwa(op: ir::SdwaOp, operands: &[Operand]) -> Result<LoweredInstr, &'st
     let half = |sel: &SdwaSel| match sel {
         SdwaSel::Word0 => Ok(ir::WordHalf::Low),
         SdwaSel::Word1 => Ok(ir::WordHalf::High),
-        SdwaSel::Dword => Err("expected src0_sel:WORD_0 or WORD_1"),
+        SdwaSel::Byte(_) | SdwaSel::Dword => Err("expected src0_sel:WORD_0 or WORD_1"),
     };
     // An op selecting a half of its second source is the same op with the operands swapped
     // (`v_cndmask` its swapped form), so the IR selects only from its first.

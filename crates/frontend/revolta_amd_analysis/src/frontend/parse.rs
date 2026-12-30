@@ -6,7 +6,9 @@ mod macros;
 
 use std::collections::BTreeMap;
 
-use super::ast::{CachePolicy, Counter, DppSelect, Instruction, Kernel, Operand, RegFile, SdwaSel};
+use super::ast::{
+    CachePolicy, Counter, DppSelect, Instruction, Kernel, Operand, RegFile, SdwaSel, WordByte,
+};
 use crate::inline::{self, is_inline_float};
 
 /// A statement's first word and the rest.
@@ -63,6 +65,10 @@ fn operand(text: &str) -> Option<Operand> {
     ] {
         if let Some(sel) = text.strip_prefix(prefix) {
             let sel = match sel {
+                "BYTE_0" => SdwaSel::Byte(WordByte::B0),
+                "BYTE_1" => SdwaSel::Byte(WordByte::B1),
+                "BYTE_2" => SdwaSel::Byte(WordByte::B2),
+                "BYTE_3" => SdwaSel::Byte(WordByte::B3),
                 "DWORD" => SdwaSel::Dword,
                 "WORD_0" => SdwaSel::Word0,
                 "WORD_1" => SdwaSel::Word1,

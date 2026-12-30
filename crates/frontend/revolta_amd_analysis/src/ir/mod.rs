@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use id_collections::{IdVec, id_type};
 use revolta_expr::arithmetic::encoding::{F8Format, HalfFormat};
 
-pub use crate::frontend::ast::DppSelect;
+pub use crate::frontend::ast::{DppSelect, WordByte};
 
 /// An instruction's position in its kernel body.
 #[id_type]
@@ -824,26 +824,6 @@ pub enum UnaryOp {
     FrexpExpI32F32,
 }
 
-/// A byte of a 32-bit word, from the least significant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WordByte {
-    B0,
-    B1,
-    B2,
-    B3,
-}
-
-impl WordByte {
-    pub fn shift(self) -> u32 {
-        match self {
-            WordByte::B0 => 0,
-            WordByte::B1 => 8,
-            WordByte::B2 => 16,
-            WordByte::B3 => 24,
-        }
-    }
-}
-
 /// What a DPP lane whose source lane is out of range or inactive does: keep its destination,
 /// or read 0 as its first source (`bound_ctrl:1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -943,6 +923,11 @@ pub enum WordHalf {
 }
 
 impl WordHalf {
+    pub(crate) fn bytes(self) -> [WordByte; 2] {
+        use WordByte::{B0, B1, B2, B3};
+        self.select([[B0, B1], [B2, B3]])
+    }
+
     pub(crate) fn select<T>(self, [low, high]: [T; 2]) -> T {
         match self {
             Self::Low => low,
@@ -1412,6 +1397,18 @@ pub enum LoweredInstr {
         src: ModifiedSrc,
         half: WordHalf,
     },
+    CvtF32F8 {
+        format: F8Format,
+        dst: Vgpr,
+        src: Src0,
+        byte: WordByte,
+    },
+    CvtPkF32F8 {
+        format: F8Format,
+        dst: [Vgpr; 2],
+        src: Vgpr,
+        half: WordHalf,
+    },
     CvtPkRtzF16F32 {
         dst: Vgpr,
         srcs: [Vgpr; 2],
@@ -1632,6 +1629,14 @@ impl LoweredInstr {
             Self::F16Binary { op, mode, .. } => op.name(*mode),
             Self::CvtF32F16 { .. } => "v_cvt_f32_f16",
             Self::CvtF16F32 { .. } => "v_cvt_f16_f32",
+            Self::CvtF32F8 { format, .. } => match format {
+                F8Format::E4m3 => "v_cvt_f32_fp8",
+                F8Format::E5m2 => "v_cvt_f32_bf8",
+            },
+            Self::CvtPkF32F8 { format, .. } => match format {
+                F8Format::E4m3 => "v_cvt_pk_f32_fp8",
+                F8Format::E5m2 => "v_cvt_pk_f32_bf8",
+            },
             Self::CvtPkRtzF16F32 { .. } => "v_cvt_pkrtz_f16_f32",
             Self::CvtPkF16F32 { .. } => "v_cvt_pk_f16_f32",
             Self::CvtPkBf16F32 { .. } => "v_cvt_pk_bf16_f32",

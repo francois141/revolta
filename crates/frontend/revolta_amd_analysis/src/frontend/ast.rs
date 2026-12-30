@@ -165,9 +165,34 @@ impl DppSelect {
     }
 }
 
+/// A byte of a 32-bit word, from the least significant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordByte {
+    B0,
+    B1,
+    B2,
+    B3,
+}
+
+impl WordByte {
+    pub(crate) fn select<T>(self, [a, b, c, d]: [T; 4]) -> T {
+        match self {
+            Self::B0 => a,
+            Self::B1 => b,
+            Self::B2 => c,
+            Self::B3 => d,
+        }
+    }
+
+    pub fn shift(self) -> u32 {
+        self.select([0, 8, 16, 24])
+    }
+}
+
 /// The part of a source word an SDWA instruction reads, zero-extended to a word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SdwaSel {
+    Byte(WordByte),
     Dword,
     Word0,
     Word1,

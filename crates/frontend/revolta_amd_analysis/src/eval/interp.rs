@@ -270,6 +270,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::F16Binary { .. }
             | LoweredInstr::CvtF32F16 { .. }
             | LoweredInstr::CvtF16F32 { .. }
+            | LoweredInstr::CvtF32F8 { .. }
+            | LoweredInstr::CvtPkF32F8 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
             | LoweredInstr::CvtPkF16F32 { .. }
             | LoweredInstr::CvtPkBf16F32 { .. }
@@ -579,6 +581,8 @@ impl<'a> Interpreter<'a> {
             | LoweredInstr::FmaMix { .. }
             | LoweredInstr::F16Binary { .. }
             | LoweredInstr::CvtF32F16 { .. }
+            | LoweredInstr::CvtF32F8 { .. }
+            | LoweredInstr::CvtPkF32F8 { .. }
             | LoweredInstr::CvtPkRtzF16F32 { .. }
             | LoweredInstr::CvtPkF16F32 { .. }
             | LoweredInstr::CvtPkBf16F32 { .. }
@@ -839,6 +843,28 @@ impl<'a> Interpreter<'a> {
             LoweredInstr::CvtF32F16 { dst, src, half } => {
                 let value = half.select(registers.f16_pair(&mut self.arena, lane, *src)?);
                 registers.write_vgpr(lane, *dst, value)
+            }
+            LoweredInstr::CvtF32F8 {
+                format,
+                dst,
+                src,
+                byte,
+            } => {
+                let [value] = registers.f8_values(&mut self.arena, lane, *src, *format, [*byte])?;
+                registers.write_vgpr(lane, *dst, value)
+            }
+            LoweredInstr::CvtPkF32F8 {
+                format,
+                dst,
+                src,
+                half,
+            } => {
+                let src = Src0::Vgpr(*src);
+                let [a, b] =
+                    registers.f8_values(&mut self.arena, lane, src, *format, half.bytes())?;
+
+                registers.write_vgpr(lane, dst[0], a)?;
+                registers.write_vgpr(lane, dst[1], b)
             }
             LoweredInstr::CvtPkRtzF16F32 { dst, srcs }
             | LoweredInstr::CvtPkF16F32 { dst, srcs } => {

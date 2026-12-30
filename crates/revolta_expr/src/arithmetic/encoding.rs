@@ -76,7 +76,7 @@ impl FloatFormat {
     }
 
     /// Decode the format's low bits into `f64`, or `None` for NaN.
-    fn decode(self, bits: u64) -> Option<f64> {
+    pub fn decode(self, bits: u64) -> Option<f64> {
         match self {
             FloatFormat::F32 => return non_nan(f64::from(f32::from_bits(bits as u32))),
             FloatFormat::F64 => return non_nan(f64::from_bits(bits)),

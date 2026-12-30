@@ -3,13 +3,13 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use id_collections::id_type;
-use revolta_expr::arithmetic::encoding::{self, FloatFormat};
+use revolta_expr::arithmetic::encoding::{self, F8Format, FloatFormat};
 use revolta_expr::symbolic_full::{ExprArena, ExprId, ExprNode, Real, Type, Width};
 use revolta_graph::AsyncOpId;
 
 use crate::ir::{
     Agpr, F64Src, GlobalAddress, GlobalBase, InstrId, LaneMask, LaneReg, ModifiedSrc, Sgpr, Src0,
-    Vgpr, Vop3Src,
+    Vgpr, Vop3Src, WordByte,
 };
 
 use super::EvalError;
@@ -709,6 +709,49 @@ impl WaveRegisters {
             }
             Word::Value(_) | Word::Fp8 { .. } => Err(EvalError::UnsupportedInstruction),
         }
+    }
+
+    pub(super) fn f8_values<const N: usize>(
+        &self,
+        arena: &mut ExprArena,
+        lane: usize,
+        src: Src0,
+        expected: F8Format,
+        selectors: [WordByte; N],
+    ) -> Result<[ExprId; N], EvalError> {
+        let word = match src {
+            Src0::Vgpr(reg) => self.read_vgpr_word(lane, reg)?,
+            Src0::Sgpr(_) | Src0::Const(_) => Word::Value(self.read_src0(arena, lane, src)?),
+        };
+
+        let bits = match word {
+            Word::Fp8 { format, values } if format == expected => {
+                return Ok(selectors.map(|selector| selector.select(values)));
+            }
+            Word::Fp8 { .. } | Word::Bf16 { .. } => return Err(EvalError::UnsupportedInstruction),
+            Word::Value(value) => {
+                concrete_word(arena, value).ok_or(EvalError::SymbolicWord { lane })?
+            }
+        };
+
+        let source_bytes = bits.to_le_bytes();
+        Ok(selectors.map(|selector| {
+            let byte = selector.select(source_bytes);
+            let f32_bits = f8_to_f32_bits(expected, byte);
+            arena.int(i64::from(f32_bits))
+        }))
+    }
+}
+
+fn f8_to_f32_bits(format: F8Format, byte: u8) -> u32 {
+    const F8_SIGN_BIT: u8 = 1 << 7;
+    const F32_SIGN_BIT: u32 = 1 << 31;
+    const F32_QUIET_NAN: u32 = 0x7fc0_0000;
+
+    match FloatFormat::from(format).decode(u64::from(byte)) {
+        Some(value) => (value as f32).to_bits(),
+        None if byte & F8_SIGN_BIT != 0 => F32_QUIET_NAN | F32_SIGN_BIT,
+        None => F32_QUIET_NAN,
     }
 }
 
@@ -1650,4 +1693,19 @@ pub(super) fn lane_bit(mask: u64, lane: usize) -> bool {
 /// The lanes whose bit of `mask` is set, in lane order.
 pub(super) fn active_lanes(mask: u64) -> impl Iterator<Item = usize> {
     (0..64).filter(move |&lane| lane_bit(mask, lane))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f8_widening_preserves_the_sign_of_zero_and_nan() {
+        for format in [F8Format::E4m3, F8Format::E5m2] {
+            assert_eq!(f8_to_f32_bits(format, 0x00), 0.0_f32.to_bits());
+            assert_eq!(f8_to_f32_bits(format, 0x80), (-0.0_f32).to_bits());
+            assert_eq!(f8_to_f32_bits(format, 0x7f), 0x7fc0_0000);
+            assert_eq!(f8_to_f32_bits(format, 0xff), 0xffc0_0000);
+        }
+    }
 }
