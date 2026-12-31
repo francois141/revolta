@@ -2,7 +2,7 @@
 //! their result to every lane.
 
 use revolta_expr::arithmetic::encoding::HalfFormat;
-use revolta_expr::symbolic_full::{ExprArena, ExprId, Type, Width};
+use revolta_expr::symbolic_full::{ExprArena, ExprId, Real, Type, Width};
 
 use crate::F8Format;
 use crate::ir::{LaneReg, LaneRegs, MfmaSrcC, Vgpr};
@@ -138,8 +138,8 @@ pub(super) fn execute_mfma_32x32x64_fp8(
     src_b: [Vgpr; 8],
     src_c: MfmaSrcC<16>,
 ) -> Result<(), EvalError> {
-    let a = read_fp8_wave(registers, src_a)?;
-    let b = read_fp8_wave(registers, src_b)?;
+    let a = read_fp8_wave(arena, registers, src_a)?;
+    let b = read_fp8_wave(arena, registers, src_b)?;
 
     mfma_32x32(arena, registers, dst, &a, &b, src_c)
 }
@@ -230,9 +230,19 @@ pub(super) fn execute_mfma_scale_16x16x128_fp8(
     scales: [Vgpr; 2],
 ) -> Result<(), EvalError> {
     ensure_scale_1(arena, registers, scales)?;
+    execute_mfma_16x16x128_fp8(arena, registers, dst, src_a, src_b, src_c)
+}
 
-    let a = read_fp8_wave(registers, src_a)?;
-    let b = read_fp8_wave(registers, src_b)?;
+pub(super) fn execute_mfma_16x16x128_fp8(
+    arena: &mut ExprArena,
+    registers: &mut WaveRegisters,
+    dst: LaneRegs<4>,
+    src_a: [Vgpr; 8],
+    src_b: [Vgpr; 8],
+    src_c: MfmaSrcC,
+) -> Result<(), EvalError> {
+    let a = read_fp8_wave(arena, registers, src_a)?;
+    let b = read_fp8_wave(arena, registers, src_b)?;
 
     mfma_16x16(arena, registers, dst, &a, &b, src_c)
 }
@@ -259,25 +269,37 @@ fn ensure_scale_1(
 }
 
 fn read_fp8_wave(
+    arena: &mut ExprArena,
     registers: &WaveRegisters,
     regs: [Vgpr; 8],
 ) -> Result<Vec<[ExprId; 32]>, EvalError> {
+    let zero = arena.real(Real::zero());
     (0..64)
-        .map(|lane| read_fp8_lane(registers, lane, regs))
+        .map(|lane| read_fp8_lane(arena, registers, lane, regs, zero))
         .collect()
 }
 
 fn read_fp8_lane(
+    arena: &ExprArena,
     registers: &WaveRegisters,
     lane: usize,
     regs: [Vgpr; 8],
+    zero: ExprId,
 ) -> Result<[ExprId; 32], EvalError> {
     let mut lane_values = Vec::with_capacity(32);
 
     for reg in regs {
         match registers.read_vgpr_word(lane, reg)? {
-            Word::Fp8 { format, values } if format == F8Format::E4m3 => lane_values.extend(values),
-            _ => return Err(EvalError::UnsupportedInstruction),
+            Word::Fp8 {
+                format: F8Format::E4m3,
+                values,
+            } => lane_values.extend(values),
+            Word::Value(bits) if concrete_word(arena, bits) == Some(0) => {
+                lane_values.extend([zero; 4]);
+            }
+            Word::Fp8 { .. } | Word::Bf16 { .. } | Word::Value(_) => {
+                return Err(EvalError::UnsupportedInstruction);
+            }
         }
     }
 
@@ -296,6 +318,7 @@ fn mfma_16x16<const PER_LANE: usize>(
     const LANES: usize = 64;
 
     let accumulator_location = |i: usize, j: usize| (N * (i / 4) + j, i % 4);
+
     let c = match src_c {
         MfmaSrcC::Regs(regs) => regs
             .regs()

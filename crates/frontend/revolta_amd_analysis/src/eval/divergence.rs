@@ -153,6 +153,7 @@ fn guard_kind(instruction: &LoweredInstr) -> GuardKind {
         | LoweredInstr::Mfma16x16x4F32 { .. }
         | LoweredInstr::Mfma32x32x16 { .. }
         | LoweredInstr::Mfma32x32x64Fp8 { .. }
+        | LoweredInstr::Mfma16x16x128Fp8 { .. }
         | LoweredInstr::MfmaScale16x16x128Fp8 { .. }
         | LoweredInstr::Mfma16x16x32Bf16 { .. } => GuardKind::Unguardable,
 
