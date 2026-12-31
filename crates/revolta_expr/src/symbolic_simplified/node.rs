@@ -514,7 +514,7 @@ impl Clone for ExprArena {
     }
 }
 
-pub(crate) fn structurally_equal(
+pub fn structurally_equal(
     left_arena: &ExprArena,
     left_root: ExprId,
     right_arena: &ExprArena,

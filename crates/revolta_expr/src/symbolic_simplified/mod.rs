@@ -12,4 +12,3 @@ pub mod text;
 pub use node::*;
 
 pub(crate) use build::DomainFact;
-pub(crate) use node::structurally_equal;

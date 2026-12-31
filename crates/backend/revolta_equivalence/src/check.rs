@@ -209,6 +209,7 @@ struct PairedOutputs {
     elements: Vec<(usize, u64)>,
     ref_exprs: Vec<ExprId>,
     opt_exprs: Vec<ExprId>,
+    pre_rewrite: Option<(Vec<ExprId>, Vec<ExprId>)>,
     total: u64,
 }
 
@@ -281,6 +282,7 @@ fn pair_elements(
         elements,
         ref_exprs,
         opt_exprs,
+        pre_rewrite: None,
         total,
     })
 }
@@ -313,13 +315,13 @@ fn classify_outcome(
     paired: &PairedOutputs,
     reps: &[usize],
     group_eq: &[bool],
-    verify_numeric: bool,
-) -> EquivOutcome {
+    verify_time: Option<&mut Duration>,
+) -> Result<EquivOutcome, EquivCheckError> {
     let mismatched: Vec<usize> = (0..paired.elements.len())
         .filter(|&slot| !group_eq[reps[slot]])
         .collect();
     if mismatched.is_empty() {
-        return EquivOutcome::Equivalent;
+        return Ok(EquivOutcome::Equivalent);
     }
 
     info!(
@@ -327,32 +329,43 @@ fn classify_outcome(
         mismatched.len()
     );
 
+    let start = Instant::now();
     let (mut refuted, mut unproven) = (Vec::new(), Vec::new());
     for slot in mismatched {
         let (array_idx, index) = paired.elements[slot];
-        // Skip re-running the oracle on representatives already confirmed in iteration 1.
-        let is_refuted = (verify_numeric && reps[slot] == slot)
-            || numeric::verify_verdict(
-                ref_arena,
-                paired.ref_exprs[slot],
-                opt_arena,
-                paired.opt_exprs[slot],
-                false,
+        let array = &arrays[array_idx];
+        let confirm = |ref_expr, opt_expr| {
+            numeric::confirm_difference(ref_arena, ref_expr, opt_arena, opt_expr).map_err(
+                |message| EquivCheckError::Numeric {
+                    message: format!("array '{array}' element {index}: {message}"),
+                },
             )
-            .is_ok();
-        let entry = (arrays[array_idx].clone(), index);
+        };
+        let paired_exprs = (paired.ref_exprs[slot], paired.opt_exprs[slot]);
+        let mut is_refuted = confirm(paired_exprs.0, paired_exprs.1)?;
+        // Refutation requires the pre-rewrite expressions to separate as well.
+        if is_refuted
+            && let Some((before_ref, before_opt)) = &paired.pre_rewrite
+            && (before_ref[slot], before_opt[slot]) != paired_exprs
+        {
+            is_refuted = confirm(before_ref[slot], before_opt[slot])?;
+        }
+        let entry = (array.clone(), index);
         if is_refuted {
             refuted.push(entry);
         } else {
             unproven.push(entry);
         }
     }
+    if let Some(verify_time) = verify_time {
+        *verify_time += start.elapsed();
+    }
 
-    EquivOutcome::NotEquivalent(if refuted.is_empty() {
+    Ok(EquivOutcome::NotEquivalent(if refuted.is_empty() {
         Inequivalence::Inconclusive { elements: unproven }
     } else {
         Inequivalence::Refuted { refuted, unproven }
-    })
+    }))
 }
 
 fn run_equivalence_check(
@@ -367,9 +380,13 @@ fn run_equivalence_check(
     let pair_time = pair_start.elapsed();
 
     let (rewritten_ref, rewritten_opt, rewrite_time) = if options.rewrite {
+        let before_rewrite = (paired.ref_exprs.clone(), paired.opt_exprs.clone());
         let start = Instant::now();
         let r = rewrite_activations(&reference.arena, &mut paired.ref_exprs);
         let o = rewrite_activations(&optimized.arena, &mut paired.opt_exprs);
+        if r.is_some() || o.is_some() {
+            paired.pre_rewrite = Some(before_rewrite);
+        }
         (r, o, start.elapsed())
     } else {
         (None, None, Duration::ZERO)
@@ -414,13 +431,14 @@ fn run_equivalence_check(
                     index,
                     check,
                 });
-                if let Some(verify_time) = verify_time.as_mut() {
+                // False means unproved, so only true verdicts can contradict the numeric oracle.
+                if equivalent && let Some(verify_time) = verify_time.as_mut() {
                     let start = Instant::now();
-                    numeric::verify_verdict(ref_arena, r, opt_arena, o, equivalent).map_err(
-                        |message| EquivCheckError::Numeric {
+                    numeric::verify_equivalent(ref_arena, r, opt_arena, o).map_err(|message| {
+                        EquivCheckError::Numeric {
                             message: format!("array '{array}' element {index}: {message}"),
-                        },
-                    )?;
+                        }
+                    })?;
                     *verify_time += start.elapsed();
                 }
                 first_verdicts.push(equivalent);
@@ -448,8 +466,8 @@ fn run_equivalence_check(
         &paired,
         &reps,
         &group_eq,
-        options.verify_numeric,
-    );
+        verify_time.as_mut(),
+    )?;
 
     Ok(EquivCheckReport {
         outcome,
@@ -647,7 +665,10 @@ mod tests {
             &left,
             &right,
             &names(&["out"]),
-            &EquivCheckOptions::default(),
+            &EquivCheckOptions {
+                verify_numeric: true,
+                ..EquivCheckOptions::default()
+            },
         )
         .unwrap();
         assert_eq!(
@@ -657,5 +678,43 @@ mod tests {
                 unproven: vec![("out".to_string(), 0)],
             })
         );
+    }
+
+    #[test]
+    fn refutation_propagates_numeric_errors_and_checks_pre_rewrite_values() {
+        let mut arena = ExprArena::new();
+        let x_array = arena.intern_string("x");
+        let input = arena.input_element(x_array, 0);
+        let (zero, one, three) = (arena.int(0), arena.int(1), arena.int(3));
+        let (is_negative, below_one) = (arena.lt(input, zero), arena.lt(input, one));
+        let divisor = arena.select(is_negative, zero, three);
+        let zero_remainder = arena.rem(three, divisor);
+        let shifted = arena.add(input, one);
+        let inner_arg = arena.select(below_one, shifted, input);
+        let inner_exp = arena.exp(inner_arg);
+        let approx_inv_e = arena.float_from_f64(0.367_879_6).unwrap();
+        let scaled_exp = arena.mul(approx_inv_e, inner_exp);
+        let guarded_exp = arena.select(below_one, scaled_exp, inner_exp);
+
+        let check_pair = |left, right, rewrite| {
+            let wrap = |root| SymbolicOutputs {
+                arena: arena.clone(),
+                outputs: vec![("out".to_string(), vec![(0, root)])],
+            };
+            let options = EquivCheckOptions {
+                rewrite,
+                ..EquivCheckOptions::default()
+            };
+            check_output_equivalence(&wrap(left), &wrap(right), &names(&["out"]), &options)
+        };
+
+        assert!(matches!(
+            check_pair(input, zero_remainder, false),
+            Err(EquivCheckError::Numeric { .. })
+        ));
+        assert!(matches!(
+            check_pair(guarded_exp, scaled_exp, true).unwrap().outcome,
+            EquivOutcome::NotEquivalent(Inequivalence::Inconclusive { .. })
+        ));
     }
 }
