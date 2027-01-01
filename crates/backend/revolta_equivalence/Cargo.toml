@@ -17,6 +17,3 @@ libm.workspace = true
 rug.workspace = true
 serde.workspace = true
 stacker.workspace = true
-
-[dev-dependencies]
-revolta_spec.workspace = true

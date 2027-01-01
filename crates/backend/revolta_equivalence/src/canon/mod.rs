@@ -146,6 +146,12 @@ mod tests {
         let e3 = ar.add(a, bc);
         assert!(check(&ar, e1, e2));
         assert!(check(&ar, e1, e3));
+
+        let prod_ab = ar.mul(a, b);
+        let left_prod = ar.mul(prod_ab, c);
+        let prod_ca = ar.mul(c, a);
+        let right_prod = ar.mul(b, prod_ca);
+        assert!(check(&ar, left_prod, right_prod));
     }
 
     #[test]
@@ -162,6 +168,18 @@ mod tests {
         let ac = ar.mul(a, c);
         let e2 = ar.add(ab, ac);
         assert!(check(&ar, e1, e2));
+
+        let (two, sum_ab, diff_ab) = (ar.int(2), ar.add(a, b), ar.sub(a, b));
+        let (sq_a, sq_b) = (ar.mul(a, a), ar.mul(b, b));
+        let square = ar.mul(sum_ab, sum_ab);
+        let two_ab = ar.mul(two, ab);
+        let sum_squares = ar.add(sq_a, sq_b);
+        let expanded_square = ar.add(sum_squares, two_ab);
+        assert!(check(&ar, square, expanded_square));
+
+        let product_sum_diff = ar.mul(diff_ab, sum_ab);
+        let diff_squares = ar.sub(sq_a, sq_b);
+        assert!(check(&ar, product_sum_diff, diff_squares));
     }
 
     #[test]
@@ -185,7 +203,6 @@ mod tests {
 
     #[test]
     fn test_exp_fusion() {
-        // e^a * e^b == e^{a+b}; and e^a * e^{-a} == 1
         let mut ar = ExprArena::new();
         let (a, b) = (ar.param_symbol("a"), ar.param_symbol("b"));
         let ea = ar.exp(a);
@@ -200,6 +217,11 @@ mod tests {
         let prod = ar.mul(ea, ena);
         let one = ar.float_from_f64(1.0).unwrap();
         assert!(check(&ar, prod, one));
+
+        let sq_ea = ar.mul(ea, ea);
+        let double_a = ar.add(a, a);
+        let exp_double_a = ar.exp(double_a);
+        assert!(check(&ar, sq_ea, exp_double_a));
     }
 
     #[test]
@@ -221,11 +243,19 @@ mod tests {
         let recip_xx = ar.div(one, xx);
         assert!(!check(&ar, exp_neg_log_xx, recip_xx));
 
-        // x^2 + 1 is provably positive, so its log cancels.
+        // Adding 1 makes x^2 + 1 strictly positive, so exp(log(x^2 + 1)) cancels.
         let xx1 = ar.add(xx, one);
         let log_xx1 = ar.log(xx1);
         let exp_log_xx1 = ar.exp(log_xx1);
         assert!(check(&ar, exp_log_xx1, xx1));
+
+        // `exp` with a fractional argument cannot fuse into a monomial and stays an unfolded
+        // `exp` atom, which is still strictly positive so `exp(log(...))` cancels.
+        let rational_arg = ar.div(x, xx1);
+        let opaque_exp = ar.exp(rational_arg);
+        let log_opaque = ar.log(opaque_exp);
+        let cancelled_opaque = ar.exp(log_opaque);
+        assert!(check(&ar, cancelled_opaque, opaque_exp));
     }
 
     #[test]
@@ -308,7 +338,6 @@ mod tests {
 
     #[test]
     fn test_max_rules() {
-        // max(max(a,b),c) == max(a,max(b,c)); max(x,x) == x
         let mut ar = ExprArena::new();
         let (a, b, c) = (
             ar.param_symbol("a"),
@@ -317,52 +346,82 @@ mod tests {
         );
         let mab = ar.max(a, b);
         let e1 = ar.max(mab, c);
-        let mbc = ar.max(b, c);
-        let e2 = ar.max(a, mbc);
+        let mca = ar.max(c, a);
+        let e2 = ar.max(b, mca);
         assert!(check(&ar, e1, e2));
 
-        let mxx = ar.max(a, a);
-        assert!(check(&ar, mxx, a));
+        let min_ab = ar.min(a, b);
+        let min_ca = ar.min(c, a);
+        let left_min = ar.min(min_ab, c);
+        let right_min = ar.min(b, min_ca);
+        assert!(check(&ar, left_min, right_min));
+
+        let (sum_ab, sum_ba) = (ar.add(a, b), ar.add(b, a));
+        let dedup_min = ar.min(sum_ab, sum_ba);
+        assert!(check(&ar, dedup_min, sum_ab));
+
+        let mixed = ar.max(min_ab, c);
+        assert!(!check(&ar, mab, min_ab) && !check(&ar, mixed, e1));
     }
 
     #[test]
     fn test_fraction_normalization() {
-        // a / e^m == a * e^{-m} (monomial denominators fold away)
         let mut ar = ExprArena::new();
-        let (a, m) = (ar.param_symbol("a"), ar.param_symbol("m"));
+        let (a, b, c, d, m) = (
+            ar.param_symbol("a"),
+            ar.param_symbol("b"),
+            ar.param_symbol("c"),
+            ar.param_symbol("d"),
+            ar.param_symbol("m"),
+        );
         let em = ar.exp(m);
         let e1 = ar.div(a, em);
         let nm = ar.neg(m);
         let enm = ar.exp(nm);
         let e2 = ar.mul(a, enm);
         assert!(check(&ar, e1, e2));
-    }
 
-    #[test]
-    fn test_softmax_normalization() {
-        // exp(a)/(exp(a)+exp(b)) == exp(a-M)/(exp(a-M)+exp(b-M)), M=max(a,b)
-        // The monomial-quotient path: denominators differ by e^{-M}.
-        let mut ar = ExprArena::new();
-        let (a, b) = (ar.param_symbol("a"), ar.param_symbol("b"));
-        let m = ar.max(a, b);
+        let (frac_ab, frac_cb, frac_cd) = (ar.div(a, b), ar.div(c, b), ar.div(c, d));
+        let same_denom_sum = ar.add(frac_ab, frac_cb);
+        let sum_ac = ar.add(a, c);
+        let expected_same = ar.div(sum_ac, b);
+        assert!(check(&ar, same_denom_sum, expected_same));
 
-        let ea = ar.exp(a);
-        let eb = ar.exp(b);
-        let d1 = ar.add(ea, eb);
-        let e1 = ar.div(ea, d1);
+        let cross_sum = ar.add(frac_ab, frac_cd);
+        let (prod_ad, prod_bc, prod_bd) = (ar.mul(a, d), ar.mul(b, c), ar.mul(b, d));
+        let cross_num = ar.add(prod_ad, prod_bc);
+        let expected_cross = ar.div(cross_num, prod_bd);
+        assert!(check(&ar, cross_sum, expected_cross));
 
-        let am = ar.sub(a, m);
-        let bm = ar.sub(b, m);
-        let eam = ar.exp(am);
-        let ebm = ar.exp(bm);
-        let d2 = ar.add(eam, ebm);
-        let e2 = ar.div(eam, d2);
+        let nested_quotient = ar.div(frac_ab, frac_cd);
+        let expected_quotient = ar.div(prod_ad, prod_bc);
+        assert!(check(&ar, nested_quotient, expected_quotient));
 
-        assert!(check(&ar, e1, e2));
+        let prod_ab = ar.mul(a, b);
+        let cancelled_factor = ar.div(prod_ab, b);
+        assert!(check(&ar, cancelled_factor, a));
 
-        // And the negative case: a different numerator is caught.
-        let e3 = ar.div(ebm, d2);
-        assert!(!check(&ar, e1, e3));
+        let (three, four, quarter) = (ar.int(3), ar.int(4), ar.float_from_f64(0.25).unwrap());
+        let (div_four, mul_quarter) = (ar.div(a, four), ar.mul(quarter, a));
+        let third_a = ar.div(a, three);
+        let rescaled_third = ar.mul(three, third_a);
+        assert!(check(&ar, div_four, mul_quarter) && check(&ar, rescaled_third, a));
+
+        // Top-level equality cross-multiplies fractions, so wrap both in `sqrt` to check that
+        // `(2 * a) / (2 * (b + c))` scales its denominator's leading coefficient to `1`.
+        let two = ar.int(2);
+        let sum_bc = ar.add(b, c);
+        let (double_a, double_bc) = (ar.mul(two, a), ar.mul(two, sum_bc));
+        let (scaled_frac, unit_frac) = (ar.div(double_a, double_bc), ar.div(a, sum_bc));
+        let (scaled_root, unit_root) = (ar.sqrt(scaled_frac), ar.sqrt(unit_frac));
+        assert!(check(&ar, scaled_root, unit_root));
+
+        let zero_denom = ar.sub(b, b);
+        let div_zero = ar.div(a, zero_denom);
+        assert!(matches!(
+            Session::new().check_equivalent(&ar, div_zero, &ar, a),
+            Err(CanonError::DivisionByZero)
+        ));
     }
 
     #[test]
@@ -409,7 +468,9 @@ mod tests {
         let x1m = ar.sub(xs[1], m_prev);
         let e1m = ar.exp(x1m);
         let y_wrong = ar.div(e1m, d_online);
+        let half_rescaled = ar.div(e0m, d_naive);
         assert!(!check(&ar, y_naive, y_wrong));
+        assert!(!check(&ar, y_online, half_rescaled) && !check(&ar, y_naive, half_rescaled));
     }
 
     #[test]
@@ -442,8 +503,6 @@ mod tests {
         ));
     }
 
-    // Test that `Select` folds signed steps with algebraically equal operands, equates reversed
-    // equality conditions, and collapses branches whose canonical forms match.
     #[test]
     fn test_select_rules() {
         let mut ar = ExprArena::new();
@@ -468,6 +527,15 @@ mod tests {
             ar.select(eq_xy, xy, yx),
         );
         assert!(check(&ar, sel_xy, sel_yx) && check(&ar, same_arms, xy));
+
+        let x_plus_one = ar.add(x, one);
+        let (always_gt, always_le) = (ar.gt(x_plus_one, x), ar.le(x_plus_one, x));
+        let (taken_true, taken_false) = (ar.select(always_gt, x, y), ar.select(always_le, x, y));
+        assert!(check(&ar, taken_true, x) && check(&ar, taken_false, y));
+
+        let (lt_xy, gt_yx) = (ar.lt(x, y), ar.gt(y, x));
+        let (mirrored_lt, mirrored_gt) = (ar.select(lt_xy, one, zero), ar.select(gt_yx, one, zero));
+        assert!(check(&ar, mirrored_lt, mirrored_gt));
 
         // Equal arms must still reject division by zero inside the condition.
         let rem_zero = ar.rem(x, zero);

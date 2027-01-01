@@ -605,6 +605,10 @@ mod tests {
             output_body(&src.replace("FN", "abs")),
             SpecExpr::Abs(_)
         ));
+        assert!(matches!(
+            output_body(&src.replace("FN", "sign")),
+            SpecExpr::Sign(_)
+        ));
     }
 
     #[test]
@@ -638,24 +642,17 @@ mod tests {
 
     #[test]
     fn tanh_desugars_to_a_fraction_over_exp() {
-        // (exp(2x) - 1) / (exp(2x) + 1): a shallow structural check (Div over Exp); the
-        // identity itself is exercised numerically by the equivalence tests.
-        let body = output_body("dim N; array A[N];\nC[i] = tanh(A[i]);");
-        let SpecExpr::Div(num, den) = body else {
-            panic!("expected tanh to desugar to a Div, got {:?}", body);
-        };
-        assert!(matches!(*num, SpecExpr::Sub(box_a, _) if matches!(*box_a, SpecExpr::Exp(_))));
-        assert!(matches!(*den, SpecExpr::Add(box_a, _) if matches!(*box_a, SpecExpr::Exp(_))));
+        let actual = output_body("dim N; array A[N];\nC[i] = tanh(A[i]);");
+        let expected =
+            output_body("dim N; array A[N];\nC[i] = (exp(2 * A[i]) - 1) / (exp(2 * A[i]) + 1);");
+        assert_eq!(actual, expected);
     }
 
     #[test]
     fn pow_desugars_to_repeated_multiplication() {
-        // pow(x, 3) -> (x * x) * x: two Mul nodes.
-        let body = output_body("dim N; array A[N];\nC[i] = pow(A[i], 3);");
-        let SpecExpr::Mul(lhs, _) = body else {
-            panic!("expected pow(_, 3) to desugar to Mul, got {:?}", body);
-        };
-        assert!(matches!(*lhs, SpecExpr::Mul(_, _)));
+        let actual = output_body("dim N; array A[N];\nC[i] = pow(A[i], 3);");
+        let expected = output_body("dim N; array A[N];\nC[i] = A[i] * A[i] * A[i];");
+        assert_eq!(actual, expected);
     }
 
     #[test]

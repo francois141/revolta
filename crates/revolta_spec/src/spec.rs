@@ -82,7 +82,7 @@ pub enum Comparison {
 
 /// `lhs op rhs`, a `where`'s condition: a truth value, never itself a value, so a spec
 /// cannot add or multiply one.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Condition {
     pub op: Comparison,
     pub lhs: SpecExpr,
@@ -142,7 +142,7 @@ impl std::ops::Mul for IndexExpr {
 /// A symbolic math expression: constants, array reads, arithmetic, and `Reduce` (unrolled
 /// over a concrete range at unfold time). Evaluating one under a `SpecEnv` and bound
 /// variables yields an `ExprId` of the same kind the interpreter produces.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SpecExpr {
     Int(i64),
     Real(f64),
@@ -1267,8 +1267,6 @@ mod tests {
         );
     }
 
-    /// `out[i] = sum(k in 0..i + 1, A[k])`: the memo keys on the range's variables, so each
-    /// prefix is its own sum, `out[i]` reading `A[0..=i]`.
     #[test]
     fn a_range_over_an_enclosing_variable_unfolds_per_binding() {
         let body = SpecExpr::reduce(
@@ -1290,11 +1288,28 @@ mod tests {
         };
         let output = unfold(&specs, &env, 0).unwrap();
         let (_, elems) = &output.outputs[0];
-        let reads: Vec<usize> = elems
+        let reads: Vec<Vec<u64>> = elems
             .iter()
-            .map(|&(_, id)| input_reads(&output.arena, id))
+            .map(|&(_, id)| input_indices(&output.arena, id))
             .collect();
-        assert_eq!(reads, [1, 2, 3]);
+        assert_eq!(reads, [vec![0], vec![0, 1], vec![0, 1, 2]]);
+
+        let window_source = "\
+            dim M; dim N; dim K;\
+            array A[N]; array out[M];\
+            out[i] = sum(k in 0..K, A[i + k]);";
+        let window_dims = HashMap::from([
+            ("M".to_string(), 2),
+            ("N".to_string(), 4),
+            ("K".to_string(), 3),
+        ]);
+        let window = crate::extract_expressions_from_spec(window_source, &window_dims).unwrap();
+        let window_reads: Vec<Vec<u64>> = window.outputs[0]
+            .1
+            .iter()
+            .map(|&(_, id)| input_indices(&window.arena, id))
+            .collect();
+        assert_eq!(window_reads, [vec![0, 1, 2], vec![1, 2, 3]]);
     }
 
     #[test]
@@ -1364,13 +1379,20 @@ mod tests {
         }
     }
 
-    /// The number of input-element reads under `id`, counting shared nodes once per use.
-    fn input_reads(arena: &ExprArena, id: ExprId) -> usize {
+    fn input_indices(arena: &ExprArena, id: ExprId) -> Vec<u64> {
         use revolta_expr::symbolic_full::ExprNode;
-        match arena.node(id) {
-            ExprNode::InputElement { .. } => 1,
-            ExprNode::Add(a, b) => input_reads(arena, *a) + input_reads(arena, *b),
-            _ => 0,
+        fn walk(arena: &ExprArena, id: ExprId, out: &mut Vec<u64>) {
+            match arena.node(id) {
+                ExprNode::InputElement { index, .. } => out.push(*index),
+                ExprNode::Add(a, b) => {
+                    walk(arena, *a, out);
+                    walk(arena, *b, out);
+                }
+                _ => {}
+            }
         }
+        let mut out = Vec::new();
+        walk(arena, id, &mut out);
+        out
     }
 }

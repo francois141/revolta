@@ -30,6 +30,15 @@ fn amd_matmul_matches_specification_and_refutes_swapped_inputs() {
         "matmul",
         &dims,
     ));
+
+    let transposed = check_kernel_spec("matmul", 64, &arrays, None, "matmul_transposed", &dims);
+    assert!(matches!(
+        transposed,
+        Err(CanonicalCheckError::NotEquivalent(Inequivalence::Refuted {
+            refuted,
+            unproven,
+        })) if refuted.len() == 64 && unproven.is_empty()
+    ));
 }
 
 #[test]
@@ -125,7 +134,7 @@ fn check_kernel_spec(
     let actual = check_amd(&file, &source, kernel, workitems, &kernarg, arrays).verified_outputs();
 
     let spec_path = manifest
-        .join("../backend/revolta_equivalence/tests/specs")
+        .join("tests/amd/success")
         .join(format!("{spec_name}.spec"));
     let spec = std::fs::read_to_string(spec_path).unwrap();
     let dims: HashMap<String, u64> = dims.iter().map(|&(k, v)| (k.into(), v)).collect();

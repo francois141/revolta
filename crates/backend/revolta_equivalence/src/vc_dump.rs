@@ -185,63 +185,23 @@ mod tests {
         }
     }
 
-    /// `read_vc_dump` on a corrupt file yields the given `InvalidData`
-    /// error containing `needle` - never `Ok`, never a panic. (`VcDump`
-    /// isn't `Debug`, so we can't use `expect_err`.)
-    fn assert_load_rejects(bytes: &[u8], tag: &str, needle: &str) {
-        let path = std::env::temp_dir().join(format!(
-            "revolta_vc_dump_{}_{}.bin",
-            tag,
-            std::process::id()
-        ));
-        std::fs::write(&path, bytes).unwrap();
-        let result = read_vc_dump(&path);
-        let _ = std::fs::remove_file(&path);
-        match result {
-            Ok(_) => panic!("{}: corrupt dump was accepted", tag),
-            Err(e) => {
-                assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{}: error kind", tag);
-                assert!(
-                    e.to_string().contains(needle),
-                    "{}: message {:?} lacks {:?}",
-                    tag,
-                    e.to_string(),
-                    needle
-                );
-            }
+    #[test]
+    fn invalid_headers_are_rejected_before_decoding() {
+        let reject = |bytes: &[u8], reason: &str| {
+            let Err(error) = read_vc_dump_bytes(bytes) else {
+                panic!("accepted invalid header");
+            };
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains(reason), "{error}");
+        };
+        reject(DUMP_MAGIC, "shorter than the header");
+        reject(&[0; HEADER_LEN], "bad magic");
+
+        for (major, minor) in [(DUMP_MAJOR + 1, 0), (DUMP_MAJOR, DUMP_MINOR + 1)] {
+            let mut header = DUMP_MAGIC.to_vec();
+            header.extend(major.to_le_bytes());
+            header.extend(minor.to_le_bytes());
+            reject(&header, "unsupported dump version");
         }
-    }
-
-    /// A file without the magic header is rejected cleanly (not decoded).
-    #[test]
-    fn read_vc_dump_rejects_bad_magic() {
-        assert_load_rejects(
-            b"not a revolta dump at all, definitely",
-            "badmagic",
-            "not a revolta VC dump",
-        );
-    }
-
-    /// A file shorter than the 14-byte header is rejected with the header
-    /// message rather than a raw EOF.
-    #[test]
-    fn read_vc_dump_rejects_short_file() {
-        assert_load_rejects(b"REVOLTA", "short", "shorter than the header");
-    }
-
-    /// Semver acceptance: same-major newer-minor files (written by a
-    /// future backwards-compatible writer) and other-major files are both
-    /// refused by this reader with a version message.
-    #[test]
-    fn read_vc_dump_rejects_unsupported_versions() {
-        let mut newer_minor = Vec::from(*DUMP_MAGIC);
-        newer_minor.extend_from_slice(&DUMP_MAJOR.to_le_bytes());
-        newer_minor.extend_from_slice(&(DUMP_MINOR + 1).to_le_bytes());
-        assert_load_rejects(&newer_minor, "newerminor", "unsupported dump version");
-
-        let mut other_major = Vec::from(*DUMP_MAGIC);
-        other_major.extend_from_slice(&(DUMP_MAJOR + 1).to_le_bytes());
-        other_major.extend_from_slice(&0u16.to_le_bytes());
-        assert_load_rejects(&other_major, "othermajor", "unsupported dump version");
     }
 }

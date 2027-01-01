@@ -1,7 +1,3 @@
-//! End-to-end: parse a textual matmul spec, instantiate and unfold it, and
-//! check it against a hand-built reference through the kernel equivalence
-//! pipeline (like `revolta_equivalence`'s spec tests, but from spec source text).
-
 use std::collections::HashMap;
 
 use revolta_equivalence::{EquivCheckOptions, EquivOutcome, check_output_equivalence};

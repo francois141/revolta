@@ -697,6 +697,9 @@ mod tests {
         let underflow_exp = ar.exp(shifted_low);
         let underflow_sign = ar.sign(underflow_exp);
         assert!(!confirm_difference(&ar, underflow_sign, &ar, one).unwrap());
+
+        let (high_u32, low_u32) = (ar.int(4_294_967_295), ar.int(4_294_967_294));
+        assert!(!confirm_difference(&ar, high_u32, &ar, low_u32).unwrap());
     }
 
     #[test]
@@ -772,9 +775,10 @@ mod tests {
         );
 
         // Pure integer bitwise operations continue to evaluate normally.
-        let six = ar.int(6);
-        let three = ar.int(3);
-        let masked = ar.bit_and(six, three);
+        let (six, three) = (ar.int(6), ar.int(3));
+        let unfolded_six = ar.select(x_pos, six, six);
+        let masked = ar.bit_and(unfolded_six, three);
+        assert!(matches!(ar.node(masked), ExprNode::BitAnd(..)));
         assert_eq!(eval_f64(&ar, masked, 1), Ok(2.0));
     }
 }

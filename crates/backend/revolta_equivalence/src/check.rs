@@ -622,26 +622,32 @@ mod tests {
 
     #[test]
     fn sampling_deduplicates_shapes_and_reports_refuted_elements() {
-        let reference = output_with(&[("out", "out", &[0, 1, 2])]);
-        let mismatched = output_with(&[("out", "other", &[0, 1, 2])]);
+        let reference = output_with(&[("d", "a", &[0, 1, 2]), ("q", "a", &[0, 1, 2])]);
+        let mismatched = output_with(&[("d", "b", &[0, 1, 2]), ("q", "b", &[0, 1, 2])]);
         let options = EquivCheckOptions {
             sample: 2,
             ..EquivCheckOptions::default()
         };
         let report =
-            check_output_equivalence(&reference, &mismatched, &names(&["out"]), &options).unwrap();
+            check_output_equivalence(&reference, &mismatched, &names(&["d", "q"]), &options)
+                .unwrap();
         assert_eq!(report.elements_solved, 1);
         assert_eq!(
             report.coverage(),
             EquivCoverage::Sampled {
-                checked: 2,
-                total: 3
+                checked: 4,
+                total: 6
             }
         );
         assert_eq!(
             report.outcome,
             EquivOutcome::NotEquivalent(Inequivalence::Refuted {
-                refuted: vec![("out".to_string(), 0), ("out".to_string(), 1)],
+                refuted: vec![
+                    ("d".to_string(), 0),
+                    ("d".to_string(), 1),
+                    ("q".to_string(), 0),
+                    ("q".to_string(), 1),
+                ],
                 unproven: vec![],
             })
         );
@@ -695,6 +701,7 @@ mod tests {
         let approx_inv_e = arena.float_from_f64(0.367_879_6).unwrap();
         let scaled_exp = arena.mul(approx_inv_e, inner_exp);
         let guarded_exp = arena.select(below_one, scaled_exp, inner_exp);
+        let plain_exp = arena.exp(input);
 
         let check_pair = |left, right, rewrite| {
             let wrap = |root| SymbolicOutputs {
@@ -712,6 +719,10 @@ mod tests {
             check_pair(input, zero_remainder, false),
             Err(EquivCheckError::Numeric { .. })
         ));
+        assert_eq!(
+            check_pair(guarded_exp, plain_exp, true).unwrap().outcome,
+            EquivOutcome::Equivalent
+        );
         assert!(matches!(
             check_pair(guarded_exp, scaled_exp, true).unwrap().outcome,
             EquivOutcome::NotEquivalent(Inequivalence::Inconclusive { .. })

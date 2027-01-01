@@ -119,21 +119,45 @@ mod tests {
 
     #[test]
     fn test_session_reuse_across_elements() {
-        // The same session checks several related identities.
         let mut arena = ExprArena::new();
         let sid = arena.intern_string("a");
         let tid = arena.intern_string("b");
-        let elements: Vec<(ExprId, ExprId)> = (0..4)
+        let elements: Vec<(ExprId, ExprId)> = (0..3)
             .map(|i| {
                 let a = arena.input_element(sid, i);
                 let b = arena.input_element(tid, i);
                 (arena.add(a, b), arena.add(b, a))
             })
             .collect();
+        let mut session = EquivSession::with_recycle_terms(&arena, &arena, 4);
+        assert!(session.check(elements[0].0, elements[0].1).unwrap());
+        assert!(session.check(elements[1].0, elements[1].1).unwrap());
+        let before_recycle = session.session.interned_terms();
+        assert!(before_recycle > 4);
+
+        assert!(session.check(elements[2].0, elements[2].1).unwrap());
+        assert!(session.session.interned_terms() < before_recycle);
+    }
+
+    #[test]
+    fn infinities_and_wide_coefficients_leave_session_usable() {
+        let mut arena = ExprArena::new();
+        let input = arena.param_symbol("x");
+        let (neg_inf, pos_inf) = (
+            arena.float_from_f64(f64::NEG_INFINITY).unwrap(),
+            arena.float_from_f64(f64::INFINITY).unwrap(),
+        );
+        let wide_odd = rug::Rational::from((rug::Integer::from(1) << 200u32) + 1u32);
+        let overflow_const = arena.real(revolta_expr::Real::from_rational(wide_odd));
+
         let mut session = EquivSession::new(&arena, &arena);
-        for (ab, ba) in elements {
-            assert!(session.check(ab, ba).unwrap());
-        }
+        let baseline_terms = session.session.interned_terms();
+        assert!(session.check(neg_inf, neg_inf).unwrap());
+        assert!(!session.check(neg_inf, pos_inf).unwrap());
+        assert!(!session.check(neg_inf, input).unwrap());
+        assert!(!session.check(input, overflow_const).unwrap());
+        assert_eq!(session.session.interned_terms(), baseline_terms);
+        assert!(session.check(input, input).unwrap());
     }
 
     /// Regression: a named symbol spelling a machine symbol's name (`"s{N}"`)
