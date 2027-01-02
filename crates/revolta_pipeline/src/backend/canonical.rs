@@ -15,7 +15,6 @@ use revolta_spec::SpecError;
 use super::Backend;
 use crate::spec::Spec;
 
-pub(crate) use revolta_equivalence::format_first_element;
 pub use revolta_equivalence::{
     Element, EquivCheckOptions, EquivCoverage as CanonicalCoverage, Inequivalence,
 };

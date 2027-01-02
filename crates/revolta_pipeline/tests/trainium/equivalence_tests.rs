@@ -7,12 +7,12 @@ use crate::common::trainium::{
     lower_sample, nki_sample_source, reduced_tiles, tileable_attention_kernels,
     tileable_mamba_kernels,
 };
-use revolta_equivalence::check::EquivCheckOptions;
 use revolta_expr::SymbolicOutputs;
 use revolta_graph::GraphConclusion;
 use revolta_pipeline::{
-    CanonicalBackend, CanonicalCheckError, CanonicalCoverage, EquivalenceFailure, Inequivalence,
-    PipelineError, SpecInput, SpecSource, check_equivalence, verify_kernel_canonical, verify_race,
+    CanonicalBackend, CanonicalCheckError, CanonicalCoverage, EquivCheckOptions,
+    EquivalenceFailure, Inequivalence, PipelineError, SpecInput, SpecSource, check_equivalence,
+    verify_kernel_canonical, verify_race,
 };
 use revolta_trainium_analysis::{Constant, KernelCall, TileSizes};
 

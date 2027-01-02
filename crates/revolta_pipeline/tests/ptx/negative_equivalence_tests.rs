@@ -4,7 +4,9 @@
 
 use crate::common;
 
-use revolta_equivalence::{EquivCheckOptions, EquivOutcome, check_output_equivalence};
+use revolta_equivalence::{
+    EquivCheckOptions, EquivOutcome, Inequivalence, check_output_equivalence,
+};
 use revolta_expr::SymbolicOutputs;
 use revolta_expr::text::{read_text, to_text};
 use revolta_graph::GraphConclusion;
@@ -137,8 +139,15 @@ fn assert_not_equivalent(pair: &NegativePair, expected_mismatches: &[(&str, u64)
             pair.name
         );
     };
-    let elements = ineq.into_elements();
-    let mut got: Vec<(&str, u64)> = elements.iter().map(|(a, i)| (a.as_str(), *i)).collect();
+    let (primary, secondary): (&[_], &[_]) = match &ineq {
+        Inequivalence::Refuted { refuted, unproven } => (refuted, unproven),
+        Inequivalence::Inconclusive { elements } => (elements, &[]),
+    };
+    let mut got: Vec<(&str, u64)> = primary
+        .iter()
+        .chain(secondary)
+        .map(|(array_name, index)| (array_name.as_str(), *index))
+        .collect();
     let mut expected = expected_mismatches.to_vec();
     got.sort_unstable();
     expected.sort_unstable();

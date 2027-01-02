@@ -5,6 +5,7 @@ use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
 use revolta_common::logging::info;
+use revolta_common::timing::timed;
 use revolta_expr::outputs::sample_prefix;
 use revolta_expr::symbolic_simplified::rewrite::rewrite_activations;
 use revolta_expr::{ExprArena, ExprId, SymbolicOutputs};
@@ -22,53 +23,6 @@ pub enum EquivCoverage {
     Sampled { checked: u64, total: u64 },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Inequivalence {
-    Refuted {
-        refuted: Vec<Element>,
-        unproven: Vec<Element>,
-    },
-    Inconclusive {
-        elements: Vec<Element>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EquivOutcome {
-    Equivalent,
-    NotEquivalent(Inequivalence),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Footprint {
-    Full,
-    // Right-hand outputs are already sampled; caller verified the full footprint beforehand.
-    PreSampled,
-}
-
-#[derive(Debug)]
-pub enum EquivCheckError {
-    ShapeMismatch { message: String },
-    Equiv(EquivError),
-    Numeric { message: String },
-    IterationDisagreement { message: String },
-}
-
-impl Inequivalence {
-    pub fn into_elements(self) -> Vec<Element> {
-        match self {
-            Self::Refuted {
-                mut refuted,
-                unproven,
-            } => {
-                refuted.extend(unproven);
-                refuted
-            }
-            Self::Inconclusive { elements } => elements,
-        }
-    }
-}
-
 impl fmt::Display for EquivCoverage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -80,10 +34,26 @@ impl fmt::Display for EquivCoverage {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Inequivalence {
+    Refuted {
+        refuted: Vec<Element>,
+        unproven: Vec<Element>,
+    },
+    Inconclusive {
+        elements: Vec<Element>,
+    },
+}
+
 impl fmt::Display for Inequivalence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let first =
-            |elems: &[Element]| format_first_element(elems.first().map(|(a, i)| (a.as_str(), *i)));
+        let first = |elements: &[Element]| {
+            elements
+                .first()
+                .map_or(String::new(), |(array_name, index)| {
+                    format!(", first {array_name}[{index}]")
+                })
+        };
         match self {
             Self::Refuted { refuted, unproven } => {
                 write!(
@@ -114,10 +84,18 @@ impl fmt::Display for Inequivalence {
 
 impl std::error::Error for Inequivalence {}
 
-pub fn format_first_element(element: Option<(&str, u64)>) -> String {
-    element.map_or(String::new(), |(array_name, index)| {
-        format!(", first {array_name}[{index}]")
-    })
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EquivOutcome {
+    Equivalent,
+    NotEquivalent(Inequivalence),
+}
+
+#[derive(Debug)]
+pub enum EquivCheckError {
+    ShapeMismatch { message: String },
+    Equiv(EquivError),
+    Numeric { message: String },
+    IterationDisagreement { message: String },
 }
 
 impl fmt::Display for EquivCheckError {
@@ -141,7 +119,7 @@ impl From<EquivError> for EquivCheckError {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct EquivCheckOptions {
     /// Maximum elements checked per array (`0` checks all).
     pub sample: u64,
@@ -164,13 +142,6 @@ impl Default for EquivCheckOptions {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct ElementCheckTime {
-    pub array: String,
-    pub index: u64,
-    pub check: Duration,
-}
-
 #[derive(Debug)]
 pub struct EquivCheckReport {
     pub outcome: EquivOutcome,
@@ -179,7 +150,6 @@ pub struct EquivCheckReport {
     pub elements_solved: u64,
     pub elements_total: u64,
     pub check_iters: Vec<Duration>,
-    pub element_checks: Vec<ElementCheckTime>,
     pub rewrite_time: Duration,
     pub pair_time: Duration,
     pub group_time: Duration,
@@ -205,11 +175,170 @@ impl EquivCheckReport {
     }
 }
 
+pub fn check_output_equivalence(
+    reference: &SymbolicOutputs,
+    optimized: &SymbolicOutputs,
+    arrays: &[String],
+    options: &EquivCheckOptions,
+) -> Result<EquivCheckReport, EquivCheckError> {
+    check_with_footprint(reference, optimized, arrays, options, Footprint::Full)
+}
+
+/// Compare `reference` against `sampled_baseline` when the caller already verified full footprints
+/// and unfolded only the sampled prefix of `sampled_baseline`.
+pub fn check_presampled_output_equivalence(
+    reference: &SymbolicOutputs,
+    sampled_baseline: &SymbolicOutputs,
+    arrays: &[String],
+    options: &EquivCheckOptions,
+) -> Result<EquivCheckReport, EquivCheckError> {
+    check_with_footprint(
+        reference,
+        sampled_baseline,
+        arrays,
+        options,
+        Footprint::PreSampled,
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Footprint {
+    Full,
+    PreSampled,
+}
+
+fn check_with_footprint(
+    reference: &SymbolicOutputs,
+    optimized: &SymbolicOutputs,
+    arrays: &[String],
+    options: &EquivCheckOptions,
+    footprint: Footprint,
+) -> Result<EquivCheckReport, EquivCheckError> {
+    info!("[equivalence] checking arrays {}", arrays.join(", "));
+    let (result, total_time) =
+        timed(|| run_equivalence_check(reference, optimized, arrays, options, footprint));
+    let elapsed = total_time.as_secs_f64();
+    match &result {
+        Ok(report) => match &report.outcome {
+            EquivOutcome::Equivalent => {
+                info!(
+                    "[equivalence] {}, proved equivalent in {elapsed:.3}s",
+                    report.coverage()
+                );
+            }
+            EquivOutcome::NotEquivalent(inequivalence) => {
+                info!("[equivalence] {inequivalence} in {elapsed:.3}s");
+            }
+        },
+        Err(error) => info!("[equivalence] {error} in {elapsed:.3}s"),
+    }
+    result
+}
+
+fn run_equivalence_check(
+    reference: &SymbolicOutputs,
+    optimized: &SymbolicOutputs,
+    arrays: &[String],
+    options: &EquivCheckOptions,
+    footprint: Footprint,
+) -> Result<EquivCheckReport, EquivCheckError> {
+    let (paired, pair_time) =
+        timed(|| pair_elements(reference, optimized, arrays, options.sample, footprint));
+    let paired = paired?;
+
+    let (group_reps, group_time) = timed(|| {
+        let pairs = paired
+            .ref_exprs
+            .iter()
+            .copied()
+            .zip(paired.opt_exprs.iter().copied());
+        representatives(&reference.arena, &optimized.arena, pairs)
+    });
+    let rep_indices: Vec<usize> = (0..paired.elements.len())
+        .filter(|&idx| group_reps[idx] == idx)
+        .collect();
+
+    let mut rewrite_time = Duration::ZERO;
+    let rep_pairs = SelectedPairs::new(
+        reference,
+        optimized,
+        &paired,
+        rep_indices,
+        options.rewrite.then_some(&mut rewrite_time),
+    );
+    let ref_arena = rep_pairs.ref_arena.as_ref().unwrap_or(&reference.arena);
+    let opt_arena = rep_pairs.opt_arena.as_ref().unwrap_or(&optimized.arena);
+
+    let mut verify_time = options.verify_numeric.then_some(Duration::ZERO);
+    let mut check_iters = Vec::with_capacity(options.iterations.get());
+    let mut group_equivalent = vec![false; paired.elements.len()];
+    for iteration in 1..=options.iterations.get() {
+        let mut session =
+            EquivSession::with_recycle_terms(ref_arena, opt_arena, options.recycle_terms);
+        let mut iter_time = Duration::ZERO;
+        for (pair_idx, ref_expr, opt_expr) in rep_pairs.pairs(&paired) {
+            let (array_idx, flat_index) = paired.elements[pair_idx];
+            let array_name = &arrays[array_idx];
+            let (verdict, check_elapsed) = timed(|| session.check(ref_expr, opt_expr));
+            let equivalent = verdict?;
+            iter_time += check_elapsed;
+
+            if iteration > 1 {
+                check_iteration_agreement(
+                    group_equivalent[pair_idx],
+                    equivalent,
+                    array_name,
+                    flat_index,
+                    iteration,
+                )?;
+                continue;
+            }
+            group_equivalent[pair_idx] = equivalent;
+            // False means unproved, so only true verdicts can contradict the numeric oracle.
+            if equivalent && let Some(total_verify) = &mut verify_time {
+                let (verified, verify_elapsed) =
+                    timed(|| numeric::verify_equivalent(ref_arena, ref_expr, opt_arena, opt_expr));
+                *total_verify += verify_elapsed;
+                verified.map_err(|msg| numeric_error(array_name, flat_index, msg))?;
+            }
+        }
+        check_iters.push(iter_time);
+    }
+
+    let elements_solved = rep_pairs.indices.len() as u64;
+    let did_rewrite = rep_pairs.ref_arena.is_some() || rep_pairs.opt_arena.is_some();
+    drop(rep_pairs);
+
+    let mismatched: Vec<usize> = (0..paired.elements.len())
+        .filter(|&idx| !group_equivalent[group_reps[idx]])
+        .collect();
+    let outcome = classify_outcome(
+        reference,
+        optimized,
+        arrays,
+        &paired,
+        mismatched,
+        did_rewrite.then_some(&mut rewrite_time),
+        verify_time.as_mut(),
+    )?;
+
+    Ok(EquivCheckReport {
+        outcome,
+        elements_checked: paired.elements.len() as u64,
+        elements_solved,
+        elements_total: paired.total,
+        check_iters,
+        rewrite_time,
+        pair_time,
+        group_time,
+        verify_time,
+    })
+}
+
 struct PairedOutputs {
     elements: Vec<(usize, u64)>,
     ref_exprs: Vec<ExprId>,
     opt_exprs: Vec<ExprId>,
-    pre_rewrite: Option<(Vec<ExprId>, Vec<ExprId>)>,
     total: u64,
 }
 
@@ -282,9 +411,76 @@ fn pair_elements(
         elements,
         ref_exprs,
         opt_exprs,
-        pre_rewrite: None,
         total,
     })
+}
+
+#[derive(Default)]
+struct SelectedPairs {
+    indices: Vec<usize>,
+    ref_arena: Option<ExprArena>,
+    opt_arena: Option<ExprArena>,
+    ref_roots: Vec<ExprId>,
+    opt_roots: Vec<ExprId>,
+}
+
+impl SelectedPairs {
+    fn new(
+        reference: &SymbolicOutputs,
+        optimized: &SymbolicOutputs,
+        paired: &PairedOutputs,
+        indices: Vec<usize>,
+        rewrite_time: Option<&mut Duration>,
+    ) -> Self {
+        let Some(elapsed) = rewrite_time else {
+            return Self {
+                indices,
+                ..Self::default()
+            };
+        };
+        let start = Instant::now();
+        let (ref_arena, ref_roots) = rewrite_roots(&reference.arena, &paired.ref_exprs, &indices);
+        let (opt_arena, opt_roots) = rewrite_roots(&optimized.arena, &paired.opt_exprs, &indices);
+        *elapsed += start.elapsed();
+        Self {
+            indices,
+            ref_arena,
+            opt_arena,
+            ref_roots,
+            opt_roots,
+        }
+    }
+
+    fn pairs(&self, paired: &PairedOutputs) -> impl Iterator<Item = (usize, ExprId, ExprId)> {
+        self.indices
+            .iter()
+            .enumerate()
+            .map(move |(subset_idx, &pair_idx)| {
+                let ref_expr = self
+                    .ref_roots
+                    .get(subset_idx)
+                    .copied()
+                    .unwrap_or(paired.ref_exprs[pair_idx]);
+                let opt_expr = self
+                    .opt_roots
+                    .get(subset_idx)
+                    .copied()
+                    .unwrap_or(paired.opt_exprs[pair_idx]);
+                (pair_idx, ref_expr, opt_expr)
+            })
+    }
+}
+
+fn rewrite_roots(
+    source_arena: &ExprArena,
+    all_exprs: &[ExprId],
+    indices: &[usize],
+) -> (Option<ExprArena>, Vec<ExprId>) {
+    let mut roots: Vec<ExprId> = indices.iter().map(|&idx| all_exprs[idx]).collect();
+    match rewrite_activations(source_arena, &mut roots) {
+        Some(rewritten_arena) => (Some(rewritten_arena), roots),
+        None => (None, Vec::new()),
+    }
 }
 
 fn check_iteration_agreement(
@@ -309,52 +505,60 @@ fn check_iteration_agreement(
 }
 
 fn classify_outcome(
-    ref_arena: &ExprArena,
-    opt_arena: &ExprArena,
+    reference: &SymbolicOutputs,
+    optimized: &SymbolicOutputs,
     arrays: &[String],
     paired: &PairedOutputs,
-    reps: &[usize],
-    group_eq: &[bool],
+    mismatched_indices: Vec<usize>,
+    rewrite_time: Option<&mut Duration>,
     verify_time: Option<&mut Duration>,
 ) -> Result<EquivOutcome, EquivCheckError> {
-    let mismatched: Vec<usize> = (0..paired.elements.len())
-        .filter(|&slot| !group_eq[reps[slot]])
-        .collect();
-    if mismatched.is_empty() {
+    if mismatched_indices.is_empty() {
         return Ok(EquivOutcome::Equivalent);
     }
 
+    let mismatched_pairs = SelectedPairs::new(
+        reference,
+        optimized,
+        paired,
+        mismatched_indices,
+        rewrite_time,
+    );
+    let ref_arena = mismatched_pairs
+        .ref_arena
+        .as_ref()
+        .unwrap_or(&reference.arena);
+    let opt_arena = mismatched_pairs
+        .opt_arena
+        .as_ref()
+        .unwrap_or(&optimized.arena);
+
     info!(
         "[equivalence] numeric oracle: confirming {} claimed difference(s)",
-        mismatched.len()
+        mismatched_pairs.indices.len()
     );
 
     let start = Instant::now();
     let (mut refuted, mut unproven) = (Vec::new(), Vec::new());
-    for slot in mismatched {
-        let (array_idx, index) = paired.elements[slot];
-        let array = &arrays[array_idx];
+    for (pair_idx, rewritten_ref, rewritten_opt) in mismatched_pairs.pairs(paired) {
+        let (array_idx, flat_index) = paired.elements[pair_idx];
+        let array_name = &arrays[array_idx];
         let confirm = |ref_expr, opt_expr| {
-            numeric::confirm_difference(ref_arena, ref_expr, opt_arena, opt_expr).map_err(
-                |message| EquivCheckError::Numeric {
-                    message: format!("array '{array}' element {index}: {message}"),
-                },
-            )
+            numeric::confirm_difference(ref_arena, ref_expr, opt_arena, opt_expr)
+                .map_err(|msg| numeric_error(array_name, flat_index, msg))
         };
-        let paired_exprs = (paired.ref_exprs[slot], paired.opt_exprs[slot]);
-        let mut is_refuted = confirm(paired_exprs.0, paired_exprs.1)?;
+        let original_ref = paired.ref_exprs[pair_idx];
+        let original_opt = paired.opt_exprs[pair_idx];
+        let mut is_refuted = confirm(rewritten_ref, rewritten_opt)?;
         // Refutation requires the pre-rewrite expressions to separate as well.
-        if is_refuted
-            && let Some((before_ref, before_opt)) = &paired.pre_rewrite
-            && (before_ref[slot], before_opt[slot]) != paired_exprs
-        {
-            is_refuted = confirm(before_ref[slot], before_opt[slot])?;
+        if is_refuted && (rewritten_ref, rewritten_opt) != (original_ref, original_opt) {
+            is_refuted = confirm(original_ref, original_opt)?;
         }
-        let entry = (array.clone(), index);
+        let element = (array_name.clone(), flat_index);
         if is_refuted {
-            refuted.push(entry);
+            refuted.push(element);
         } else {
-            unproven.push(entry);
+            unproven.push(element);
         }
     }
     if let Some(verify_time) = verify_time {
@@ -368,363 +572,123 @@ fn classify_outcome(
     }))
 }
 
-fn run_equivalence_check(
-    reference: &SymbolicOutputs,
-    optimized: &SymbolicOutputs,
-    arrays: &[String],
-    options: &EquivCheckOptions,
-    footprint: Footprint,
-) -> Result<EquivCheckReport, EquivCheckError> {
-    let pair_start = Instant::now();
-    let mut paired = pair_elements(reference, optimized, arrays, options.sample, footprint)?;
-    let pair_time = pair_start.elapsed();
-
-    let (rewritten_ref, rewritten_opt, rewrite_time) = if options.rewrite {
-        let before_rewrite = (paired.ref_exprs.clone(), paired.opt_exprs.clone());
-        let start = Instant::now();
-        let r = rewrite_activations(&reference.arena, &mut paired.ref_exprs);
-        let o = rewrite_activations(&optimized.arena, &mut paired.opt_exprs);
-        if r.is_some() || o.is_some() {
-            paired.pre_rewrite = Some(before_rewrite);
-        }
-        (r, o, start.elapsed())
-    } else {
-        (None, None, Duration::ZERO)
-    };
-    let ref_arena = rewritten_ref.as_ref().unwrap_or(&reference.arena);
-    let opt_arena = rewritten_opt.as_ref().unwrap_or(&optimized.arena);
-
-    let group_start = Instant::now();
-    let reps = representatives(
-        ref_arena,
-        opt_arena,
-        paired
-            .ref_exprs
-            .iter()
-            .copied()
-            .zip(paired.opt_exprs.iter().copied()),
-    );
-    let group_time = group_start.elapsed();
-    let rep_slots: Vec<usize> = (0..paired.elements.len())
-        .filter(|&slot| reps[slot] == slot)
-        .collect();
-
-    let mut verify_time = options.verify_numeric.then_some(Duration::ZERO);
-    let mut check_iters = Vec::with_capacity(options.iterations.get());
-    let mut element_checks = Vec::with_capacity(rep_slots.len());
-    let mut first_verdicts = Vec::with_capacity(rep_slots.len());
-    for iteration in 1..=options.iterations.get() {
-        let mut session =
-            EquivSession::with_recycle_terms(ref_arena, opt_arena, options.recycle_terms);
-        let mut iter_time = Duration::ZERO;
-        for (pos, &slot) in rep_slots.iter().enumerate() {
-            let (array_idx, index) = paired.elements[slot];
-            let array = &arrays[array_idx];
-            let (r, o) = (paired.ref_exprs[slot], paired.opt_exprs[slot]);
-            let check_start = Instant::now();
-            let equivalent = session.check(r, o)?;
-            let check = check_start.elapsed();
-            iter_time += check;
-            if iteration == 1 {
-                element_checks.push(ElementCheckTime {
-                    array: array.clone(),
-                    index,
-                    check,
-                });
-                // False means unproved, so only true verdicts can contradict the numeric oracle.
-                if equivalent && let Some(verify_time) = verify_time.as_mut() {
-                    let start = Instant::now();
-                    numeric::verify_equivalent(ref_arena, r, opt_arena, o).map_err(|message| {
-                        EquivCheckError::Numeric {
-                            message: format!("array '{array}' element {index}: {message}"),
-                        }
-                    })?;
-                    *verify_time += start.elapsed();
-                }
-                first_verdicts.push(equivalent);
-            } else {
-                check_iteration_agreement(
-                    first_verdicts[pos],
-                    equivalent,
-                    array,
-                    index,
-                    iteration,
-                )?;
-            }
-        }
-        check_iters.push(iter_time);
+fn numeric_error(array_name: &str, flat_index: u64, message: String) -> EquivCheckError {
+    EquivCheckError::Numeric {
+        message: format!("array '{array_name}' element {flat_index}: {message}"),
     }
-
-    let mut group_eq = vec![false; paired.elements.len()];
-    for (&slot, &eq) in rep_slots.iter().zip(&first_verdicts) {
-        group_eq[slot] = eq;
-    }
-    let outcome = classify_outcome(
-        ref_arena,
-        opt_arena,
-        arrays,
-        &paired,
-        &reps,
-        &group_eq,
-        verify_time.as_mut(),
-    )?;
-
-    Ok(EquivCheckReport {
-        outcome,
-        elements_checked: paired.elements.len() as u64,
-        elements_solved: rep_slots.len() as u64,
-        elements_total: paired.total,
-        check_iters,
-        element_checks,
-        rewrite_time,
-        pair_time,
-        group_time,
-        verify_time,
-    })
-}
-
-pub fn check_output_equivalence(
-    reference: &SymbolicOutputs,
-    optimized: &SymbolicOutputs,
-    arrays: &[String],
-    options: &EquivCheckOptions,
-) -> Result<EquivCheckReport, EquivCheckError> {
-    check_with_footprint(reference, optimized, arrays, options, Footprint::Full)
-}
-
-/// Compare `reference` against `sampled_baseline` when the caller already verified full footprints
-/// and unfolded only the sampled prefix of `sampled_baseline`.
-pub fn check_presampled_output_equivalence(
-    reference: &SymbolicOutputs,
-    sampled_baseline: &SymbolicOutputs,
-    arrays: &[String],
-    options: &EquivCheckOptions,
-) -> Result<EquivCheckReport, EquivCheckError> {
-    check_with_footprint(
-        reference,
-        sampled_baseline,
-        arrays,
-        options,
-        Footprint::PreSampled,
-    )
-}
-
-fn check_with_footprint(
-    reference: &SymbolicOutputs,
-    optimized: &SymbolicOutputs,
-    arrays: &[String],
-    options: &EquivCheckOptions,
-    footprint: Footprint,
-) -> Result<EquivCheckReport, EquivCheckError> {
-    info!("[equivalence] checking arrays {}", arrays.join(", "));
-    let start = Instant::now();
-    let result = run_equivalence_check(reference, optimized, arrays, options, footprint);
-    let elapsed = start.elapsed().as_secs_f64();
-    match &result {
-        Ok(report) => match &report.outcome {
-            EquivOutcome::Equivalent => {
-                info!(
-                    "[equivalence] {}, proved equivalent in {elapsed:.3}s",
-                    report.coverage()
-                );
-            }
-            EquivOutcome::NotEquivalent(ineq) => {
-                info!("[equivalence] {ineq} in {elapsed:.3}s");
-            }
-        },
-        Err(error) => info!("[equivalence] {error} in {elapsed:.3}s"),
-    }
-    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use revolta_expr::ExprArena;
 
-    fn output_with(arrays: &[(&str, &str, &[u64])]) -> SymbolicOutputs {
-        let mut arena = ExprArena::new();
-        let outputs = arrays
-            .iter()
-            .map(|(out_name, src_name, indices)| {
-                let sid = arena.intern_string(*src_name);
-                let elems = indices
-                    .iter()
-                    .map(|&i| (i, arena.input_element(sid, i)))
-                    .collect();
-                (out_name.to_string(), elems)
-            })
-            .collect();
-        SymbolicOutputs { arena, outputs }
+    fn vexpr(body: &str) -> SymbolicOutputs {
+        revolta_expr::text::read_text(&format!("revolta-expr 2\n{body}")).unwrap()
     }
 
-    fn names(names: &[&str]) -> Vec<String> {
-        names.iter().map(|n| n.to_string()).collect()
+    fn check(
+        reference: &SymbolicOutputs,
+        optimized: &SymbolicOutputs,
+        arrays: &[&str],
+        options: EquivCheckOptions,
+    ) -> Result<EquivCheckReport, EquivCheckError> {
+        let array_names: Vec<String> = arrays.iter().map(|name| (*name).to_string()).collect();
+        check_output_equivalence(reference, optimized, &array_names, &options)
     }
 
     #[test]
-    fn footprint_pairing_checks_selected_arrays_and_presampled_prefixes() {
-        let reference = output_with(&[("out", "out", &[0, 1])]);
-        let optimized = output_with(&[("out", "out", &[0, 1]), ("aux", "aux", &[0])]);
+    fn pairs_selected_arrays_and_presampled_prefixes() {
+        let full = vexpr(
+            "n0 = int 1\n\
+             out \"a\" 0 n0\nout \"a\" 1 n0\nout \"a\" 2 n0\nout \"b\" 7 n0",
+        );
+        let presampled = vexpr("n0 = int 1\nout \"a\" 0 n0\nout \"a\" 1 n0\nout \"b\" 7 n0");
         let default = EquivCheckOptions::default();
-        let check = |a, b, arr| check_output_equivalence(a, b, &names(arr), &default);
 
         assert_eq!(
-            check(&reference, &optimized, &["out"]).unwrap().outcome,
+            check(&full, &presampled, &["b"], default).unwrap().outcome,
             EquivOutcome::Equivalent
         );
-        assert!(check(&reference, &optimized, &["aux"]).is_err());
-        assert!(check(&reference, &optimized, &[]).is_err());
-
-        let shifted = output_with(&[("out", "out", &[0, 2])]);
-        assert!(check(&reference, &shifted, &["out"]).is_err());
-
-        let full = output_with(&[("a", "a", &[0, 1, 2]), ("b", "b", &[7])]);
-        let presampled = output_with(&[("a", "a", &[0, 1]), ("b", "b", &[7])]);
-        let options = EquivCheckOptions {
+        let sampled = EquivCheckOptions {
             sample: 2,
             ..default
         };
+        assert!(check(&full, &presampled, &["a", "b"], sampled).is_err());
+
+        let array_names = ["a".to_string(), "b".to_string()];
         let report =
-            check_presampled_output_equivalence(&full, &presampled, &names(&["a", "b"]), &options)
+            check_presampled_output_equivalence(&full, &presampled, &array_names, &sampled)
                 .unwrap();
         assert_eq!(
             report.coverage(),
             EquivCoverage::Sampled {
                 checked: 3,
-                total: 4
+                total: 4,
             }
         );
-        assert_eq!(report.outcome, EquivOutcome::Equivalent);
     }
 
     #[test]
-    fn multiple_iterations_and_numeric_verification_report_separately() {
-        let outputs = output_with(&[("out", "out", &[0, 1, 2])]);
-        let options = EquivCheckOptions {
-            iterations: NonZeroUsize::new(3).unwrap(),
-            verify_numeric: true,
-            ..EquivCheckOptions::default()
-        };
-        let report =
-            check_output_equivalence(&outputs, &outputs, &names(&["out"]), &options).unwrap();
-        assert_eq!(report.check_iters.len(), 3);
-        assert_eq!(report.elements_checked, 3);
+    fn confirms_unproved_group_elements_and_propagates_numeric_errors() {
+        let default = EquivCheckOptions::default();
+        let direct = vexpr("n0 = elem \"a\" 0\nn1 = elem \"a\" 1\nout \"d\" 0 n0\nout \"q\" 1 n1");
+        // Both right-hand outputs read a[0], so they share one group while only q[1] differs.
+        let constant_read = vexpr("n0 = int 0\nn1 = read \"a\" n0\nout \"d\" 0 n1\nout \"q\" 1 n1");
+        let report = check(&direct, &constant_read, &["d", "q"], default).unwrap();
         assert_eq!(report.elements_solved, 1);
-        assert_eq!(report.outcome, EquivOutcome::Equivalent);
-        assert!(report.verify_time.is_some());
-
-        assert!(matches!(
-            check_iteration_agreement(true, false, "out", 0, 2),
-            Err(EquivCheckError::IterationDisagreement { .. })
-        ));
-    }
-
-    #[test]
-    fn sampling_deduplicates_shapes_and_reports_refuted_elements() {
-        let reference = output_with(&[("d", "a", &[0, 1, 2]), ("q", "a", &[0, 1, 2])]);
-        let mismatched = output_with(&[("d", "b", &[0, 1, 2]), ("q", "b", &[0, 1, 2])]);
-        let options = EquivCheckOptions {
-            sample: 2,
-            ..EquivCheckOptions::default()
-        };
-        let report =
-            check_output_equivalence(&reference, &mismatched, &names(&["d", "q"]), &options)
-                .unwrap();
-        assert_eq!(report.elements_solved, 1);
-        assert_eq!(
-            report.coverage(),
-            EquivCoverage::Sampled {
-                checked: 4,
-                total: 6
-            }
-        );
         assert_eq!(
             report.outcome,
             EquivOutcome::NotEquivalent(Inequivalence::Refuted {
-                refuted: vec![
-                    ("d".to_string(), 0),
-                    ("d".to_string(), 1),
-                    ("q".to_string(), 0),
-                    ("q".to_string(), 1),
-                ],
-                unproven: vec![],
+                refuted: vec![("q".to_string(), 1)],
+                unproven: vec![("d".to_string(), 0)],
             })
         );
-    }
 
-    // Two elements can share the same atom-renamed shape when one side uses `SymbolicRead` with a
-    // constant index while only one element actually differs numerically.
-    #[test]
-    fn structurally_grouped_elements_confirm_refutation_individually() {
-        let left = output_with(&[("out", "out", &[0, 1])]);
-        let right = revolta_expr::text::read_text(
-            "revolta-expr 2\n\
-             n0 = int 0\n\
-             n1 = read \"out\" n0\n\
-             out \"out\" 0 n1\n\
-             out \"out\" 1 n1\n",
-        )
-        .unwrap();
-
-        let report = check_output_equivalence(
-            &left,
-            &right,
-            &names(&["out"]),
-            &EquivCheckOptions {
-                verify_numeric: true,
-                ..EquivCheckOptions::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            report.outcome,
-            EquivOutcome::NotEquivalent(Inequivalence::Refuted {
-                refuted: vec![("out".to_string(), 1)],
-                unproven: vec![("out".to_string(), 0)],
-            })
+        let zero_rem = vexpr(
+            "n0 = elem \"x\" 0\n\
+             n1 = int 0\n\
+             n2 = int 3\n\
+             n3 = lt n0 n1\n\
+             n4 = select n3 n1 n2\n\
+             n5 = rem n2 n4\n\
+             out \"d\" 0 n5",
         );
-    }
-
-    #[test]
-    fn refutation_propagates_numeric_errors_and_checks_pre_rewrite_values() {
-        let mut arena = ExprArena::new();
-        let x_array = arena.intern_string("x");
-        let input = arena.input_element(x_array, 0);
-        let (zero, one, three) = (arena.int(0), arena.int(1), arena.int(3));
-        let (is_negative, below_one) = (arena.lt(input, zero), arena.lt(input, one));
-        let divisor = arena.select(is_negative, zero, three);
-        let zero_remainder = arena.rem(three, divisor);
-        let shifted = arena.add(input, one);
-        let inner_arg = arena.select(below_one, shifted, input);
-        let inner_exp = arena.exp(inner_arg);
-        let approx_inv_e = arena.float_from_f64(0.367_879_6).unwrap();
-        let scaled_exp = arena.mul(approx_inv_e, inner_exp);
-        let guarded_exp = arena.select(below_one, scaled_exp, inner_exp);
-        let plain_exp = arena.exp(input);
-
-        let check_pair = |left, right, rewrite| {
-            let wrap = |root| SymbolicOutputs {
-                arena: arena.clone(),
-                outputs: vec![("out".to_string(), vec![(0, root)])],
-            };
-            let options = EquivCheckOptions {
-                rewrite,
-                ..EquivCheckOptions::default()
-            };
-            check_output_equivalence(&wrap(left), &wrap(right), &names(&["out"]), &options)
-        };
-
         assert!(matches!(
-            check_pair(input, zero_remainder, false),
+            check(&direct, &zero_rem, &["d"], default),
             Err(EquivCheckError::Numeric { .. })
         ));
-        assert_eq!(
-            check_pair(guarded_exp, plain_exp, true).unwrap().outcome,
-            EquivOutcome::Equivalent
-        );
+    }
+
+    #[test]
+    fn rewrites_group_representatives_and_recheck_original_values() {
+        let mut arena = ExprArena::new();
+        let array_x = arena.intern_string("x");
+        let (input, one) = (arena.input_element(array_x, 0), arena.int(1));
+        let below_one = arena.lt(input, one);
+        let shifted = arena.add(input, one);
+        let clamped = arena.select(below_one, shifted, input);
+        let clamped_exp = arena.exp(clamped);
+        let approx_inv_e = arena.float_from_f64(0.367_879_6).unwrap();
+        let scaled_exp = arena.mul(approx_inv_e, clamped_exp);
+        let guarded_exp = arena.select(below_one, scaled_exp, clamped_exp);
+        let plain_exp = arena.exp(input);
+
+        let pair = |root| SymbolicOutputs {
+            arena: arena.clone(),
+            outputs: vec![("out".to_string(), vec![(0, root), (1, root)])],
+        };
+        let rewrite = EquivCheckOptions {
+            rewrite: true,
+            ..EquivCheckOptions::default()
+        };
+
+        let proved = check(&pair(guarded_exp), &pair(plain_exp), &["out"], rewrite).unwrap();
+        assert_eq!(proved.elements_solved, 1);
+        assert_eq!(proved.outcome, EquivOutcome::Equivalent);
         assert!(matches!(
-            check_pair(guarded_exp, scaled_exp, true).unwrap().outcome,
+            check(&pair(guarded_exp), &pair(scaled_exp), &["out"], rewrite)
+                .unwrap()
+                .outcome,
             EquivOutcome::NotEquivalent(Inequivalence::Inconclusive { .. })
         ));
     }

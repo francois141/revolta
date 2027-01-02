@@ -9,9 +9,7 @@ use revolta_graph::GraphConclusion;
 use revolta_lean::{LeanError, LeanModule, LeanProof};
 use revolta_spec::SpecError;
 
-use crate::backend::{
-    CanonicalCheckError, CanonicalSolveError, LeanSolveError, format_first_element,
-};
+use crate::backend::{CanonicalCheckError, CanonicalSolveError, LeanSolveError};
 use crate::frontend::{FrontendError, FrontendFailure};
 use crate::result::AnalyzedKernel;
 use crate::spec::{IndexCheckError, InvalidSpec};
@@ -211,15 +209,22 @@ impl fmt::Display for EquivalenceFailure {
                 array,
                 unwritten,
                 unexpected,
-            } => write!(
-                f,
-                "{array} does not have the same set of indices ({} never written{}, \
-                 {} written outside it{})",
-                unwritten.len(),
-                format_first_element(unwritten.first().map(|&i| (array.as_str(), i))),
-                unexpected.len(),
-                format_first_element(unexpected.first().map(|&i| (array.as_str(), i)))
-            ),
+            } => {
+                let first_index = |indices: &[u64]| {
+                    indices
+                        .first()
+                        .map_or(String::new(), |index| format!(", first {array}[{index}]"))
+                };
+                write!(
+                    f,
+                    "{array} does not have the same set of indices ({} never written{}, \
+                     {} written outside it{})",
+                    unwritten.len(),
+                    first_index(unwritten),
+                    unexpected.len(),
+                    first_index(unexpected)
+                )
+            }
             Self::Canonical(err) => write!(f, "{err}"),
             Self::LeanExtract(err) => write!(f, "no Lean statements: {err}"),
             Self::LeanProve(err) => write!(f, "Lean prover: {err}"),

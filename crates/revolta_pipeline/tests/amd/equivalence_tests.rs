@@ -5,8 +5,9 @@ use std::path::Path;
 
 use revolta_amd_analysis::OutputType::F32;
 use revolta_amd_analysis::{ArrayDef, ArrayKind, Element};
-use revolta_equivalence::check::EquivCheckOptions;
-use revolta_pipeline::{CanonicalCheckError, CanonicalCoverage, Inequivalence, check_equivalence};
+use revolta_pipeline::{
+    CanonicalCheckError, CanonicalCoverage, EquivCheckOptions, Inequivalence, check_equivalence,
+};
 
 use crate::common;
 use common::amd::{

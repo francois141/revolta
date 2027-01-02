@@ -8,11 +8,11 @@ use crate::spec::Spec;
 mod canonical;
 mod lean;
 
+pub(crate) use canonical::CanonicalSolveError;
 pub use canonical::{
     CanonicalBackend, CanonicalCheckError, CanonicalCoverage, CanonicalSolution, Element,
     EquivCheckOptions, Inequivalence, check_equivalence,
 };
-pub(crate) use canonical::{CanonicalSolveError, format_first_element};
 pub(crate) use lean::LeanSolveError;
 pub use lean::{LeanBackend, LeanProver, LeanSolution};
 
