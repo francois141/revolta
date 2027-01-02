@@ -139,10 +139,7 @@ fn check_kernel_spec(
         .join(format!("{spec_name}.spec"));
     let spec = std::fs::read_to_string(spec_path).unwrap();
     let dims: HashMap<String, u64> = dims.iter().map(|&(k, v)| (k.into(), v)).collect();
-    let reference = revolta_spec::extract_expressions_from_spec(&spec, &dims)
-        .unwrap()
-        .lower(revolta_expr::Lowering::Folded)
-        .unwrap();
+    let reference = revolta_spec::extract_expressions_from_spec(&spec, &dims).unwrap();
 
     let outputs: Vec<String> = arrays
         .iter()

@@ -52,7 +52,8 @@ pub fn compare_bf16_field(
 
     let (field, mask, constant) = operands(a, b).or_else(|| operands(b, a))?;
 
-    if mask == BF16_EXPONENT && constant == i64::from(BF16_EXPONENT) {
+    if mask == BF16_EXPONENT && constant == i64::from(BF16_EXPONENT) && !arena.has_undefined(field)
+    {
         return Some(arena.bool_val(!equal));
     }
 

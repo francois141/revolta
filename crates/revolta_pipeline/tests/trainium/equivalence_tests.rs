@@ -328,10 +328,7 @@ fn nki_tensor_indirection_matches_specification_and_refutes_changed_offset() {
         ]);
         let values = offsets.iter().map(|&offset| offset as i64).collect();
         let indices = HashMap::from([("index_tensor".to_string(), values)]);
-        revolta_spec::extract_expressions_from_spec_with_indices(&spec, &dims, &indices)
-            .unwrap()
-            .lower(revolta_expr::Lowering::Folded)
-            .unwrap()
+        revolta_spec::extract_expressions_from_spec_with_indices(&spec, &dims, &indices).unwrap()
     };
 
     let reference = indirection_spec(&offsets);
@@ -377,10 +374,7 @@ fn spec_outputs(name: &str, dims: &[(&str, u64)]) -> SymbolicOutputs {
         .iter()
         .map(|&(dim, value)| (dim.to_string(), value))
         .collect::<HashMap<_, _>>();
-    revolta_spec::extract_expressions_from_spec(&spec, &dims)
-        .unwrap()
-        .lower(revolta_expr::Lowering::Folded)
-        .unwrap()
+    revolta_spec::extract_expressions_from_spec(&spec, &dims).unwrap()
 }
 
 fn check_full(

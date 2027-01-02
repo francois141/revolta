@@ -1,6 +1,6 @@
 //! `ExprArena`'s constructors, each folding constants eagerly and exactly.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::node::{
     ExprArena, ExprId, ExprNode, IntegerRounding, NanError, Real, RealRepr, StringId, SymbolId,
@@ -145,10 +145,14 @@ impl ExprArena {
             }
             (ExprNode::RealConst(x), _) if x.is_zero() => return b,
             (_, ExprNode::RealConst(y)) if y.is_zero() => return a,
-            (ExprNode::RealConst(x), other) if x.is_infinite() && !other.is_real_const() => {
+            (ExprNode::RealConst(x), other)
+                if x.is_infinite() && !other.is_real_const() && !self.has_undefined(b) =>
+            {
                 return a;
             }
-            (other, ExprNode::RealConst(y)) if y.is_infinite() && !other.is_real_const() => {
+            (other, ExprNode::RealConst(y))
+                if y.is_infinite() && !other.is_real_const() && !self.has_undefined(a) =>
+            {
                 return b;
             }
             _ => {}
@@ -177,10 +181,14 @@ impl ExprArena {
                 return self.add(a, magnitude);
             }
             (_, ExprNode::RealConst(y)) if y.is_zero() => return a,
-            (ExprNode::RealConst(x), other) if x.is_infinite() && !other.is_real_const() => {
+            (ExprNode::RealConst(x), other)
+                if x.is_infinite() && !other.is_real_const() && !self.has_undefined(b) =>
+            {
                 return a;
             }
-            (other, ExprNode::RealConst(y)) if y.is_infinite() && !other.is_real_const() => {
+            (other, ExprNode::RealConst(y))
+                if y.is_infinite() && !other.is_real_const() && !self.has_undefined(a) =>
+            {
                 let r = y.neg();
                 return self.real(r);
             }
@@ -206,14 +214,26 @@ impl ExprArena {
                     return self.real(r);
                 }
             }
-            // An integer zero annihilates like a real zero, except against a concrete
-            // infinity: 0 * inf is undefined and builds the node unfolded (as `try_mul`).
-            (ExprNode::IntConst(0), other) | (other, ExprNode::IntConst(0)) if !matches!(other, ExprNode::RealConst(r) if r.is_infinite()) =>
+            // Zero annihilates finite and symbolic real terms, while concrete infinities and
+            // undefined operands stay unfolded.
+            (ExprNode::IntConst(0), other)
+                if !matches!(other, ExprNode::RealConst(r) if r.is_infinite())
+                    && !self.has_undefined(b) =>
             {
                 return self.int(0);
             }
-            (ExprNode::RealConst(x), _) if x.is_zero() => return self.real(Real::zero()),
-            (_, ExprNode::RealConst(y)) if y.is_zero() => return self.real(Real::zero()),
+            (other, ExprNode::IntConst(0))
+                if !matches!(other, ExprNode::RealConst(r) if r.is_infinite())
+                    && !self.has_undefined(a) =>
+            {
+                return self.int(0);
+            }
+            (ExprNode::RealConst(x), _) if x.is_zero() && !self.has_undefined(b) => {
+                return self.real(Real::zero());
+            }
+            (_, ExprNode::RealConst(y)) if y.is_zero() && !self.has_undefined(a) => {
+                return self.real(Real::zero());
+            }
             (ExprNode::IntConst(1), _) => return b,
             (_, ExprNode::IntConst(1)) => return a,
             (ExprNode::RealConst(x), _) if x.is_one() => return b,
@@ -538,7 +558,7 @@ impl ExprArena {
                 return self.int(r);
             }
             (_, ExprNode::IntConst(0)) => return a,
-            (ExprNode::IntConst(0), _) => return self.int(0),
+            (ExprNode::IntConst(0), _) if !self.has_undefined(b) => return self.int(0),
             _ => {}
         }
         self.push(ExprNode::LShr(a, b))
@@ -709,6 +729,46 @@ impl ExprArena {
         facts[&root]
     }
 
+    pub(crate) fn has_undefined(&self, root: ExprId) -> bool {
+        if !self.has_undefined_node {
+            return false;
+        }
+        let is_leaf_value = |node: &ExprNode| {
+            matches!(
+                node,
+                ExprNode::IntConst(_)
+                    | ExprNode::RealConst(_)
+                    | ExprNode::BoolConst(_)
+                    | ExprNode::Symbol(_)
+                    | ExprNode::ParamSymbol(_)
+                    | ExprNode::InputElement { .. }
+            )
+        };
+
+        match self.node(root) {
+            ExprNode::Undefined | ExprNode::Discarded => return true,
+            node if is_leaf_value(node) => return false,
+            _ => {}
+        }
+
+        let mut visited = HashSet::new();
+        let mut stack = vec![root];
+        while let Some(current) = stack.pop() {
+            let mut found = false;
+            self.node(current)
+                .for_each_child(|child| match self.node(child) {
+                    ExprNode::Undefined | ExprNode::Discarded => found = true,
+                    node if is_leaf_value(node) => {}
+                    _ if visited.insert(child) => stack.push(child),
+                    _ => {}
+                });
+            if found {
+                return true;
+            }
+        }
+        false
+    }
+
     // =================================================================
     // Boolean builders
     // =================================================================
@@ -716,7 +776,8 @@ impl ExprArena {
     /// Logical AND, folding a constant operand.
     pub fn and(&mut self, a: ExprId, b: ExprId) -> ExprId {
         match (self.as_bool(a), self.as_bool(b)) {
-            (Some(false), _) | (_, Some(false)) => self.bool_val(false),
+            (Some(false), _) if !self.has_undefined(b) => self.bool_val(false),
+            (_, Some(false)) if !self.has_undefined(a) => self.bool_val(false),
             (Some(true), _) => b,
             (_, Some(true)) => a,
             _ => self.push(ExprNode::And(a, b)),
@@ -726,7 +787,8 @@ impl ExprArena {
     /// Logical OR, folding a constant operand.
     pub fn or(&mut self, a: ExprId, b: ExprId) -> ExprId {
         match (self.as_bool(a), self.as_bool(b)) {
-            (Some(true), _) | (_, Some(true)) => self.bool_val(true),
+            (Some(true), _) if !self.has_undefined(b) => self.bool_val(true),
+            (_, Some(true)) if !self.has_undefined(a) => self.bool_val(true),
             (Some(false), _) => b,
             (_, Some(false)) => a,
             _ => self.push(ExprNode::Or(a, b)),

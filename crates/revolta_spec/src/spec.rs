@@ -1,372 +1,32 @@
-//! Mathematical specs: an output array as a formula over other arrays, unfolded into
-//! [`FullOutputs`] with the same [`ExprArena`] constructors the interpreter uses, so a
-//! kernel checks against a spec like against a second kernel. Bounds/indices are concrete.
+//! Unfold concrete array equations into symbolic output expressions and check their footprints.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::ops::Range;
 
-use revolta_expr::FullOutputs;
-use revolta_expr::lower::LowerError;
-use revolta_expr::symbolic_full::{ExprArena, ExprId, NanError, StringId, Type, Width};
+use revolta_expr::symbolic_simplified::StringId;
+use revolta_expr::{ExprArena, ExprId, NanError, SymbolicOutputs};
 
-/// The type of a spec's bitwise operations: every opaque word operation is on 32-bit words.
-const WORD: Type = Type::Bits(Width(32));
-
-/// A row-major shape flattening a multi-dimensional index into the flat element index of
-/// `InputElement` and `FullOutputs::outputs` - the convention a kernel's own address
-/// arithmetic produces, so a spec's reads/writes line up with the interpreter's.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Shape(Vec<u64>);
-
-impl Shape {
-    pub fn new(dims: impl Into<Vec<u64>>) -> Self {
-        Shape(dims.into())
-    }
-
-    pub fn dims(&self) -> &[u64] {
-        &self.0
-    }
-
-    pub fn rank(&self) -> usize {
-        self.0.len()
-    }
-
-    /// Total element count (product of dims; 1 for a rank-0 shape).
-    pub fn size(&self) -> u64 {
-        self.0.iter().product()
-    }
-
-    /// Flatten a multi-dim index (same rank as the shape, each component
-    /// already checked in bounds) to a flat row-major element index.
-    fn flatten(&self, indices: &[u64]) -> u64 {
-        debug_assert_eq!(indices.len(), self.0.len());
-        self.0
-            .iter()
-            .zip(indices)
-            .fold(0u64, |flat, (&d, &i)| flat * d + i)
-    }
-
-    /// Every multi-dim index in ascending flat order (so `unfold`'s
-    /// per-array element list comes out sorted by index, matching
-    /// `FullOutputs::outputs`'s contract).
-    fn indices(&self) -> impl Iterator<Item = Vec<u64>> + '_ {
-        (0..self.size()).map(move |mut flat| {
-            let mut idx = vec![0u64; self.0.len()];
-            for (slot, &d) in idx.iter_mut().zip(&self.0).rev() {
-                *slot = flat % d;
-                flat /= d;
-            }
-            idx
-        })
-    }
-}
-
-/// The operator combining a reduction's terms; an enum (not a bool) so the empty-range
-/// identity (`sum` = 0, `max` = -infinity) and future additions stay exhaustively matched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReduceOp {
-    Sum,
-    Max,
-}
-
-/// The comparison of a `where` condition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Comparison {
-    Greater,
-    GreaterEq,
-    Less,
-    LessEq,
-    Equal,
-    NotEqual,
-}
-
-/// `lhs op rhs`, a `where`'s condition: a truth value, never itself a value, so a spec
-/// cannot add or multiply one.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Condition {
-    pub op: Comparison,
-    pub lhs: SpecExpr,
-    pub rhs: SpecExpr,
-}
-
-/// An index expression: the small integer sublanguage allowed in array index position.
-/// Deliberately not full `SpecExpr` - an index must resolve to one concrete `u64` per
-/// element, as a kernel's own addresses must, so the arrays it reads are index arrays,
-/// whose integers the caller gives.
-#[derive(Debug, Clone, PartialEq)]
-pub enum IndexExpr {
-    Int(u64),
-    Var(String),
-    /// An element of an index array, e.g. `index[i]` in `data[p, index[i]]`.
-    Read {
-        array: String,
-        indices: Vec<IndexExpr>,
-    },
-    Add(Box<IndexExpr>, Box<IndexExpr>),
-    Sub(Box<IndexExpr>, Box<IndexExpr>),
-    Mul(Box<IndexExpr>, Box<IndexExpr>),
-}
-
-impl IndexExpr {
-    pub fn int(v: u64) -> Self {
-        IndexExpr::Int(v)
-    }
-
-    pub fn var(name: impl Into<String>) -> Self {
-        IndexExpr::Var(name.into())
-    }
-}
-
-impl std::ops::Add for IndexExpr {
-    type Output = Self;
-    fn add(self, other: Self) -> Self {
-        IndexExpr::Add(Box::new(self), Box::new(other))
-    }
-}
-
-impl std::ops::Sub for IndexExpr {
-    type Output = Self;
-
-    fn sub(self, other: Self) -> Self {
-        IndexExpr::Sub(Box::new(self), Box::new(other))
-    }
-}
-
-impl std::ops::Mul for IndexExpr {
-    type Output = Self;
-    fn mul(self, other: Self) -> Self {
-        IndexExpr::Mul(Box::new(self), Box::new(other))
-    }
-}
-
-/// A symbolic math expression: constants, array reads, arithmetic, and `Reduce` (unrolled
-/// over a concrete range at unfold time). Evaluating one under a `SpecEnv` and bound
-/// variables yields an `ExprId` of the same kind the interpreter produces.
-#[derive(Debug, Clone, PartialEq)]
-pub enum SpecExpr {
-    Int(i64),
-    Real(f64),
-    /// A bound variable: an output index (from `OutputSpec::vars`) or a
-    /// `Reduce`'s loop variable.
-    Var(String),
-    /// `array[indices]`, flattened row-major per `SpecEnv::arrays`.
-    Index {
-        array: String,
-        indices: Vec<IndexExpr>,
-    },
-    Add(Box<SpecExpr>, Box<SpecExpr>),
-    Sub(Box<SpecExpr>, Box<SpecExpr>),
-    Mul(Box<SpecExpr>, Box<SpecExpr>),
-    Div(Box<SpecExpr>, Box<SpecExpr>),
-    Neg(Box<SpecExpr>),
-    Min(Box<SpecExpr>, Box<SpecExpr>),
-    Max(Box<SpecExpr>, Box<SpecExpr>),
-    Exp(Box<SpecExpr>),
-    Log(Box<SpecExpr>),
-    Sqrt(Box<SpecExpr>),
-    Abs(Box<SpecExpr>),
-    Sign(Box<SpecExpr>),
-    Erf(Box<SpecExpr>),
-    /// The opaque bitwise operations on 32-bit words, as a kernel's `.b32` instructions compute
-    /// them: `and`, `or`, `xor`, `shl` and `shr` (logical) of a word and a word or shift amount.
-    BitAnd(Box<SpecExpr>, Box<SpecExpr>),
-    BitOr(Box<SpecExpr>, Box<SpecExpr>),
-    BitXor(Box<SpecExpr>, Box<SpecExpr>),
-    Shl(Box<SpecExpr>, Box<SpecExpr>),
-    Shr(Box<SpecExpr>, Box<SpecExpr>),
-    /// The complement of a 32-bit word, as `not.b32` computes it, opaque.
-    BitNot(Box<SpecExpr>),
-    /// The number of set bits of a 32-bit word, opaque.
-    Popc(Box<SpecExpr>),
-    /// `op_{var=start}^{end-1} body`, unrolled into `end - start` terms combined by `op`
-    /// (empty-range identity: `0` for `Sum`, `-infinity` for `Max`, as in `ExprArena::max`
-    /// chains). The ends are index expressions over dims and enclosing variables.
-    Reduce {
-        op: ReduceOp,
-        var: String,
-        start: IndexExpr,
-        end: IndexExpr,
-        body: Box<SpecExpr>,
-    },
-    /// `then` where `condition` holds, else `otherwise`, as a kernel's `selp` of a `setp`.
-    Where {
-        condition: Box<Condition>,
-        then: Box<SpecExpr>,
-        otherwise: Box<SpecExpr>,
-    },
-    /// An output element the kernel does not write: only as the whole value of an element,
-    /// chosen by a `where` on index values, which leaves the element out of the footprint.
-    Unwritten,
-    /// `body` with `name` standing for `value`, which is built once however often `body`
-    /// reads it. A let-bound name is a value, never a subscript.
-    Let {
-        name: String,
-        value: Box<SpecExpr>,
-        body: Box<SpecExpr>,
-    },
-}
-
-impl SpecExpr {
-    pub fn int(v: i64) -> Self {
-        SpecExpr::Int(v)
-    }
-
-    pub fn real(v: f64) -> Self {
-        SpecExpr::Real(v)
-    }
-
-    pub fn var(name: impl Into<String>) -> Self {
-        SpecExpr::Var(name.into())
-    }
-
-    pub fn index(array: impl Into<String>, indices: impl Into<Vec<IndexExpr>>) -> Self {
-        SpecExpr::Index {
-            array: array.into(),
-            indices: indices.into(),
-        }
-    }
-
-    pub fn min(self, other: Self) -> Self {
-        SpecExpr::Min(Box::new(self), Box::new(other))
-    }
-
-    pub fn max(self, other: Self) -> Self {
-        SpecExpr::Max(Box::new(self), Box::new(other))
-    }
-
-    pub fn exp(self) -> Self {
-        SpecExpr::Exp(Box::new(self))
-    }
-
-    pub fn log(self) -> Self {
-        SpecExpr::Log(Box::new(self))
-    }
-
-    pub fn sqrt(self) -> Self {
-        SpecExpr::Sqrt(Box::new(self))
-    }
-
-    pub fn abs(self) -> Self {
-        SpecExpr::Abs(Box::new(self))
-    }
-
-    pub fn sign(self) -> Self {
-        SpecExpr::Sign(Box::new(self))
-    }
-
-    pub fn erf(self) -> Self {
-        SpecExpr::Erf(Box::new(self))
-    }
-
-    pub fn select(condition: Condition, then: Self, otherwise: Self) -> Self {
-        SpecExpr::Where {
-            condition: Box::new(condition),
-            then: Box::new(then),
-            otherwise: Box::new(otherwise),
-        }
-    }
-
-    pub fn bit_not(self) -> Self {
-        SpecExpr::BitNot(Box::new(self))
-    }
-
-    pub fn popc(self) -> Self {
-        SpecExpr::Popc(Box::new(self))
-    }
-
-    pub fn reduce(
-        op: ReduceOp,
-        var: impl Into<String>,
-        start: IndexExpr,
-        end: IndexExpr,
-        body: Self,
-    ) -> Self {
-        SpecExpr::Reduce {
-            op,
-            var: var.into(),
-            start,
-            end,
-            body: Box::new(body),
-        }
-    }
-
-    /// `sum(var in 0..end, body)`.
-    pub fn sum(var: impl Into<String>, end: IndexExpr, body: Self) -> Self {
-        Self::reduce(ReduceOp::Sum, var, IndexExpr::Int(0), end, body)
-    }
-
-    /// `max(var in 0..end, body)`.
-    pub fn max_reduce(var: impl Into<String>, end: IndexExpr, body: Self) -> Self {
-        Self::reduce(ReduceOp::Max, var, IndexExpr::Int(0), end, body)
-    }
-}
-
-impl std::ops::Add for SpecExpr {
-    type Output = Self;
-    fn add(self, other: Self) -> Self {
-        SpecExpr::Add(Box::new(self), Box::new(other))
-    }
-}
-
-impl std::ops::Sub for SpecExpr {
-    type Output = Self;
-    fn sub(self, other: Self) -> Self {
-        SpecExpr::Sub(Box::new(self), Box::new(other))
-    }
-}
-
-impl std::ops::Mul for SpecExpr {
-    type Output = Self;
-    fn mul(self, other: Self) -> Self {
-        SpecExpr::Mul(Box::new(self), Box::new(other))
-    }
-}
-
-impl std::ops::Div for SpecExpr {
-    type Output = Self;
-    fn div(self, other: Self) -> Self {
-        SpecExpr::Div(Box::new(self), Box::new(other))
-    }
-}
-
-impl std::ops::Neg for SpecExpr {
-    type Output = Self;
-    fn neg(self) -> Self {
-        SpecExpr::Neg(Box::new(self))
-    }
-}
-
-/// One output array's definition: for every index in `shape` (row-major),
-/// bind `vars[d]` to that dimension's concrete value and evaluate `body`.
-/// `vars` must have the same length as `shape`.
 #[derive(Debug, Clone)]
 pub struct OutputSpec {
     pub array: String,
-    pub shape: Shape,
-    pub vars: Vec<String>,
-    pub body: SpecExpr,
+    pub(crate) shape: Shape,
+    pub(crate) vars: Vec<String>,
+    pub(crate) body: SpecExpr,
 }
 
-/// The concrete context a spec unfolds under: named loop bounds (e.g. `K` in matmul), the
-/// shapes of every array a `SpecExpr::Index` reads, the scalar parameters (symbolic, matched
-/// to a kernel's `SymFloat` params by name), and the arrays whose out-of-shape reads are 0.
 #[derive(Debug, Clone, Default)]
 pub struct SpecEnv {
-    pub dims: HashMap<String, u64>,
-    pub arrays: HashMap<String, Shape>,
-    pub params: HashSet<String>,
-    pub zero_padded: HashSet<String>,
-    /// Each index array's integers, row-major over its shape in `arrays`.
-    pub indices: HashMap<String, Vec<i64>>,
+    pub(crate) dims: HashMap<String, u64>,
+    pub(crate) arrays: HashMap<String, Shape>,
+    pub(crate) params: HashSet<String>,
+    pub(crate) zero_padded: HashSet<String>,
+    pub(crate) indices: HashMap<String, Vec<i64>>,
 }
 
-/// Errors from unfolding a spec: all boundary violations in the spec
-/// itself (an unbound variable, an unknown array/dim, a rank or bounds
-/// mismatch) or in a float literal (see `NanError`).
 #[derive(Debug)]
 pub enum SpecError {
     UnboundVar(String),
-    /// `unwritten` read inside an expression rather than as an element's whole value.
     UnwrittenInExpression {
         array: String,
         index: u64,
@@ -387,183 +47,465 @@ pub enum SpecError {
         index: Vec<i64>,
         shape: Vec<u64>,
     },
-    /// A non-empty reduction range of `var` starting below 0.
     NegativeRangeStart {
         var: String,
         start: i64,
     },
-    /// A subscript reading an array that is not an index array.
     NotAnIndexArray(String),
-    /// An index array read as a value rather than inside a subscript.
     IndexArrayAsValue(String),
-    /// A let-bound name read inside a subscript.
     LetInSubscript(String),
     Nan(NanError),
-    /// The unfolded spec does not lower to the simplified language.
-    Lower(LowerError),
 }
 
 impl fmt::Display for SpecError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnboundVar(name) => write!(f, "unbound variable '{}'", name),
+            Self::UnboundVar(name) => write!(formatter, "unbound variable '{name}'"),
             Self::UnwrittenInExpression { array, index } => write!(
-                f,
-                "'unwritten' inside an expression of {array}[{index}] (it must be the element's value)"
+                formatter,
+                "'unwritten' inside an expression of {array}[{index}] \
+                 (it must be the element's value)"
             ),
             Self::NegativeRangeStart { var, start } => {
-                write!(f, "the range of '{var}' starts at {start}, below 0")
+                write!(formatter, "the range of '{var}' starts at {start}, below 0")
             }
-            Self::UnknownArray(name) => write!(f, "unknown array '{}'", name),
+            Self::UnknownArray(name) => write!(formatter, "unknown array '{name}'"),
             Self::NotAnIndexArray(name) => write!(
-                f,
+                formatter,
                 "array '{name}' is read in a subscript, but only an index array's integers can be"
             ),
             Self::IndexArrayAsValue(name) => {
-                write!(f, "index array '{name}' is read outside a subscript")
-            }
-            Self::LetInSubscript(name) => {
                 write!(
-                    f,
-                    "let-bound '{name}' is a value, but it is read in a subscript"
+                    formatter,
+                    "index array '{name}' is read outside a subscript"
                 )
             }
+            Self::LetInSubscript(name) => write!(
+                formatter,
+                "let-bound '{name}' is a value, but it is read in a subscript"
+            ),
             Self::ShapeVarMismatch {
                 array,
                 expected,
                 found,
             } => write!(
-                f,
-                "output '{}': {} shape dims but {} bound variables",
-                array, expected, found
+                formatter,
+                "output '{array}': {expected} shape dims but {found} bound variables"
             ),
             Self::IndexRankMismatch {
                 array,
                 expected,
                 found,
             } => write!(
-                f,
-                "array '{}': indexed with {} indices but shape has rank {}",
-                array, found, expected
+                formatter,
+                "array '{array}': indexed with {found} indices but shape has rank {expected}"
             ),
             Self::IndexOutOfBounds {
                 array,
                 index,
                 shape,
             } => write!(
-                f,
-                "array '{}': index {:?} out of bounds for shape {:?}",
-                array, index, shape
+                formatter,
+                "array '{array}': index {index:?} out of bounds for shape {shape:?}"
             ),
-            Self::Nan(_) => write!(f, "spec contains a NaN float literal"),
-            Self::Lower(e) => write!(f, "{e}"),
+            Self::Nan(_) => write!(formatter, "spec contains a NaN float literal"),
         }
     }
 }
 
 impl std::error::Error for SpecError {}
 
-impl From<LowerError> for SpecError {
-    fn from(e: LowerError) -> Self {
-        Self::Lower(e)
-    }
-}
-
 impl From<NanError> for SpecError {
-    fn from(e: NanError) -> Self {
-        Self::Nan(e)
+    fn from(error: NanError) -> Self {
+        Self::Nan(error)
     }
 }
 
-/// Unfold every `OutputSpec` into one `FullOutputs` over one shared arena (repeated reads
-/// share `InputElement` identity). `sample` keeps each array's first `sample` written elements
-/// (0 = all); sample the kernel's output identically so indices pair.
-pub fn unfold(specs: &[OutputSpec], env: &SpecEnv, sample: u64) -> Result<FullOutputs, SpecError> {
-    let mut arena = ExprArena::new();
-    let mut array_ids: HashMap<String, StringId> = HashMap::new();
-    let mut memo: ReduceMemo = HashMap::new();
+/// Unfold each output equation into symbolic expressions, keeping all written elements when
+/// `sample` is 0 or at most `sample` per array otherwise.
+pub fn unfold(
+    specs: &[OutputSpec],
+    env: &SpecEnv,
+    sample: u64,
+) -> Result<SymbolicOutputs, SpecError> {
+    let mut state = UnfoldState::default();
     let mut outputs = Vec::with_capacity(specs.len());
+
     for spec in specs {
-        if spec.vars.len() != spec.shape.rank() {
-            return Err(SpecError::ShapeVarMismatch {
-                array: spec.array.clone(),
-                expected: spec.shape.rank(),
-                found: spec.vars.len(),
-            });
-        }
-        let shape_len = usize::try_from(spec.shape.size()).unwrap_or(usize::MAX);
-        let limit = revolta_expr::outputs::sample_limit(shape_len, sample);
-        let mut elems = Vec::with_capacity(limit);
-        for idx in spec.shape.indices() {
-            if elems.len() >= limit {
-                break;
-            }
-            let bindings: Bindings = spec
-                .vars
-                .iter()
-                .cloned()
-                .zip(idx.iter().map(|&i| Bound::Index(i)))
-                .collect();
-            let flat = spec.shape.flatten(&idx);
-            let value = eval(
-                &spec.body,
-                env,
-                &bindings,
-                &mut arena,
-                &mut array_ids,
-                &mut memo,
-            )?;
-            if !arena.is_undefined(value) {
-                elems.push((flat, value));
-            }
-        }
-        outputs.push((spec.array.clone(), elems));
+        let elements = state.unfold_output(spec, env, sample)?;
+        outputs.push((spec.array.clone(), elements));
     }
-    let dependence = arena.undefined_dependence();
-    for (array, elems) in &outputs {
-        if let Some(&(flat, _)) = elems.iter().find(|&&(_, value)| dependence[value]) {
-            return Err(SpecError::UnwrittenInExpression {
-                array: array.clone(),
-                index: flat,
-            });
-        }
-    }
-    Ok(FullOutputs { arena, outputs })
+
+    Ok(SymbolicOutputs {
+        arena: state.arena,
+        outputs,
+    })
 }
 
-/// The flat indices each output writes: every element of its shape except those whose value
-/// evaluates to `unwritten`, decided without building an expression arena.
+/// Return each output array's sorted written flat indices without building expressions.
 pub fn footprint(
     specs: &[OutputSpec],
     env: &SpecEnv,
 ) -> Result<Vec<(String, Vec<u64>)>, SpecError> {
-    let mut out = Vec::with_capacity(specs.len());
+    let mut footprints = Vec::with_capacity(specs.len());
+
     for spec in specs {
-        if spec.vars.len() != spec.shape.rank() {
-            return Err(SpecError::ShapeVarMismatch {
-                array: spec.array.clone(),
-                expected: spec.shape.rank(),
-                found: spec.vars.len(),
-            });
-        }
-        let mut written = Vec::new();
-        for idx in spec.shape.indices() {
-            let bindings: HashMap<String, FootprintValue> = spec
-                .vars
-                .iter()
-                .cloned()
-                .zip(idx.iter().map(|&i| FootprintValue::Index(i as i64)))
-                .collect();
-            if !matches!(
-                eval_footprint(&spec.body, env, &bindings),
-                FootprintValue::Unwritten
-            ) {
-                written.push(spec.shape.flatten(&idx));
-            }
-        }
-        out.push((spec.array.clone(), written));
+        check_output_rank(spec)?;
+        let written = if contains_unwritten(&spec.body) {
+            sparse_footprint(spec, env)
+        } else {
+            (0..spec.shape.size()).collect()
+        };
+        footprints.push((spec.array.clone(), written));
     }
-    Ok(out)
+
+    Ok(footprints)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Shape(Vec<u64>);
+
+impl Shape {
+    pub(crate) fn new(dims: impl Into<Vec<u64>>) -> Self {
+        Self(dims.into())
+    }
+
+    pub(crate) fn size(&self) -> u64 {
+        self.0.iter().product()
+    }
+
+    fn fill_coordinates(&self, mut flat_index: u64, coordinates: &mut [u64]) {
+        debug_assert_eq!(coordinates.len(), self.0.len());
+        for (slot, &dim) in coordinates.iter_mut().zip(&self.0).rev() {
+            *slot = flat_index % dim;
+            flat_index /= dim;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReduceOp {
+    Sum,
+    Max,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Comparison {
+    Greater,
+    GreaterEq,
+    Less,
+    LessEq,
+    Equal,
+    NotEqual,
+}
+
+impl Comparison {
+    fn holds_for_indices(self, left: i64, right: i64) -> bool {
+        match self {
+            Self::Greater => left > right,
+            Self::GreaterEq => left >= right,
+            Self::Less => left < right,
+            Self::LessEq => left <= right,
+            Self::Equal => left == right,
+            Self::NotEqual => left != right,
+        }
+    }
+
+    fn build_expr(self, arena: &mut ExprArena, left: ExprId, right: ExprId) -> ExprId {
+        match self {
+            Self::Greater => arena.gt(left, right),
+            Self::GreaterEq => arena.ge(left, right),
+            Self::Less => arena.lt(left, right),
+            Self::LessEq => arena.le(left, right),
+            Self::Equal => arena.eq(left, right),
+            Self::NotEqual => arena.ne(left, right),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Condition {
+    pub(crate) op: Comparison,
+    pub(crate) lhs: SpecExpr,
+    pub(crate) rhs: SpecExpr,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum IndexExpr {
+    Int(u64),
+    Var(String),
+    Read {
+        array: String,
+        indices: Vec<IndexExpr>,
+    },
+    Add(Box<IndexExpr>, Box<IndexExpr>),
+    Sub(Box<IndexExpr>, Box<IndexExpr>),
+    Mul(Box<IndexExpr>, Box<IndexExpr>),
+}
+
+impl IndexExpr {
+    pub(crate) fn int(value: u64) -> Self {
+        Self::Int(value)
+    }
+
+    pub(crate) fn var(name: impl Into<String>) -> Self {
+        Self::Var(name.into())
+    }
+}
+
+impl std::ops::Add for IndexExpr {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self::Add(Box::new(self), Box::new(other))
+    }
+}
+
+impl std::ops::Sub for IndexExpr {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self::Sub(Box::new(self), Box::new(other))
+    }
+}
+
+impl std::ops::Mul for IndexExpr {
+    type Output = Self;
+
+    fn mul(self, other: Self) -> Self {
+        Self::Mul(Box::new(self), Box::new(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SpecExpr {
+    Int(i64),
+    Real(f64),
+    Var(String),
+    Index {
+        array: String,
+        indices: Vec<IndexExpr>,
+    },
+    Add(Box<SpecExpr>, Box<SpecExpr>),
+    Sub(Box<SpecExpr>, Box<SpecExpr>),
+    Mul(Box<SpecExpr>, Box<SpecExpr>),
+    Div(Box<SpecExpr>, Box<SpecExpr>),
+    Neg(Box<SpecExpr>),
+    Min(Box<SpecExpr>, Box<SpecExpr>),
+    Max(Box<SpecExpr>, Box<SpecExpr>),
+    Exp(Box<SpecExpr>),
+    Log(Box<SpecExpr>),
+    Sqrt(Box<SpecExpr>),
+    Abs(Box<SpecExpr>),
+    Sign(Box<SpecExpr>),
+    Erf(Box<SpecExpr>),
+    BitAnd(Box<SpecExpr>, Box<SpecExpr>),
+    BitOr(Box<SpecExpr>, Box<SpecExpr>),
+    BitXor(Box<SpecExpr>, Box<SpecExpr>),
+    Shl(Box<SpecExpr>, Box<SpecExpr>),
+    // Logical right shift.
+    Shr(Box<SpecExpr>, Box<SpecExpr>),
+    BitNot(Box<SpecExpr>),
+    Popc(Box<SpecExpr>),
+    Reduce {
+        op: ReduceOp,
+        var: String,
+        start: IndexExpr,
+        end: IndexExpr,
+        body: Box<SpecExpr>,
+    },
+    Where {
+        condition: Box<Condition>,
+        then: Box<SpecExpr>,
+        otherwise: Box<SpecExpr>,
+    },
+    // Marks an element omitted from the output footprint.
+    Unwritten,
+    Let {
+        name: String,
+        value: Box<SpecExpr>,
+        body: Box<SpecExpr>,
+    },
+}
+
+impl SpecExpr {
+    pub(crate) fn int(value: i64) -> Self {
+        Self::Int(value)
+    }
+
+    pub(crate) fn real(value: f64) -> Self {
+        Self::Real(value)
+    }
+
+    pub(crate) fn var(name: impl Into<String>) -> Self {
+        Self::Var(name.into())
+    }
+
+    pub(crate) fn index(array: impl Into<String>, indices: impl Into<Vec<IndexExpr>>) -> Self {
+        Self::Index {
+            array: array.into(),
+            indices: indices.into(),
+        }
+    }
+
+    pub(crate) fn min(self, other: Self) -> Self {
+        Self::Min(Box::new(self), Box::new(other))
+    }
+
+    pub(crate) fn max(self, other: Self) -> Self {
+        Self::Max(Box::new(self), Box::new(other))
+    }
+
+    pub(crate) fn exp(self) -> Self {
+        Self::Exp(Box::new(self))
+    }
+
+    pub(crate) fn log(self) -> Self {
+        Self::Log(Box::new(self))
+    }
+
+    pub(crate) fn sqrt(self) -> Self {
+        Self::Sqrt(Box::new(self))
+    }
+
+    pub(crate) fn abs(self) -> Self {
+        Self::Abs(Box::new(self))
+    }
+
+    pub(crate) fn sign(self) -> Self {
+        Self::Sign(Box::new(self))
+    }
+
+    pub(crate) fn erf(self) -> Self {
+        Self::Erf(Box::new(self))
+    }
+
+    pub(crate) fn select(condition: Condition, then: Self, otherwise: Self) -> Self {
+        Self::Where {
+            condition: Box::new(condition),
+            then: Box::new(then),
+            otherwise: Box::new(otherwise),
+        }
+    }
+
+    pub(crate) fn bit_not(self) -> Self {
+        Self::BitNot(Box::new(self))
+    }
+
+    pub(crate) fn popc(self) -> Self {
+        Self::Popc(Box::new(self))
+    }
+
+    pub(crate) fn reduce(
+        op: ReduceOp,
+        var: impl Into<String>,
+        start: IndexExpr,
+        end: IndexExpr,
+        body: Self,
+    ) -> Self {
+        Self::Reduce {
+            op,
+            var: var.into(),
+            start,
+            end,
+            body: Box::new(body),
+        }
+    }
+}
+
+impl std::ops::Add for SpecExpr {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self::Add(Box::new(self), Box::new(other))
+    }
+}
+
+impl std::ops::Sub for SpecExpr {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self::Sub(Box::new(self), Box::new(other))
+    }
+}
+
+impl std::ops::Mul for SpecExpr {
+    type Output = Self;
+
+    fn mul(self, other: Self) -> Self {
+        Self::Mul(Box::new(self), Box::new(other))
+    }
+}
+
+impl std::ops::Div for SpecExpr {
+    type Output = Self;
+
+    fn div(self, other: Self) -> Self {
+        Self::Div(Box::new(self), Box::new(other))
+    }
+}
+
+impl std::ops::Neg for SpecExpr {
+    type Output = Self;
+
+    fn neg(self) -> Self {
+        Self::Neg(Box::new(self))
+    }
+}
+
+fn check_output_rank(spec: &OutputSpec) -> Result<(), SpecError> {
+    let rank = spec.shape.0.len();
+    if spec.vars.len() != rank {
+        return Err(SpecError::ShapeVarMismatch {
+            array: spec.array.clone(),
+            expected: rank,
+            found: spec.vars.len(),
+        });
+    }
+    Ok(())
+}
+
+fn contains_unwritten(expr: &SpecExpr) -> bool {
+    match expr {
+        SpecExpr::Unwritten => true,
+        SpecExpr::Int(_) | SpecExpr::Real(_) | SpecExpr::Var(_) | SpecExpr::Index { .. } => false,
+        SpecExpr::Neg(operand)
+        | SpecExpr::Exp(operand)
+        | SpecExpr::Log(operand)
+        | SpecExpr::Sqrt(operand)
+        | SpecExpr::Abs(operand)
+        | SpecExpr::Sign(operand)
+        | SpecExpr::Erf(operand)
+        | SpecExpr::BitNot(operand)
+        | SpecExpr::Popc(operand)
+        | SpecExpr::Reduce { body: operand, .. } => contains_unwritten(operand),
+        SpecExpr::Add(left, right)
+        | SpecExpr::Sub(left, right)
+        | SpecExpr::Mul(left, right)
+        | SpecExpr::Div(left, right)
+        | SpecExpr::Min(left, right)
+        | SpecExpr::Max(left, right)
+        | SpecExpr::BitAnd(left, right)
+        | SpecExpr::BitOr(left, right)
+        | SpecExpr::BitXor(left, right)
+        | SpecExpr::Shl(left, right)
+        | SpecExpr::Shr(left, right)
+        | SpecExpr::Let {
+            value: left,
+            body: right,
+            ..
+        } => contains_unwritten(left) || contains_unwritten(right),
+        SpecExpr::Where {
+            condition,
+            then,
+            otherwise,
+        } => {
+            contains_unwritten(&condition.lhs)
+                || contains_unwritten(&condition.rhs)
+                || contains_unwritten(then)
+                || contains_unwritten(otherwise)
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -573,50 +515,56 @@ enum FootprintValue {
     Unwritten,
 }
 
-// Lightweight arena-free evaluator for `footprint`: tracks integer index expressions,
-// `unwritten` values, and `let` bindings/shadowing so `footprint` matches `unfold`.
+fn sparse_footprint(spec: &OutputSpec, env: &SpecEnv) -> Vec<u64> {
+    let mut coordinates = vec![0u64; spec.shape.0.len()];
+    let mut bindings: Vec<(String, FootprintValue)> = spec
+        .vars
+        .iter()
+        .map(|name| (name.clone(), FootprintValue::Index(0)))
+        .collect();
+    let mut written = Vec::new();
+
+    for flat_index in 0..spec.shape.size() {
+        spec.shape.fill_coordinates(flat_index, &mut coordinates);
+        for ((_, slot_value), &coord) in bindings.iter_mut().zip(&coordinates) {
+            *slot_value = FootprintValue::Index(coord as i64);
+        }
+
+        if !matches!(
+            eval_footprint(&spec.body, env, &mut bindings),
+            FootprintValue::Unwritten
+        ) {
+            written.push(flat_index);
+        }
+    }
+
+    written
+}
+
 fn eval_footprint(
     expr: &SpecExpr,
     env: &SpecEnv,
-    bindings: &HashMap<String, FootprintValue>,
+    bindings: &mut Vec<(String, FootprintValue)>,
 ) -> FootprintValue {
     match expr {
         SpecExpr::Unwritten => FootprintValue::Unwritten,
-        SpecExpr::Int(v) => FootprintValue::Index(*v),
-        SpecExpr::Var(name) => match bindings.get(name) {
-            Some(&value) => value,
+        SpecExpr::Int(value) => FootprintValue::Index(*value),
+        SpecExpr::Var(name) => match lookup_binding(bindings, name) {
+            Some(value) => value,
             None if env.params.contains(name) => FootprintValue::Written,
-            None => env.dims.get(name).map_or(FootprintValue::Written, |&d| {
-                FootprintValue::Index(d as i64)
+            None => env.dims.get(name).map_or(FootprintValue::Written, |&dim| {
+                FootprintValue::Index(dim as i64)
             }),
         },
-        SpecExpr::Add(a, b) => match (
-            eval_footprint(a, env, bindings),
-            eval_footprint(b, env, bindings),
-        ) {
-            (FootprintValue::Index(x), FootprintValue::Index(y)) => x
-                .checked_add(y)
-                .map_or(FootprintValue::Written, FootprintValue::Index),
-            _ => FootprintValue::Written,
-        },
-        SpecExpr::Sub(a, b) => match (
-            eval_footprint(a, env, bindings),
-            eval_footprint(b, env, bindings),
-        ) {
-            (FootprintValue::Index(x), FootprintValue::Index(y)) => x
-                .checked_sub(y)
-                .map_or(FootprintValue::Written, FootprintValue::Index),
-            _ => FootprintValue::Written,
-        },
-        SpecExpr::Mul(a, b) => match (
-            eval_footprint(a, env, bindings),
-            eval_footprint(b, env, bindings),
-        ) {
-            (FootprintValue::Index(x), FootprintValue::Index(y)) => x
-                .checked_mul(y)
-                .map_or(FootprintValue::Written, FootprintValue::Index),
-            _ => FootprintValue::Written,
-        },
+        SpecExpr::Add(left, right) => {
+            eval_footprint_binary(left, right, env, bindings, i64::checked_add)
+        }
+        SpecExpr::Sub(left, right) => {
+            eval_footprint_binary(left, right, env, bindings, i64::checked_sub)
+        }
+        SpecExpr::Mul(left, right) => {
+            eval_footprint_binary(left, right, env, bindings, i64::checked_mul)
+        }
         SpecExpr::Where {
             condition,
             then,
@@ -625,168 +573,489 @@ fn eval_footprint(
             eval_footprint(&condition.lhs, env, bindings),
             eval_footprint(&condition.rhs, env, bindings),
         ) {
-            (FootprintValue::Index(a), FootprintValue::Index(b)) => {
-                let holds = match condition.op {
-                    Comparison::Greater => a > b,
-                    Comparison::GreaterEq => a >= b,
-                    Comparison::Less => a < b,
-                    Comparison::LessEq => a <= b,
-                    Comparison::Equal => a == b,
-                    Comparison::NotEqual => a != b,
+            (FootprintValue::Index(left_index), FootprintValue::Index(right_index)) => {
+                let chosen = if condition.op.holds_for_indices(left_index, right_index) {
+                    then
+                } else {
+                    otherwise
                 };
-                eval_footprint(if holds { then } else { otherwise }, env, bindings)
+                eval_footprint(chosen, env, bindings)
             }
             _ => FootprintValue::Written,
         },
         SpecExpr::Let { name, value, body } => {
             let bound = eval_footprint(value, env, bindings);
-            let mut inner = bindings.clone();
-            inner.insert(name.clone(), bound);
-            eval_footprint(body, env, &inner)
+            bindings.push((name.clone(), bound));
+            let evaluated = eval_footprint(body, env, bindings);
+            bindings.pop();
+            evaluated
         }
         _ => FootprintValue::Written,
     }
 }
 
-/// Resolve a bare name in expression/index position: a bound variable (output index or
-/// loop variable) takes precedence, falling back to a `dim`'s concrete value so e.g.
-/// `sum(...) / N` can reference a declared `dim` directly.
-fn resolve_var(name: &str, env: &SpecEnv, bindings: &Bindings) -> Result<u64, SpecError> {
-    match bindings.get(name) {
-        Some(Bound::Index(v)) => Ok(*v),
-        Some(Bound::Value(_)) => Err(SpecError::LetInSubscript(name.to_string())),
-        None => env
-            .dims
-            .get(name)
-            .copied()
-            .ok_or_else(|| SpecError::UnboundVar(name.to_string())),
+fn eval_footprint_binary(
+    left: &SpecExpr,
+    right: &SpecExpr,
+    env: &SpecEnv,
+    bindings: &mut Vec<(String, FootprintValue)>,
+    combine: fn(i64, i64) -> Option<i64>,
+) -> FootprintValue {
+    let left_value = eval_footprint(left, env, bindings);
+    let right_value = eval_footprint(right, env, bindings);
+    match (left_value, right_value) {
+        (FootprintValue::Index(left_index), FootprintValue::Index(right_index)) => {
+            combine(left_index, right_index).map_or(FootprintValue::Written, FootprintValue::Index)
+        }
+        _ => FootprintValue::Written,
     }
 }
 
-/// Signed, so a zero-padded array's out-of-shape taps (e.g. `4 * h + kh - 2` near the
-/// border) can go negative; the read site decides whether that is an error.
-fn eval_index(expr: &IndexExpr, env: &SpecEnv, bindings: &Bindings) -> Result<i64, SpecError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Bound {
+    Index(u64),
+    Value(Option<ExprId>),
+}
+
+#[derive(Default)]
+struct UnfoldState {
+    arena: ExprArena,
+    array_ids: HashMap<String, StringId>,
+    input_elements: HashMap<(StringId, u64), ExprId>,
+    param_symbols: HashMap<String, ExprId>,
+    reduce_free_vars: HashMap<usize, Vec<String>>,
+    reduce_memo: HashMap<(usize, Vec<Option<Bound>>), ExprId>,
+    current_array: String,
+    current_index: u64,
+}
+
+impl UnfoldState {
+    fn unfold_output(
+        &mut self,
+        spec: &OutputSpec,
+        env: &SpecEnv,
+        sample: u64,
+    ) -> Result<Vec<(u64, ExprId)>, SpecError> {
+        check_output_rank(spec)?;
+
+        let shape_len = usize::try_from(spec.shape.size()).unwrap_or(usize::MAX);
+        let limit = revolta_expr::outputs::sample_limit(shape_len, sample);
+        let mut elements = Vec::with_capacity(limit);
+        let mut coordinates = vec![0u64; spec.shape.0.len()];
+        let mut bindings: Vec<(String, Bound)> = spec
+            .vars
+            .iter()
+            .map(|name| (name.clone(), Bound::Index(0)))
+            .collect();
+
+        self.current_array.clone_from(&spec.array);
+        for flat_index in 0..spec.shape.size() {
+            if elements.len() >= limit {
+                break;
+            }
+
+            self.current_index = flat_index;
+            spec.shape.fill_coordinates(flat_index, &mut coordinates);
+            for ((_, bound_slot), &coord) in bindings.iter_mut().zip(&coordinates) {
+                *bound_slot = Bound::Index(coord);
+            }
+
+            if let Some(value) = self.eval_element(&spec.body, env, &mut bindings)? {
+                elements.push((flat_index, value));
+            }
+        }
+
+        Ok(elements)
+    }
+
+    fn input_element(&mut self, array: &str, index: u64) -> ExprId {
+        let array_id = match self.array_ids.get(array) {
+            Some(&existing) => existing,
+            None => {
+                let interned = self.arena.intern_string(array);
+                self.array_ids.insert(array.to_owned(), interned);
+                interned
+            }
+        };
+
+        *self
+            .input_elements
+            .entry((array_id, index))
+            .or_insert_with(|| self.arena.input_element(array_id, index))
+    }
+
+    fn param_symbol(&mut self, name: &str) -> ExprId {
+        if let Some(&expr_id) = self.param_symbols.get(name) {
+            return expr_id;
+        }
+
+        let expr_id = self.arena.param_symbol(name);
+        self.param_symbols.insert(name.to_owned(), expr_id);
+        expr_id
+    }
+
+    fn eval(
+        &mut self,
+        expr: &SpecExpr,
+        env: &SpecEnv,
+        bindings: &mut Vec<(String, Bound)>,
+    ) -> Result<ExprId, SpecError> {
+        self.eval_element(expr, env, bindings)?
+            .ok_or_else(|| SpecError::UnwrittenInExpression {
+                array: self.current_array.clone(),
+                index: self.current_index,
+            })
+    }
+
+    fn eval_element(
+        &mut self,
+        expr: &SpecExpr,
+        env: &SpecEnv,
+        bindings: &mut Vec<(String, Bound)>,
+    ) -> Result<Option<ExprId>, SpecError> {
+        match expr {
+            SpecExpr::Int(value) => Ok(Some(self.arena.int(*value))),
+            SpecExpr::Unwritten => Ok(None),
+            SpecExpr::Real(value) => Ok(Some(self.arena.float_from_f64(*value)?)),
+            SpecExpr::Var(name) => match lookup_binding(bindings, name) {
+                Some(Bound::Value(value)) => Ok(value),
+                Some(Bound::Index(index)) => Ok(Some(self.arena.int(index as i64))),
+                None if env.params.contains(name) => Ok(Some(self.param_symbol(name))),
+                None => {
+                    let dim = env
+                        .dims
+                        .get(name)
+                        .copied()
+                        .ok_or_else(|| SpecError::UnboundVar(name.clone()))?;
+                    Ok(Some(self.arena.int(dim as i64)))
+                }
+            },
+            SpecExpr::Index { array, indices } => {
+                if env.indices.contains_key(array) {
+                    return Err(SpecError::IndexArrayAsValue(array.clone()));
+                }
+                match in_bounds(array, indices, env, bindings) {
+                    Ok(flat_index) => Ok(Some(self.input_element(array, flat_index))),
+                    Err(SpecError::IndexOutOfBounds { array: read, .. })
+                        if read == *array && env.zero_padded.contains(array) =>
+                    {
+                        Ok(Some(self.arena.int(0)))
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            SpecExpr::Add(left, right) => {
+                self.eval_binary(left, right, env, bindings, ExprArena::add)
+            }
+            SpecExpr::Sub(left, right) => {
+                self.eval_binary(left, right, env, bindings, ExprArena::sub)
+            }
+            SpecExpr::Mul(left, right) => {
+                self.eval_binary(left, right, env, bindings, ExprArena::mul)
+            }
+            SpecExpr::Div(left, right) => {
+                self.eval_binary(left, right, env, bindings, ExprArena::div)
+            }
+            SpecExpr::Min(left, right) => {
+                self.eval_binary(left, right, env, bindings, ExprArena::min)
+            }
+            SpecExpr::Max(left, right) => {
+                self.eval_binary(left, right, env, bindings, ExprArena::max)
+            }
+            SpecExpr::BitAnd(left, right) => {
+                self.eval_binary(left, right, env, bindings, ExprArena::bit_and)
+            }
+            SpecExpr::BitOr(left, right) => {
+                self.eval_binary(left, right, env, bindings, ExprArena::bit_or)
+            }
+            SpecExpr::BitXor(left, right) => {
+                self.eval_binary(left, right, env, bindings, ExprArena::bit_xor)
+            }
+            SpecExpr::Shl(left, right) => {
+                self.eval_binary(left, right, env, bindings, ExprArena::shl)
+            }
+            SpecExpr::Shr(left, right) => {
+                self.eval_binary(left, right, env, bindings, ExprArena::lshr)
+            }
+            SpecExpr::Neg(operand) => self.eval_unary(operand, env, bindings, ExprArena::neg),
+            SpecExpr::Exp(operand) => self.eval_unary(operand, env, bindings, ExprArena::exp),
+            SpecExpr::Log(operand) => self.eval_unary(operand, env, bindings, ExprArena::log),
+            SpecExpr::Sqrt(operand) => self.eval_unary(operand, env, bindings, ExprArena::sqrt),
+            SpecExpr::Abs(operand) => self.eval_unary(operand, env, bindings, ExprArena::abs),
+            SpecExpr::Sign(operand) => self.eval_unary(operand, env, bindings, ExprArena::sign),
+            SpecExpr::Erf(operand) => self.eval_unary(operand, env, bindings, ExprArena::erf),
+            SpecExpr::BitNot(operand) => {
+                self.eval_unary(operand, env, bindings, ExprArena::bit_not)
+            }
+            SpecExpr::Popc(operand) => self.eval_unary(operand, env, bindings, ExprArena::popc),
+            SpecExpr::Where {
+                condition,
+                then,
+                otherwise,
+            } => {
+                let lhs = self.eval(&condition.lhs, env, bindings)?;
+                let rhs = self.eval(&condition.rhs, env, bindings)?;
+                let holds = condition.op.build_expr(&mut self.arena, lhs, rhs);
+
+                // Concrete index conditions evaluate only the taken branch so the other may read
+                // out of bounds.
+                if let Some(decided) = self.arena.as_bool(holds) {
+                    let taken = if decided { then } else { otherwise };
+                    return self.eval_element(taken, env, bindings);
+                }
+
+                let then_id = self.eval(then, env, bindings)?;
+                let otherwise_id = self.eval(otherwise, env, bindings)?;
+                Ok(Some(self.arena.select(holds, then_id, otherwise_id)))
+            }
+            SpecExpr::Let { name, value, body } => {
+                let bound_value = self.eval_element(value, env, bindings)?;
+                bindings.push((name.clone(), Bound::Value(bound_value)));
+                let evaluated = self.eval_element(body, env, bindings);
+                bindings.pop();
+                evaluated
+            }
+            SpecExpr::Reduce {
+                op,
+                var,
+                start,
+                end,
+                body,
+            } => {
+                let memo_key = self.reduce_memo_key(expr, bindings);
+                if let Some(&cached) = self.reduce_memo.get(&memo_key) {
+                    return Ok(Some(cached));
+                }
+
+                let range = eval_reduce_range(var, start, end, env, bindings)?;
+                let reduced = self.eval_reduction(*op, var, range, body, env, bindings)?;
+                self.reduce_memo.insert(memo_key, reduced);
+                Ok(Some(reduced))
+            }
+        }
+    }
+
+    fn eval_unary(
+        &mut self,
+        operand: &SpecExpr,
+        env: &SpecEnv,
+        bindings: &mut Vec<(String, Bound)>,
+        build: fn(&mut ExprArena, ExprId) -> ExprId,
+    ) -> Result<Option<ExprId>, SpecError> {
+        let operand_id = self.eval(operand, env, bindings)?;
+        Ok(Some(build(&mut self.arena, operand_id)))
+    }
+
+    fn eval_binary(
+        &mut self,
+        left: &SpecExpr,
+        right: &SpecExpr,
+        env: &SpecEnv,
+        bindings: &mut Vec<(String, Bound)>,
+        build: fn(&mut ExprArena, ExprId, ExprId) -> ExprId,
+    ) -> Result<Option<ExprId>, SpecError> {
+        let left_id = self.eval(left, env, bindings)?;
+        let right_id = self.eval(right, env, bindings)?;
+        Ok(Some(build(&mut self.arena, left_id, right_id)))
+    }
+
+    fn reduce_memo_key(
+        &mut self,
+        site: &SpecExpr,
+        bindings: &[(String, Bound)],
+    ) -> (usize, Vec<Option<Bound>>) {
+        let site_id = site as *const SpecExpr as usize;
+        let free_names = self.reduce_free_vars.entry(site_id).or_insert_with(|| {
+            let mut names = HashSet::new();
+            free_vars(site, &mut names);
+            let mut sorted: Vec<String> = names.into_iter().collect();
+            sorted.sort();
+            sorted
+        });
+
+        let bound_values = free_names
+            .iter()
+            .map(|name| lookup_binding(bindings, name))
+            .collect();
+        (site_id, bound_values)
+    }
+
+    fn eval_reduction(
+        &mut self,
+        op: ReduceOp,
+        var: &str,
+        range: Range<u64>,
+        body: &SpecExpr,
+        env: &SpecEnv,
+        bindings: &mut Vec<(String, Bound)>,
+    ) -> Result<ExprId, SpecError> {
+        let mut accumulator = match op {
+            ReduceOp::Sum => self.arena.int(0),
+            ReduceOp::Max => self.arena.float_from_f64(f64::NEG_INFINITY)?,
+        };
+
+        let slot = bindings.len();
+        bindings.push((var.to_string(), Bound::Index(0)));
+        for index in range {
+            bindings[slot].1 = Bound::Index(index);
+            let term = match self.eval(body, env, bindings) {
+                Ok(term) => term,
+                Err(error) => {
+                    bindings.pop();
+                    return Err(error);
+                }
+            };
+            accumulator = match op {
+                ReduceOp::Sum => self.arena.add(accumulator, term),
+                ReduceOp::Max => self.arena.max(accumulator, term),
+            };
+        }
+        bindings.pop();
+
+        Ok(accumulator)
+    }
+}
+
+fn lookup_binding<T: Copy>(bindings: &[(String, T)], name: &str) -> Option<T> {
+    bindings
+        .iter()
+        .rev()
+        .find(|(bound_name, _)| bound_name == name)
+        .map(|&(_, bound)| bound)
+}
+
+fn eval_reduce_range(
+    var: &str,
+    start: &IndexExpr,
+    end: &IndexExpr,
+    env: &SpecEnv,
+    bindings: &[(String, Bound)],
+) -> Result<Range<u64>, SpecError> {
+    let range_start = eval_index(start, env, bindings)?;
+    let range_end = eval_index(end, env, bindings)?;
+    if range_start < 0 && range_end > range_start {
+        return Err(SpecError::NegativeRangeStart {
+            var: var.to_string(),
+            start: range_start,
+        });
+    }
+    Ok(range_start.max(0) as u64..range_end.max(0) as u64)
+}
+
+fn eval_index(
+    expr: &IndexExpr,
+    env: &SpecEnv,
+    bindings: &[(String, Bound)],
+) -> Result<i64, SpecError> {
+    // Signed arithmetic lets zero-padded border offsets evaluate below zero.
     match expr {
-        IndexExpr::Int(v) => Ok(*v as i64),
-        IndexExpr::Var(name) => resolve_var(name, env, bindings).map(|v| v as i64),
+        IndexExpr::Int(value) => Ok(*value as i64),
+        IndexExpr::Var(name) => match lookup_binding(bindings, name) {
+            Some(Bound::Index(index)) => Ok(index as i64),
+            Some(Bound::Value(_)) => Err(SpecError::LetInSubscript(name.clone())),
+            None => env
+                .dims
+                .get(name)
+                .map(|&dim| dim as i64)
+                .ok_or_else(|| SpecError::UnboundVar(name.clone())),
+        },
         IndexExpr::Read { array, indices } => {
             let Some(values) = env.indices.get(array) else {
-                return Err(match env.arrays.contains_key(array) {
-                    true => SpecError::NotAnIndexArray(array.clone()),
-                    false => SpecError::UnknownArray(array.clone()),
+                return Err(if env.arrays.contains_key(array) {
+                    SpecError::NotAnIndexArray(array.clone())
+                } else {
+                    SpecError::UnknownArray(array.clone())
                 });
             };
-            let flat = in_bounds(array, indices, env, bindings)?;
-            Ok(values[flat as usize])
+            let flat_index = in_bounds(array, indices, env, bindings)?;
+            Ok(values[flat_index as usize])
         }
-        IndexExpr::Add(a, b) => Ok(eval_index(a, env, bindings)? + eval_index(b, env, bindings)?),
-        IndexExpr::Sub(a, b) => Ok(eval_index(a, env, bindings)? - eval_index(b, env, bindings)?),
-        IndexExpr::Mul(a, b) => Ok(eval_index(a, env, bindings)? * eval_index(b, env, bindings)?),
+        IndexExpr::Add(left, right) => {
+            Ok(eval_index(left, env, bindings)? + eval_index(right, env, bindings)?)
+        }
+        IndexExpr::Sub(left, right) => {
+            Ok(eval_index(left, env, bindings)? - eval_index(right, env, bindings)?)
+        }
+        IndexExpr::Mul(left, right) => {
+            Ok(eval_index(left, env, bindings)? * eval_index(right, env, bindings)?)
+        }
     }
 }
 
-/// The row-major offset of `array[indices]`, which must lie within its shape.
 fn in_bounds(
     array: &str,
     indices: &[IndexExpr],
     env: &SpecEnv,
-    bindings: &Bindings,
+    bindings: &[(String, Bound)],
 ) -> Result<u64, SpecError> {
     let shape = env
         .arrays
         .get(array)
         .ok_or_else(|| SpecError::UnknownArray(array.to_string()))?;
-    if indices.len() != shape.rank() {
+    let rank = shape.0.len();
+    if indices.len() != rank {
         return Err(SpecError::IndexRankMismatch {
             array: array.to_string(),
-            expected: shape.rank(),
+            expected: rank,
             found: indices.len(),
         });
     }
-    let idx: Vec<i64> = indices
-        .iter()
-        .map(|e| eval_index(e, env, bindings))
-        .collect::<Result<_, _>>()?;
-    if idx
-        .iter()
-        .zip(shape.dims())
-        .any(|(&i, &d)| i < 0 || i as u64 >= d)
-    {
-        return Err(SpecError::IndexOutOfBounds {
-            array: array.to_string(),
-            index: idx,
-            shape: shape.dims().to_vec(),
-        });
+
+    let mut flat_index = 0u64;
+    for (index_expr, &dim) in indices.iter().zip(&shape.0) {
+        let coord = eval_index(index_expr, env, bindings)?;
+        if coord < 0 || coord as u64 >= dim {
+            let full_index = indices
+                .iter()
+                .map(|expr| eval_index(expr, env, bindings))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Err(SpecError::IndexOutOfBounds {
+                array: array.to_string(),
+                index: full_index,
+                shape: shape.0.clone(),
+            });
+        }
+        flat_index = flat_index * dim + coord as u64;
     }
-    let idx: Vec<u64> = idx.into_iter().map(|i| i as u64).collect();
-    Ok(shape.flatten(&idx))
+
+    Ok(flat_index)
 }
 
-fn array_string_id(
-    array: &str,
-    arena: &mut ExprArena,
-    array_ids: &mut HashMap<String, StringId>,
-) -> StringId {
-    if let Some(&string_id) = array_ids.get(array) {
-        return string_id;
-    }
-    let string_id = arena.intern_string(array);
-    array_ids.insert(array.to_owned(), string_id);
-    string_id
-}
-
-/// `Reduce` cache keyed on the site (`SpecExpr` address, stable while `specs` is borrowed)
-/// plus the bindings of the body's free variables other than its loop variable, so e.g. a
-/// softmax row's max is built once per row, not once per element.
-type ReduceMemo = HashMap<(usize, Vec<(String, Bound)>), ExprId>;
-
-/// What a name in scope stands for: an output index or loop variable, or a `let`'s value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum Bound {
-    Index(u64),
-    Value(ExprId),
-}
-
-type Bindings = HashMap<String, Bound>;
-
-/// The variable names `expr` reads (for `Reduce`'s memo key): a nested
-/// `Reduce`'s own loop variable is excluded from its body's contribution
-/// (standard capture), but anything else propagates up.
-fn free_vars(expr: &SpecExpr, out: &mut std::collections::HashSet<String>) {
+fn free_vars(expr: &SpecExpr, out: &mut HashSet<String>) {
     match expr {
         SpecExpr::Int(_) | SpecExpr::Real(_) | SpecExpr::Unwritten => {}
         SpecExpr::Var(name) => {
             out.insert(name.clone());
         }
         SpecExpr::Index { indices, .. } => {
-            for idx in indices {
-                index_free_vars(idx, out);
+            for index_expr in indices {
+                index_free_vars(index_expr, out);
             }
         }
-        SpecExpr::Add(a, b)
-        | SpecExpr::Sub(a, b)
-        | SpecExpr::Mul(a, b)
-        | SpecExpr::Div(a, b)
-        | SpecExpr::Min(a, b)
-        | SpecExpr::Max(a, b)
-        | SpecExpr::BitAnd(a, b)
-        | SpecExpr::BitOr(a, b)
-        | SpecExpr::BitXor(a, b)
-        | SpecExpr::Shl(a, b)
-        | SpecExpr::Shr(a, b) => {
-            free_vars(a, out);
-            free_vars(b, out);
+        SpecExpr::Add(left, right)
+        | SpecExpr::Sub(left, right)
+        | SpecExpr::Mul(left, right)
+        | SpecExpr::Div(left, right)
+        | SpecExpr::Min(left, right)
+        | SpecExpr::Max(left, right)
+        | SpecExpr::BitAnd(left, right)
+        | SpecExpr::BitOr(left, right)
+        | SpecExpr::BitXor(left, right)
+        | SpecExpr::Shl(left, right)
+        | SpecExpr::Shr(left, right) => {
+            free_vars(left, out);
+            free_vars(right, out);
         }
-        SpecExpr::Neg(a)
-        | SpecExpr::Exp(a)
-        | SpecExpr::Log(a)
-        | SpecExpr::Sqrt(a)
-        | SpecExpr::Abs(a)
-        | SpecExpr::Sign(a)
-        | SpecExpr::Erf(a)
-        | SpecExpr::BitNot(a)
-        | SpecExpr::Popc(a) => {
-            free_vars(a, out);
+        SpecExpr::Neg(operand)
+        | SpecExpr::Exp(operand)
+        | SpecExpr::Log(operand)
+        | SpecExpr::Sqrt(operand)
+        | SpecExpr::Abs(operand)
+        | SpecExpr::Sign(operand)
+        | SpecExpr::Erf(operand)
+        | SpecExpr::BitNot(operand)
+        | SpecExpr::Popc(operand) => {
+            free_vars(operand, out);
         }
         SpecExpr::Reduce {
             var,
@@ -795,7 +1064,7 @@ fn free_vars(expr: &SpecExpr, out: &mut std::collections::HashSet<String>) {
             body,
             ..
         } => {
-            let mut inner = std::collections::HashSet::new();
+            let mut inner = HashSet::new();
             free_vars(body, &mut inner);
             inner.remove(var);
             out.extend(inner);
@@ -814,7 +1083,7 @@ fn free_vars(expr: &SpecExpr, out: &mut std::collections::HashSet<String>) {
         }
         SpecExpr::Let { name, value, body } => {
             free_vars(value, out);
-            let mut inner = std::collections::HashSet::new();
+            let mut inner = HashSet::new();
             free_vars(body, &mut inner);
             inner.remove(name);
             out.extend(inner);
@@ -822,518 +1091,179 @@ fn free_vars(expr: &SpecExpr, out: &mut std::collections::HashSet<String>) {
     }
 }
 
-fn index_free_vars(expr: &IndexExpr, out: &mut std::collections::HashSet<String>) {
+fn index_free_vars(expr: &IndexExpr, out: &mut HashSet<String>) {
     match expr {
         IndexExpr::Int(_) => {}
         IndexExpr::Var(name) => {
             out.insert(name.clone());
         }
-        IndexExpr::Add(a, b) | IndexExpr::Sub(a, b) | IndexExpr::Mul(a, b) => {
-            index_free_vars(a, out);
-            index_free_vars(b, out);
+        IndexExpr::Add(left, right) | IndexExpr::Sub(left, right) | IndexExpr::Mul(left, right) => {
+            index_free_vars(left, out);
+            index_free_vars(right, out);
         }
         IndexExpr::Read { indices, .. } => {
-            for index in indices {
-                index_free_vars(index, out);
+            for index_expr in indices {
+                index_free_vars(index_expr, out);
             }
         }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn eval_reduce(
-    site: &SpecExpr,
-    op: ReduceOp,
-    var: &str,
-    [start, end]: [&IndexExpr; 2],
-    body: &SpecExpr,
-    env: &SpecEnv,
-    bindings: &Bindings,
-    arena: &mut ExprArena,
-    array_ids: &mut HashMap<String, StringId>,
-    memo: &mut ReduceMemo,
-) -> Result<ExprId, SpecError> {
-    let mut relevant = std::collections::HashSet::new();
-    free_vars(site, &mut relevant);
-    let mut key_vars: Vec<(String, Bound)> = relevant
-        .into_iter()
-        .filter_map(|name| bindings.get(&name).map(|&v| (name, v)))
-        .collect();
-    key_vars.sort();
-    let key = (site as *const SpecExpr as usize, key_vars);
-    if let Some(&cached) = memo.get(&key) {
-        return Ok(cached);
-    }
-
-    let [low, high] = [
-        eval_index(start, env, bindings)?,
-        eval_index(end, env, bindings)?,
-    ];
-    if low < 0 && high > low {
-        return Err(SpecError::NegativeRangeStart {
-            var: var.to_string(),
-            start: low,
-        });
-    }
-    let range = low.max(0) as u64..high.max(0) as u64;
-    let mut inner = bindings.clone();
-    let result = match op {
-        ReduceOp::Sum => {
-            let mut acc = arena.int(0);
-            for i in range {
-                inner.insert(var.to_string(), Bound::Index(i));
-                let term = eval(body, env, &inner, arena, array_ids, memo)?;
-                acc = arena.add(Type::Real, acc, term);
-            }
-            acc
-        }
-        ReduceOp::Max => {
-            // Empty range -> -infinity, the same running-max identity
-            // `ExprArena::max` already uses for its chains.
-            let mut acc = arena.float_from_f64(f64::NEG_INFINITY)?;
-            for i in range {
-                inner.insert(var.to_string(), Bound::Index(i));
-                let term = eval(body, env, &inner, arena, array_ids, memo)?;
-                acc = arena.max(Type::Real, acc, term);
-            }
-            acc
-        }
-    };
-    memo.insert(key, result);
-    Ok(result)
-}
-
-fn eval(
-    expr: &SpecExpr,
-    env: &SpecEnv,
-    bindings: &Bindings,
-    arena: &mut ExprArena,
-    array_ids: &mut HashMap<String, StringId>,
-    memo: &mut ReduceMemo,
-) -> Result<ExprId, SpecError> {
-    match expr {
-        SpecExpr::Int(v) => Ok(arena.int(*v)),
-        SpecExpr::Unwritten => Ok(arena.undefined()),
-        SpecExpr::Real(v) => Ok(arena.float_from_f64(*v)?),
-        SpecExpr::Var(name) if let Some(&Bound::Value(value)) = bindings.get(name) => Ok(value),
-        SpecExpr::Var(name) if env.params.contains(name) && !bindings.contains_key(name) => {
-            Ok(arena.param_symbol(name))
-        }
-        SpecExpr::Var(name) => {
-            let v = resolve_var(name, env, bindings)?;
-            Ok(arena.int(v as i64))
-        }
-        SpecExpr::Index { array, indices } => {
-            if env.indices.contains_key(array) {
-                return Err(SpecError::IndexArrayAsValue(array.clone()));
-            }
-            match in_bounds(array, indices, env, bindings) {
-                Ok(flat) => {
-                    let sid = array_string_id(array, arena, array_ids);
-                    Ok(arena.input_element(sid, flat))
-                }
-                Err(SpecError::IndexOutOfBounds { array: read, .. })
-                    if read == *array && env.zero_padded.contains(array) =>
-                {
-                    Ok(arena.int(0))
-                }
-                Err(error) => Err(error),
-            }
-        }
-        SpecExpr::Add(a, b) => {
-            let (a, b) = (
-                eval(a, env, bindings, arena, array_ids, memo)?,
-                eval(b, env, bindings, arena, array_ids, memo)?,
-            );
-            Ok(arena.add(Type::Real, a, b))
-        }
-        SpecExpr::Sub(a, b) => {
-            let (a, b) = (
-                eval(a, env, bindings, arena, array_ids, memo)?,
-                eval(b, env, bindings, arena, array_ids, memo)?,
-            );
-            Ok(arena.sub(Type::Real, a, b))
-        }
-        SpecExpr::Mul(a, b) => {
-            let (a, b) = (
-                eval(a, env, bindings, arena, array_ids, memo)?,
-                eval(b, env, bindings, arena, array_ids, memo)?,
-            );
-            Ok(arena.mul(Type::Real, a, b))
-        }
-        SpecExpr::Div(a, b) => {
-            let (a, b) = (
-                eval(a, env, bindings, arena, array_ids, memo)?,
-                eval(b, env, bindings, arena, array_ids, memo)?,
-            );
-            Ok(arena.div(Type::Real, a, b))
-        }
-        SpecExpr::Neg(a) => {
-            let a = eval(a, env, bindings, arena, array_ids, memo)?;
-            Ok(arena.neg(Type::Real, a))
-        }
-        SpecExpr::Min(a, b) => {
-            let (a, b) = (
-                eval(a, env, bindings, arena, array_ids, memo)?,
-                eval(b, env, bindings, arena, array_ids, memo)?,
-            );
-            Ok(arena.min(Type::Real, a, b))
-        }
-        SpecExpr::Max(a, b) => {
-            let (a, b) = (
-                eval(a, env, bindings, arena, array_ids, memo)?,
-                eval(b, env, bindings, arena, array_ids, memo)?,
-            );
-            Ok(arena.max(Type::Real, a, b))
-        }
-        SpecExpr::Exp(a) => {
-            let a = eval(a, env, bindings, arena, array_ids, memo)?;
-            Ok(arena.exp(Type::Real, a))
-        }
-        SpecExpr::Log(a) => {
-            let a = eval(a, env, bindings, arena, array_ids, memo)?;
-            Ok(arena.log(Type::Real, a))
-        }
-        SpecExpr::Sqrt(a) => {
-            let a = eval(a, env, bindings, arena, array_ids, memo)?;
-            Ok(arena.sqrt(Type::Real, a))
-        }
-        SpecExpr::Abs(a) => {
-            let a = eval(a, env, bindings, arena, array_ids, memo)?;
-            Ok(arena.abs(Type::Real, a))
-        }
-        SpecExpr::Sign(a) => {
-            let a = eval(a, env, bindings, arena, array_ids, memo)?;
-            Ok(arena.sign(Type::Real, a))
-        }
-        SpecExpr::Erf(a) => {
-            let a = eval(a, env, bindings, arena, array_ids, memo)?;
-            Ok(arena.erf(Type::Real, a))
-        }
-        SpecExpr::BitAnd(a, b)
-        | SpecExpr::BitOr(a, b)
-        | SpecExpr::BitXor(a, b)
-        | SpecExpr::Shl(a, b)
-        | SpecExpr::Shr(a, b) => {
-            let (x, y) = (
-                eval(a, env, bindings, arena, array_ids, memo)?,
-                eval(b, env, bindings, arena, array_ids, memo)?,
-            );
-            Ok(match expr {
-                SpecExpr::BitAnd(..) => arena.bit_and(WORD, x, y),
-                SpecExpr::BitOr(..) => arena.bit_or(WORD, x, y),
-                SpecExpr::BitXor(..) => arena.bit_xor(WORD, x, y),
-                SpecExpr::Shl(..) => arena.shl(WORD, x, y),
-                _ => arena.lshr(WORD, x, y),
-            })
-        }
-        SpecExpr::Where {
-            condition,
-            then,
-            otherwise,
-        } => {
-            let (lhs, rhs) = (
-                eval(&condition.lhs, env, bindings, arena, array_ids, memo)?,
-                eval(&condition.rhs, env, bindings, arena, array_ids, memo)?,
-            );
-            let holds = match condition.op {
-                Comparison::Greater => arena.gt(Type::Real, lhs, rhs),
-                Comparison::GreaterEq => arena.ge(Type::Real, lhs, rhs),
-                Comparison::Less => arena.lt(Type::Real, lhs, rhs),
-                Comparison::LessEq => arena.le(Type::Real, lhs, rhs),
-                Comparison::Equal => arena.eq(Type::Real, lhs, rhs),
-                Comparison::NotEqual => arena.ne(Type::Real, lhs, rhs),
-            };
-            // A condition on index values is decided while unfolding: only the branch it takes
-            // is built, so the other may read past an array (a partial rotation's partner).
-            if let Some(decided) = arena.as_bool(holds) {
-                let taken = if decided { then } else { otherwise };
-                return eval(taken, env, bindings, arena, array_ids, memo);
-            }
-            let (then, otherwise) = (
-                eval(then, env, bindings, arena, array_ids, memo)?,
-                eval(otherwise, env, bindings, arena, array_ids, memo)?,
-            );
-            Ok(arena.select(Type::Real, holds, then, otherwise))
-        }
-        SpecExpr::Let { name, value, body } => {
-            let value = eval(value, env, bindings, arena, array_ids, memo)?;
-            let mut inner = bindings.clone();
-            inner.insert(name.clone(), Bound::Value(value));
-            eval(body, env, &inner, arena, array_ids, memo)
-        }
-        SpecExpr::BitNot(a) => {
-            let a = eval(a, env, bindings, arena, array_ids, memo)?;
-            Ok(arena.bit_not(WORD, a))
-        }
-        SpecExpr::Popc(a) => {
-            let a = eval(a, env, bindings, arena, array_ids, memo)?;
-            Ok(arena.popc(WORD, a))
-        }
-        SpecExpr::Reduce {
-            op,
-            var,
-            start,
-            end,
-            body,
-        } => eval_reduce(
-            expr,
-            *op,
-            var,
-            [start, end],
-            body,
-            env,
-            bindings,
-            arena,
-            array_ids,
-            memo,
-        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use revolta_expr::ExprNode;
+
     use super::*;
 
-    /// `C[i,j] = sum_k A[i,k] * B[k,j]` over an M x N x K env.
-    fn matmul_spec() -> Vec<OutputSpec> {
-        let body = SpecExpr::sum(
-            "k",
-            IndexExpr::var("K"),
-            SpecExpr::index("A", vec![IndexExpr::var("i"), IndexExpr::var("k")])
-                * SpecExpr::index("B", vec![IndexExpr::var("k"), IndexExpr::var("j")]),
-        );
-        vec![OutputSpec {
-            array: "C".to_string(),
-            shape: Shape::new(vec![2, 2]),
-            vars: vec!["i".to_string(), "j".to_string()],
-            body,
-        }]
+    fn unfold_source(source: &str, dims: &[(&str, u64)]) -> Result<SymbolicOutputs, SpecError> {
+        let parsed = crate::parse_spec(source).unwrap();
+        let dim_map = dims
+            .iter()
+            .map(|&(name, value)| (name.to_string(), value))
+            .collect();
+        let (env, specs) = crate::instantiate(&parsed, &dim_map).unwrap();
+        unfold(&specs, &env, 0)
     }
 
-    fn matmul_env() -> SpecEnv {
-        SpecEnv {
-            dims: HashMap::from([("K".to_string(), 3)]),
-            arrays: HashMap::from([
-                ("A".to_string(), Shape::new(vec![2, 3])),
-                ("B".to_string(), Shape::new(vec![3, 2])),
-            ]),
-            ..SpecEnv::default()
+    fn input_indices(arena: &ExprArena, root_id: ExprId) -> Vec<u64> {
+        fn walk(arena: &ExprArena, expr_id: ExprId, out: &mut Vec<u64>) {
+            match arena.node(expr_id) {
+                ExprNode::InputElement { index, .. } => out.push(*index),
+                ExprNode::Add(left, right) => {
+                    walk(arena, *left, out);
+                    walk(arena, *right, out);
+                }
+                _ => {}
+            }
         }
+        let mut out = Vec::new();
+        walk(arena, root_id, &mut out);
+        out
     }
 
     #[test]
-    fn unfold_produces_one_element_per_output_index_in_ascending_order() {
-        let output = unfold(&matmul_spec(), &matmul_env(), 0).unwrap();
-        assert_eq!(output.outputs.len(), 1);
-        let (name, elems) = &output.outputs[0];
-        assert_eq!(name, "C");
-        let indices: Vec<u64> = elems.iter().map(|&(i, _)| i).collect();
-        assert_eq!(indices, vec![0, 1, 2, 3]);
-    }
-
-    #[test]
-    fn unbound_index_variable_is_rejected() {
-        let body = SpecExpr::index("A", vec![IndexExpr::var("i"), IndexExpr::var("missing")]);
-        let specs = vec![OutputSpec {
-            array: "C".to_string(),
-            shape: Shape::new(vec![1, 1]),
-            vars: vec!["i".to_string(), "j".to_string()],
-            body,
-        }];
-        let env = SpecEnv {
-            dims: HashMap::new(),
-            arrays: HashMap::from([("A".to_string(), Shape::new(vec![1, 1]))]),
-            ..SpecEnv::default()
-        };
+    fn unfold_rejects_unbound_variables_invalid_bounds_and_negative_ranges() {
         assert!(matches!(
-            unfold(&specs, &env, 0),
+            unfold_source(
+                "dim N; array A[N, N]; array C[N, N]; C[i, j] = A[i, missing];",
+                &[("N", 1)]
+            ),
             Err(SpecError::UnboundVar(name)) if name == "missing"
         ));
-    }
 
-    #[test]
-    fn out_of_bounds_index_is_rejected() {
-        let body = SpecExpr::index("A", vec![IndexExpr::var("i")]);
-        let specs = vec![OutputSpec {
-            array: "C".to_string(),
-            shape: Shape::new(vec![5]),
-            vars: vec!["i".to_string()],
-            body,
-        }];
-        let env = SpecEnv {
-            dims: HashMap::new(),
-            arrays: HashMap::from([("A".to_string(), Shape::new(vec![3]))]),
-            ..SpecEnv::default()
-        };
         assert!(matches!(
-            unfold(&specs, &env, 0),
+            unfold_source(
+                "dim M; dim N; array A[M]; array C[N]; C[i] = A[i];",
+                &[("M", 3), ("N", 5)]
+            ),
             Err(SpecError::IndexOutOfBounds { .. })
+        ));
+
+        assert!(matches!(
+            unfold_source(
+                "dim N; array out[N]; out[i] = sum(k in i - 1..1, 1);",
+                &[("N", 1)]
+            ),
+            Err(SpecError::NegativeRangeStart { start: -1, .. })
+        ));
+
+        assert!(matches!(
+            unfold_source("dim N; array out[N, N]; out[i] = 0;", &[("N", 1)]),
+            Err(SpecError::ShapeVarMismatch {
+                expected: 2,
+                found: 1,
+                ..
+            })
+        ));
+
+        assert!(matches!(
+            unfold_source("dim N; array out[N]; out[i] = 0 * unwritten;", &[("N", 1)]),
+            Err(SpecError::UnwrittenInExpression { index: 0, .. })
         ));
     }
 
-    /// Sanity check for the transcendental variants added for the spec
-    /// grammar's builtin functions (`exp`/`log`/`sqrt`/`abs`): the
-    /// unfolded tree must land on the matching arena node.
     #[test]
-    fn transcendental_ops_unfold_to_the_matching_arena_node() {
-        use revolta_expr::symbolic_full::ExprNode;
-        let body = SpecExpr::index("A", vec![IndexExpr::var("i")])
-            .exp()
-            .log()
-            .sqrt()
-            .abs();
-        let specs = vec![OutputSpec {
-            array: "C".to_string(),
-            shape: Shape::new(vec![1]),
-            vars: vec!["i".to_string()],
-            body,
-        }];
-        let env = SpecEnv {
-            dims: HashMap::new(),
-            arrays: HashMap::from([("A".to_string(), Shape::new(vec![1]))]),
-            ..SpecEnv::default()
+    fn operators_and_where_conditions_unfold_to_matching_arena_nodes() {
+        let source = "\
+            dim N; array a[N]; array c[N];\
+            c[i] = where(exp(log(sqrt(abs(a[i])))) >= 20, a[i], 0);";
+        let output = unfold_source(source, &[("N", 1)]).unwrap();
+        let (_, root_id) = output.outputs[0].1[0];
+
+        let ExprNode::Select(condition_id, _, _) = *output.arena.node(root_id) else {
+            panic!("expected Select node");
         };
-        let output = unfold(&specs, &env, 0).unwrap();
-        let (_, elems) = &output.outputs[0];
-        let (_, id) = elems[0];
-        assert!(matches!(output.arena.node(id), ExprNode::Abs(_)));
+        let ExprNode::Ge(exp_id, _) = *output.arena.node(condition_id) else {
+            panic!("expected Ge comparison");
+        };
+        let ExprNode::Exp(log_id) = *output.arena.node(exp_id) else {
+            panic!("expected Exp node");
+        };
+        let ExprNode::Log(sqrt_id) = *output.arena.node(log_id) else {
+            panic!("expected Log node");
+        };
+        let ExprNode::Sqrt(abs_id) = *output.arena.node(sqrt_id) else {
+            panic!("expected Sqrt node");
+        };
+        assert!(matches!(output.arena.node(abs_id), ExprNode::Abs(_)));
     }
 
-    /// `Reduce`'s memo: the row max in `out[i,k] = A[i,k] - max(j in 0..N, A[i,j])` is
-    /// invariant in `k`, so every element of a row must share one row-max `ExprId`, and
-    /// the two rows must not share one.
     #[test]
-    fn where_unfolds_to_a_select_of_its_comparison() {
-        use revolta_expr::symbolic_full::ExprNode;
-        let source = "dim N; array a[N]; array c[N]; c[i] = where(a[i] >= 20, a[i], 0);";
-        let output =
-            crate::extract_expressions_from_spec(source, &HashMap::from([("N".into(), 1)]))
+    fn max_reduction_memoizes_per_row_in_ascending_flat_order() {
+        let source = "\
+            dim M; dim N; array A[M, N]; array out[M, N];\
+            out[i, k] = A[i, k] - max(j in 0..N, A[i, j]);";
+        let output = unfold_source(source, &[("M", 2), ("N", 3)]).unwrap();
+        let (_, elements) = &output.outputs[0];
+
+        let indices: Vec<u64> = elements.iter().map(|&(flat_index, _)| flat_index).collect();
+        assert_eq!(indices, vec![0, 1, 2, 3, 4, 5]);
+
+        let row_max_id = |target_index: u64| {
+            let &(_, expr_id) = elements
+                .iter()
+                .find(|&&(flat_index, _)| flat_index == target_index)
                 .unwrap();
-        let (_, id) = output.outputs[0].1[0];
-        let ExprNode::Select(condition, _, _) = *output.arena.node(id) else {
-            panic!("expected a select, found {:?}", output.arena.node(id));
+            let ExprNode::Sub(_, max_id) = *output.arena.node(expr_id) else {
+                panic!("expected Sub node");
+            };
+            max_id
         };
-        assert!(matches!(output.arena.node(condition), ExprNode::Ge(..)));
+
+        let first_row: Vec<_> = (0..3).map(row_max_id).collect();
+        let second_row: Vec<_> = (3..6).map(row_max_id).collect();
+        assert!(first_row.iter().all(|&expr_id| expr_id == first_row[0]));
+        assert!(second_row.iter().all(|&expr_id| expr_id == second_row[0]));
+        assert_ne!(first_row[0], second_row[0]);
     }
 
     #[test]
-    fn max_reduction_is_memoized_across_output_elements_that_share_its_bindings() {
-        use revolta_expr::symbolic_full::ExprNode;
-
-        let body = SpecExpr::index("A", vec![IndexExpr::var("i"), IndexExpr::var("k")])
-            - SpecExpr::max_reduce(
-                "j",
-                IndexExpr::var("N"),
-                SpecExpr::index("A", vec![IndexExpr::var("i"), IndexExpr::var("j")]),
-            );
-        let specs = vec![OutputSpec {
-            array: "out".to_string(),
-            shape: Shape::new(vec![2, 3]),
-            vars: vec!["i".to_string(), "k".to_string()],
-            body,
-        }];
-        let env = SpecEnv {
-            dims: HashMap::from([("N".to_string(), 3)]),
-            arrays: HashMap::from([("A".to_string(), Shape::new(vec![2, 3]))]),
-            ..SpecEnv::default()
-        };
-        let output = unfold(&specs, &env, 0).unwrap();
-        let (_, elems) = &output.outputs[0];
-        assert_eq!(elems.len(), 6);
-
-        let row_max_id = |flat: u64| {
-            let (_, id) = elems.iter().find(|&&(f, _)| f == flat).unwrap();
-            match output.arena.node(*id) {
-                ExprNode::Sub(_, max_id) => *max_id,
-                other => panic!("expected a Sub node, got {:?}", other),
-            }
-        };
-        let row0: Vec<_> = (0..3).map(row_max_id).collect();
-        let row1: Vec<_> = (3..6).map(row_max_id).collect();
-        assert!(
-            row0.iter().all(|&id| id == row0[0]),
-            "row 0's max should be the same ExprId for every column: {:?}",
-            row0
-        );
-        assert!(
-            row1.iter().all(|&id| id == row1[0]),
-            "row 1's max should be the same ExprId for every column: {:?}",
-            row1
-        );
-        assert_ne!(
-            row0[0], row1[0],
-            "the two rows' maxes must not collapse into one"
-        );
-    }
-
-    #[test]
-    fn a_range_over_an_enclosing_variable_unfolds_per_binding() {
-        let body = SpecExpr::reduce(
-            ReduceOp::Sum,
-            "k",
-            IndexExpr::int(0),
-            IndexExpr::var("i") + IndexExpr::int(1),
-            SpecExpr::index("A", vec![IndexExpr::var("k")]),
-        );
-        let specs = vec![OutputSpec {
-            array: "out".to_string(),
-            shape: Shape::new(vec![3]),
-            vars: vec!["i".to_string()],
-            body,
-        }];
-        let env = SpecEnv {
-            arrays: HashMap::from([("A".to_string(), Shape::new(vec![3]))]),
-            ..SpecEnv::default()
-        };
-        let output = unfold(&specs, &env, 0).unwrap();
-        let (_, elems) = &output.outputs[0];
-        let reads: Vec<Vec<u64>> = elems
-            .iter()
-            .map(|&(_, id)| input_indices(&output.arena, id))
-            .collect();
-        assert_eq!(reads, [vec![0], vec![0, 1], vec![0, 1, 2]]);
-
-        let window_source = "\
-            dim M; dim N; dim K;\
-            array A[N]; array out[M];\
-            out[i] = sum(k in 0..K, A[i + k]);";
-        let window_dims = HashMap::from([
-            ("M".to_string(), 2),
-            ("N".to_string(), 4),
-            ("K".to_string(), 3),
-        ]);
-        let window = crate::extract_expressions_from_spec(window_source, &window_dims).unwrap();
-        let window_reads: Vec<Vec<u64>> = window.outputs[0]
+    fn reduction_ranges_over_enclosing_variables_unfold_per_element() {
+        let prefix = unfold_source(
+            "dim N; array A[N]; array out[N]; out[i] = sum(k in 0..i + 1, A[k]);",
+            &[("N", 3)],
+        )
+        .unwrap();
+        let prefix_reads: Vec<_> = prefix.outputs[0]
             .1
             .iter()
-            .map(|&(_, id)| input_indices(&window.arena, id))
+            .map(|&(_, root_id)| input_indices(&prefix.arena, root_id))
+            .collect();
+        assert_eq!(prefix_reads, [vec![0], vec![0, 1], vec![0, 1, 2]]);
+
+        let window = unfold_source(
+            "dim M; dim N; dim K; array A[N]; array out[M]; out[i] = sum(k in 0..K, A[i + k]);",
+            &[("M", 2), ("N", 4), ("K", 3)],
+        )
+        .unwrap();
+        let window_reads: Vec<_> = window.outputs[0]
+            .1
+            .iter()
+            .map(|&(_, root_id)| input_indices(&window.arena, root_id))
             .collect();
         assert_eq!(window_reads, [vec![0, 1, 2], vec![1, 2, 3]]);
     }
 
-    #[test]
-    fn a_non_empty_range_below_zero_is_an_error() {
-        let body = SpecExpr::reduce(
-            ReduceOp::Sum,
-            "k",
-            IndexExpr::var("i") - IndexExpr::int(1),
-            IndexExpr::int(1),
-            SpecExpr::int(1),
-        );
-        let specs = vec![OutputSpec {
-            array: "out".to_string(),
-            shape: Shape::new(vec![1]),
-            vars: vec!["i".to_string()],
-            body,
-        }];
-        assert!(matches!(
-            unfold(&specs, &SpecEnv::default(), 0),
-            Err(SpecError::NegativeRangeStart { start: -1, .. })
-        ));
-    }
-
-    // Defining the same output array twice fails during instantiation.
     #[test]
     fn duplicate_output_equation_is_rejected() {
         let parsed =
@@ -1346,18 +1276,19 @@ mod tests {
         ));
     }
 
-    // `footprint` and `unfold` agree when `let` binds `unwritten` or shadows an index.
     #[test]
     fn sparse_footprint_and_sampling_agree() {
         let dims = HashMap::from([("N".to_string(), 4)]);
         let cases = [
             (
-                "dim N; array x[N]; array out[N]; out[i] = let(t, where(i == 0, unwritten, x[i]), t);",
+                "dim N; array x[N]; array out[N]; \
+                 out[i] = let(t, where(i == 0, unwritten, x[i]), t);",
                 vec![1, 2, 3],
                 vec![1],
             ),
             (
-                "dim N; array x[N]; array out[N]; out[i] = let(i, x[0], where(i == 0, x[1], i));",
+                "dim N; array x[N]; array out[N]; \
+                 out[i] = let(i, x[0], where(i == 0, x[1], i));",
                 vec![0, 1, 2, 3],
                 vec![0],
             ),
@@ -1366,33 +1297,47 @@ mod tests {
         for (spec_text, expected_full, expected_sample) in cases {
             let (env, specs) =
                 crate::instantiate(&crate::parse_spec(spec_text).unwrap(), &dims).unwrap();
-            let indices = |sample| {
+            let unfolded_indices = |sample| {
                 unfold(&specs, &env, sample).unwrap().outputs[0]
                     .1
                     .iter()
-                    .map(|&(i, _)| i)
+                    .map(|&(flat_index, _)| flat_index)
                     .collect::<Vec<_>>()
             };
             assert_eq!(footprint(&specs, &env).unwrap()[0].1, expected_full);
-            assert_eq!(indices(0), expected_full);
-            assert_eq!(indices(1), expected_sample);
+            assert_eq!(unfolded_indices(0), expected_full);
+            assert_eq!(unfolded_indices(1), expected_sample);
         }
     }
 
-    fn input_indices(arena: &ExprArena, id: ExprId) -> Vec<u64> {
-        use revolta_expr::symbolic_full::ExprNode;
-        fn walk(arena: &ExprArena, id: ExprId, out: &mut Vec<u64>) {
-            match arena.node(id) {
-                ExprNode::InputElement { index, .. } => out.push(*index),
-                ExprNode::Add(a, b) => {
-                    walk(arena, *a, out);
-                    walk(arena, *b, out);
-                }
-                _ => {}
-            }
-        }
-        let mut out = Vec::new();
-        walk(arena, id, &mut out);
-        out
+    #[test]
+    fn repeated_reads_share_parameter_and_input_element_atoms() {
+        let output = unfold_source(
+            "dim N; param scale; array words[N]; array out[N]; \
+             out[i] = scale * (and(shr(words[0], 3), 1) + words[0]);",
+            &[("N", 2)],
+        )
+        .unwrap();
+        let [(_, first_root), (_, second_root)] = output.outputs[0].1.as_slice() else {
+            panic!("expected two output elements");
+        };
+        let (ExprNode::Mul(first_scale, sum_id), ExprNode::Mul(second_scale, _)) = (
+            output.arena.node(*first_root),
+            output.arena.node(*second_root),
+        ) else {
+            panic!("expected outer product with scale");
+        };
+        assert_eq!(first_scale, second_scale);
+
+        let ExprNode::Add(extracted_bit, word_zero) = *output.arena.node(*sum_id) else {
+            panic!("expected sum of extracted bit and input word");
+        };
+        let ExprNode::BitAnd(shifted, _) = *output.arena.node(extracted_bit) else {
+            panic!("expected low-bit mask");
+        };
+        let ExprNode::LShr(shifted_word, _) = *output.arena.node(shifted) else {
+            panic!("expected logical right shift");
+        };
+        assert_eq!(shifted_word, word_zero);
     }
 }

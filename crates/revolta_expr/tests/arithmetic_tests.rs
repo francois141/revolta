@@ -1,5 +1,5 @@
 use revolta_expr::arithmetic::encoding::{self, FloatFormat};
-use revolta_expr::arithmetic::{float_fields, lut, packed, permute, select};
+use revolta_expr::arithmetic::{compare, exponent, float_fields, lut, packed, permute, select};
 use revolta_expr::symbolic_full::{ExprArena, ExprNode, PrmtSelector, Real, Type, Width};
 
 #[test]
@@ -179,8 +179,6 @@ fn narrow_formats_decode_and_round_trip_through_encode() {
     assert_eq!(encode_f64(FloatFormat::E4m3, f64::INFINITY), None);
 }
 
-// Test that `select` lifts constant clamps, collapses positive denormal-rescaled roots while
-// rejecting negative outer multipliers, and drops equal-arm guards.
 #[test]
 fn select_readings_lift_clamps_rescaled_roots_and_equal_arms() {
     let mut arena = ExprArena::new();
@@ -188,6 +186,7 @@ fn select_readings_lift_clamps_rescaled_roots_and_equal_arms() {
     let array_name = arena.intern_string("a");
     let first_input = arena.input_element(array_name, 0);
     let second_input = arena.input_element(array_name, 1);
+    let undef = arena.undefined();
     let zero = arena.float_from_f64(0.0).unwrap();
     let four = arena.float_from_f64(4.0).unwrap();
 
@@ -202,26 +201,75 @@ fn select_readings_lift_clamps_rescaled_roots_and_equal_arms() {
     assert_eq!(arena.node(clamped_above), &ExprNode::Min(four, first_input));
 
     let quadrupled = arena.mul(f32_type, first_input, four);
-    let guarded = arena.select(f32_type, is_below_four, quadrupled, first_input);
-    let root = arena.sqrt(f32_type, guarded);
-    let [pos_root, neg_root] = [0.5, -0.5].map(|factor| {
+    let undef_below_four = arena.lt(Type::Pred, undef, four);
+    let [pos_root, neg_root, undef_root] = [
+        (is_below_four, 0.5),
+        (is_below_four, -0.5),
+        (undef_below_four, 0.5),
+    ]
+    .map(|(condition, factor)| {
+        let guarded = arena.select(f32_type, condition, quadrupled, first_input);
+        let root = arena.sqrt(f32_type, guarded);
         let scale = arena.float_from_f64(factor).unwrap();
         let scaled = arena.mul(f32_type, scale, root);
-        select::real_arms(&mut arena, f32_type, is_below_four, scaled, root)
+        select::real_arms(&mut arena, f32_type, condition, scaled, root)
     });
     assert_eq!(arena.node(pos_root.unwrap()), &ExprNode::Sqrt(first_input));
-    assert_eq!(neg_root, None);
+    assert_eq!([neg_root, undef_root], [None, None]);
 
     let is_equal = arena.eq(Type::Pred, first_input, second_input);
     let repeated_first = arena.input_element(array_name, 0);
+    let undef_is_zero = arena.eq(Type::Pred, undef, zero);
     assert_eq!(
         select::equal_arms(&arena, is_equal, second_input, repeated_first),
         Some(repeated_first)
     );
+    assert_eq!(select::equal_arms(&arena, undef_is_zero, undef, zero), None);
     assert_eq!(
         select::real_arms(&mut arena, f32_type, is_equal, second_input, first_input),
         None
     );
+}
+
+#[test]
+fn bit_and_exponent_lifters_preserve_undefined_operands() {
+    let mut arena = ExprArena::new();
+    let f32_type = Type::Float(Width(32));
+    let b32_type = Type::Bits(Width(32));
+    let array_name = arena.intern_string("a");
+    let input = arena.input_element(array_name, 0);
+    let undef = arena.undefined();
+
+    let self_eq = compare::bits_equality(&mut arena, FloatFormat::F32, true, undef, undef)
+        .unwrap()
+        .unwrap();
+    assert_eq!(arena.as_bool(self_eq), None);
+
+    let undef_bf16_exp = float_fields::bf16_field(&mut arena, undef, 0x7f80);
+    let max_bf16_exp = arena.int(0x7f80);
+    let bf16_eq =
+        float_fields::compare_bf16_field(&mut arena, true, undef_bf16_exp, max_bf16_exp).unwrap();
+    assert_eq!(arena.as_bool(bf16_eq), None);
+
+    let zero_real = arena.float_from_f64(0.0).unwrap();
+    let two_real = arena.float_from_f64(2.0).unwrap();
+    let zero_word = arena.int(0);
+    let minus_two_word = arena.int(i64::from(-2i32 as u32));
+    let defined_cond = arena.lt(Type::Pred, input, two_real);
+    let undef_cond = arena.lt(Type::Pred, undef, two_real);
+    let [collapsed, preserved] = [defined_cond, undef_cond].map(|condition| {
+        let arg_shift = arena.select(f32_type, condition, two_real, zero_real);
+        let shifted_arg = arena.add(f32_type, input, arg_shift);
+        let base_exp = arena.exp2(f32_type, shifted_arg);
+        let exp_shift = arena.select(b32_type, condition, minus_two_word, zero_word);
+        exponent::scale_by_power_of_two(&mut arena, f32_type, base_exp, exp_shift).unwrap()
+    });
+
+    assert_eq!(arena.node(collapsed), &ExprNode::Exp2(input));
+    let dependence = arena.undefined_dependence();
+    for bad_node in [self_eq, bf16_eq, preserved] {
+        assert!(dependence[bad_node]);
+    }
 }
 
 // Test that `lut::evaluate` folds concrete integer words through the truth table while leaving

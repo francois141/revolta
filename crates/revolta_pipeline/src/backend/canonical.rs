@@ -63,7 +63,7 @@ impl Backend for CanonicalBackend {
         kernel: &SymbolicOutputs,
         spec: &Spec,
     ) -> Result<CanonicalSolution, CanonicalSolveError> {
-        let (baseline, unfold_time) = timed(|| spec.unfold(self.options.sample, Self::LOWERING));
+        let (baseline, unfold_time) = timed(|| spec.unfold(self.options.sample));
         let baseline = baseline.map_err(CanonicalSolveError::Spec)?;
         let equiv_report = require_equivalent(check_presampled_output_equivalence(
             kernel,

@@ -15,6 +15,9 @@ pub fn equal_arms(
     then: ExprId,
     otherwise: ExprId,
 ) -> Option<ExprId> {
+    if arena.has_undefined(condition) || arena.has_undefined(then) {
+        return None;
+    }
     match *arena.node(condition) {
         ExprNode::Eq(x, y)
             if (same_value(arena, x, then) && same_value(arena, y, otherwise))
@@ -161,6 +164,9 @@ fn scaled_root(
     then: ExprId,
     otherwise: ExprId,
 ) -> Option<ExprId> {
+    if arena.has_undefined(condition) {
+        return None;
+    }
     let root_input = |arena: &ExprArena, id: ExprId, take_then: bool| {
         let (operand, is_reciprocal) = match *arena.value_node(id) {
             ExprNode::Rsqrt(operand) => (operand, true),

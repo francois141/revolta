@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use revolta_expr::FullOutputs;
+use revolta_expr::SymbolicOutputs;
 
 pub mod ast;
 pub mod instantiate;
@@ -18,10 +18,7 @@ pub mod spec;
 pub use ast::{ArrayDecl, DimDecl, Elements, OutputDecl, Padding, ParamDecl, ParsedSpec};
 pub use instantiate::{InstantiateErrorKind, instantiate, instantiate_with_indices};
 pub use parse::{ParseError, ParseErrorKind, parse_spec};
-pub use spec::{
-    Comparison, Condition, IndexExpr, OutputSpec, ReduceOp, Shape, SpecEnv, SpecError, SpecExpr,
-    footprint, unfold,
-};
+pub use spec::{OutputSpec, SpecEnv, SpecError, footprint, unfold};
 
 /// Why a spec's source could not be turned into expressions, by stage.
 #[derive(Debug)]
@@ -48,7 +45,7 @@ impl std::error::Error for ExtractError {}
 pub fn extract_expressions_from_spec(
     source: &str,
     dims: &HashMap<String, u64>,
-) -> Result<FullOutputs, ExtractError> {
+) -> Result<SymbolicOutputs, ExtractError> {
     extract_expressions_from_spec_with_indices(source, dims, &HashMap::new())
 }
 
@@ -58,7 +55,7 @@ pub fn extract_expressions_from_spec_with_indices(
     source: &str,
     dims: &HashMap<String, u64>,
     indices: &HashMap<String, Vec<i64>>,
-) -> Result<FullOutputs, ExtractError> {
+) -> Result<SymbolicOutputs, ExtractError> {
     let parsed = parse_spec(source).map_err(ExtractError::Parse)?;
     let (env, specs) =
         instantiate_with_indices(&parsed, dims, indices).map_err(ExtractError::Instantiate)?;

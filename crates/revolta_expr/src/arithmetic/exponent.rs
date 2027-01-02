@@ -279,6 +279,9 @@ fn denormal_exp2_shift(
     condition: ExprId,
     [true_arm, false_arm]: [ExprId; 2],
 ) -> Option<ExprId> {
+    if arena.has_undefined(condition) {
+        return None;
+    }
     let true_exponent = i64::from(concrete_word(arena, true_arm)? as i32);
     let false_exponent = i64::from(concrete_word(arena, false_arm)? as i32);
 

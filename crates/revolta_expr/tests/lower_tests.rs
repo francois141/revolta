@@ -178,7 +178,42 @@ fn simulation_infinity_comparisons_preserve_finiteness_without_over_folding() {
     let undef = arena.undefined();
     let undef_eq_neg_inf = arena.eq(Type::Pred, undef, neg_inf);
     assert_eq!(arena.as_bool(undef_eq_neg_inf), None);
-    assert!(arena.undefined_dependence()[undef_eq_neg_inf]);
+
+    let int_zero = arena.int(0);
+    let discarded = arena.discarded();
+    let true_const = arena.bool_val(true);
+    let false_const = arena.bool_val(false);
+    let compound_undef = arena.div(F32, first_input, undef);
+    let zero_times_undef = arena.mul(F32, zero, compound_undef);
+    let int_zero_times_undef = arena.mul(B32, int_zero, undef);
+    let zero_times_discarded = arena.mul(B32, int_zero, discarded);
+    let zero_shifted_by_undef = arena.lshr(B32, int_zero, undef);
+    let inf_plus_undef = arena.add(F32, neg_inf, compound_undef);
+    let false_and_undef = arena.and(Type::Pred, false_const, undef);
+    let true_or_undef = arena.or(Type::Pred, true_const, undef);
+    let live_branch_only = arena.select(F32, true_const, first_input, undef);
+    let prmt_live_only = arena.prmt(first_input, undef, PrmtSelector(0x3210));
+    let prmt_reads_undef = arena.prmt(first_input, undef, PrmtSelector(0x4210));
+
+    let dependence = arena.undefined_dependence();
+    for bad_node in [
+        undef_eq_neg_inf,
+        zero_times_undef,
+        int_zero_times_undef,
+        zero_times_discarded,
+        zero_shifted_by_undef,
+        inf_plus_undef,
+        false_and_undef,
+        true_or_undef,
+        prmt_reads_undef,
+    ] {
+        assert!(dependence[bad_node]);
+    }
+    assert!(!dependence[live_branch_only]);
+    assert!(!dependence[prmt_live_only]);
+
+    let lowered_zero_times_undef = lower_expr(arena, zero_times_undef);
+    assert_eq!(lowered_zero_times_undef, "(0 * (a[0] / undefined))");
 }
 
 // Test that folded base-2 lowering collapses exact FP32 `log2(e)` and `ln 2` constants to `exp`

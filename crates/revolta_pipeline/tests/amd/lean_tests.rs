@@ -23,10 +23,7 @@ fn the_sigmoid_kernel_is_stated_within_a_thousandth_of_its_formula() {
         std::fs::read_to_string(common::amd::fixture("success/sigmoid").with_extension("spec"))
             .unwrap();
     let dims = HashMap::from([("N".to_string(), u64::from(WORKITEMS))]);
-    let baseline = extract_expressions_from_spec(&spec, &dims)
-        .unwrap()
-        .lower(revolta_expr::Lowering::Folded)
-        .unwrap();
+    let baseline = extract_expressions_from_spec(&spec, &dims).unwrap();
 
     let lean = to_lean(
         &candidate,

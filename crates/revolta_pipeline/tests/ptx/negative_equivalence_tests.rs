@@ -555,10 +555,7 @@ fn against_spec(
 ) -> Result<revolta_pipeline::CanonicalCoverage, revolta_pipeline::CanonicalCheckError> {
     let actual = run(name, kernel);
     let dims = std::collections::HashMap::from([("N".to_string(), 1)]);
-    let reference = revolta_spec::extract_expressions_from_spec(spec, &dims)
-        .unwrap()
-        .lower(revolta_expr::Lowering::Folded)
-        .unwrap();
+    let reference = revolta_spec::extract_expressions_from_spec(spec, &dims).unwrap();
 
     revolta_pipeline::check_equivalence(&reference, &actual, &["out".to_string()], &options)
 }

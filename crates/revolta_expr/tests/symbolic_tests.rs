@@ -391,6 +391,48 @@ fn integer_zero_times_infinity_stays_unfolded() {
     assert_eq!(ar.as_i64(e), Some(0));
 }
 
+#[test]
+fn absorbing_constants_do_not_erase_undefined_operands() {
+    let mut arena = ExprArena::new();
+    let int_zero = arena.int(0);
+    let one = arena.int(1);
+    let real_zero = real_of(&mut arena, 0.0);
+    let pos_inf = real_of(&mut arena, f64::INFINITY);
+    let neg_inf = real_of(&mut arena, f64::NEG_INFINITY);
+    let false_const = arena.bool_val(false);
+    let true_const = arena.bool_val(true);
+    let undefined = arena.undefined();
+    let discarded = arena.discarded();
+    let compound = arena.add(undefined, one);
+    let mut reloaded: ExprArena =
+        serde_json::from_str(&serde_json::to_string(&arena).unwrap()).unwrap();
+
+    for target in [&mut arena, &mut reloaded] {
+        for operand in [undefined, discarded, compound] {
+            for root in [
+                target.mul(int_zero, operand),
+                target.mul(operand, int_zero),
+                target.mul(real_zero, operand),
+                target.mul(operand, real_zero),
+                target.lshr(int_zero, operand),
+                target.add(pos_inf, operand),
+                target.add(operand, neg_inf),
+                target.sub(neg_inf, operand),
+                target.sub(operand, pos_inf),
+                target.and(false_const, operand),
+                target.and(operand, false_const),
+                target.or(true_const, operand),
+                target.or(operand, true_const),
+            ] {
+                assert!(!matches!(
+                    target.node(root),
+                    ExprNode::IntConst(_) | ExprNode::RealConst(_) | ExprNode::BoolConst(_)
+                ));
+            }
+        }
+    }
+}
+
 /// The layout the arena's economics rest on, statically: `Real` is pointer-sized (a boxed repr
 /// with a `NonNull` niche) and `ExprNode` stays 16 bytes on GiB-scale arenas.
 #[test]

@@ -22,7 +22,7 @@ pub fn bits_equality(
     if arena.as_int_const(a).is_some() && arena.as_int_const(b).is_some() {
         return Ok(None);
     }
-    if a == b {
+    if a == b && !arena.has_undefined(a) {
         return Ok(Some(arena.bool_val(equal)));
     }
     let a = read(arena, format, a)?;

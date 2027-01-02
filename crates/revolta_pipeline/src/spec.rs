@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::fmt;
 
 use revolta_expr::SymbolicOutputs;
-use revolta_expr::lower::Lowering;
 use revolta_spec::{InstantiateErrorKind, OutputSpec, ParseError, SpecEnv, SpecError};
 
 #[derive(Debug)]
@@ -98,12 +97,8 @@ impl Spec {
         Ok(())
     }
 
-    pub(crate) fn unfold(
-        &self,
-        sample: u64,
-        lowering: Lowering,
-    ) -> Result<SymbolicOutputs, SpecError> {
-        Ok(revolta_spec::unfold(&self.outputs, &self.env, sample)?.lower(lowering)?)
+    pub(crate) fn unfold(&self, sample: u64) -> Result<SymbolicOutputs, SpecError> {
+        revolta_spec::unfold(&self.outputs, &self.env, sample)
     }
 }
 

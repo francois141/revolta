@@ -1,11 +1,11 @@
-//! Trace individual bits of 32-bit words through shifts, masks, XORs, and byte permutes, and
-//! normalize packed single-bit extractions (`word & 2^s` tracing to one input bit) into
-//! `2^s * ((input_word >> bit_index) & 1)` (or `1 - bit` when complemented).
+//! Lift 32-bit single-bit masks to scaled single-bit extractions.
 
 use std::collections::{BTreeSet, HashMap};
 
+use revolta_common::commutative::either;
+
 use super::{extract_bitfield, is_word32};
-use crate::symbolic_full::{self as full, ByteTake};
+use crate::symbolic_full::{self as full, ByteTake, ExprNode};
 use crate::symbolic_simplified as simplified;
 
 pub(super) fn lower_packed_sign_bit(
@@ -14,42 +14,43 @@ pub(super) fn lower_packed_sign_bit(
     target: &mut simplified::ExprArena,
     lower_child: impl Fn(full::ExprId) -> simplified::ExprId,
 ) -> Option<simplified::ExprId> {
-    let full::ExprNode::BitAnd(left, right) = *arena.node(node_id) else {
+    if !arena.ty(node_id).is_some_and(is_word32) {
+        return None;
+    }
+    let ExprNode::BitAnd(left, right) = *arena.node(node_id) else {
         return None;
     };
 
-    // Exclude bit 31 because its numeric value depends on signed vs. unsigned interpretation.
-    let single_bit_mask = |operand| {
-        let mask = u32::try_from(arena.as_int_const(operand)?).ok()?;
-        (mask.is_power_of_two() && mask < (1 << 31)).then_some(mask)
-    };
-    let mask_value = single_bit_mask(left).or_else(|| single_bit_mask(right))?;
+    // Exclude bit 31 because its numeric value depends on signedness.
+    let (value_word, mask) = either(left, right, |word, mask_operand| {
+        let mask = u32::try_from(arena.as_int_const(mask_operand)?).ok()?;
+        (mask.is_power_of_two() && mask < (1 << 31)).then_some((word, mask))
+    })?;
 
     let mut memo = HashMap::new();
-    let BitFormula { constant, inputs } =
-        trace_bit(arena, node_id, mask_value.trailing_zeros(), &mut memo)?;
-    let mut input_bits = inputs.into_iter();
-    let (Some((input_word, bit_index)), None) = (input_bits.next(), input_bits.next()) else {
+    let formula = trace_bit(arena, value_word, mask.trailing_zeros(), &mut memo)?;
+    if formula.inputs.len() != 1 {
         return None;
-    };
+    }
+    let &(input_word, bit_index) = formula.inputs.first()?;
 
     let extracted_bit = extract_bitfield(target, lower_child(input_word), bit_index, 1);
-    let bit_value = if constant {
+    let bit_value = if formula.constant {
         let one = target.int(1);
         target.sub(one, extracted_bit)
     } else {
         extracted_bit
     };
 
-    let scale = target.int(i64::from(mask_value));
+    let scale = target.int(i64::from(mask));
     Some(target.mul(scale, bit_value))
 }
 
 const WORD_BITS: u32 = 32;
-type InputBit = (full::ExprId, u32);
-type BitMemo = HashMap<(full::ExprId, u32), Option<BitFormula>>;
 
-/// `constant` XOR every `(input_word, bit_index)` in `inputs` (duplicate bits cancel under XOR).
+type InputBit = (full::ExprId, u32);
+type BitMemo = HashMap<InputBit, Option<BitFormula>>;
+
 #[derive(Clone)]
 struct BitFormula {
     constant: bool,
@@ -63,105 +64,99 @@ impl BitFormula {
             inputs: BTreeSet::new(),
         }
     }
-
-    fn xor(self, other: Self) -> Self {
-        Self {
-            constant: self.constant ^ other.constant,
-            inputs: &self.inputs ^ &other.inputs,
-        }
-    }
 }
 
 fn trace_bit(
     arena: &full::ExprArena,
     word_id: full::ExprId,
-    index: u32,
+    bit_index: u32,
     memo: &mut BitMemo,
 ) -> Option<BitFormula> {
-    let key = (arena.value(word_id), index);
-    if let Some(cached) = memo.get(&key) {
+    let canonical_word = arena.value(word_id);
+    if let Some(cached) = memo.get(&(canonical_word, bit_index)) {
         return cached.clone();
     }
+
     let evaluated = stacker::maybe_grow(64 * 1024, 8 * 1024 * 1024, || {
-        compute_bit(arena, key.0, index, memo)
+        compute_bit(arena, canonical_word, bit_index, memo)
     });
-    memo.insert(key, evaluated.clone());
+    memo.insert((canonical_word, bit_index), evaluated.clone());
     evaluated
 }
 
 fn compute_bit(
     arena: &full::ExprArena,
     word_id: full::ExprId,
-    index: u32,
+    bit_index: u32,
     memo: &mut BitMemo,
 ) -> Option<BitFormula> {
-    use full::ExprNode::*;
-    let shift_amount = |id| u32::try_from(arena.as_int_const(id)?).ok();
+    let shift = |amount| u32::try_from(arena.as_int_const(amount)?).ok();
+
     match *arena.node(word_id) {
-        IntConst(word) => Some(BitFormula::constant((word >> index) & 1 == 1)),
-        InputElement { .. } => Some(BitFormula {
+        ExprNode::IntConst(word) => Some(BitFormula::constant((word >> bit_index) & 1 == 1)),
+        ExprNode::InputElement { .. } => Some(BitFormula {
             constant: false,
-            inputs: BTreeSet::from([(word_id, index)]),
+            inputs: BTreeSet::from([(word_id, bit_index)]),
         }),
         _ if !arena.ty(word_id).is_some_and(is_word32) => None,
 
-        BitXor(left, right) => {
-            Some(trace_bit(arena, left, index, memo)?.xor(trace_bit(arena, right, index, memo)?))
+        ExprNode::BitXor(left, right) => {
+            let left_bit = trace_bit(arena, left, bit_index, memo)?;
+            let right_bit = trace_bit(arena, right, bit_index, memo)?;
+            Some(BitFormula {
+                constant: left_bit.constant ^ right_bit.constant,
+                inputs: &left_bit.inputs ^ &right_bit.inputs,
+            })
         }
-        BitAnd(left, right) => trace_masked_bit(arena, left, right, index, memo),
-        Shl(word, amount) => {
-            trace_shifted_bit(arena, word, index.checked_sub(shift_amount(amount)?), memo)
+        ExprNode::BitAnd(left, right) => trace_masked_bit(arena, left, right, bit_index, memo),
+        ExprNode::Shl(word, amount) => match bit_index.checked_sub(shift(amount)?) {
+            Some(source_bit) => trace_bit(arena, word, source_bit, memo),
+            None => Some(BitFormula::constant(false)),
+        },
+        ExprNode::LShr(word, amount) => {
+            match bit_index
+                .checked_add(shift(amount)?)
+                .filter(|&bit| bit < WORD_BITS)
+            {
+                Some(source_bit) => trace_bit(arena, word, source_bit, memo),
+                None => Some(BitFormula::constant(false)),
+            }
         }
-        LShr(word, amount) => {
-            trace_shifted_bit(arena, word, index.checked_add(shift_amount(amount)?), memo)
-        }
-        Prmt { a, b, selector } => {
-            let source = selector.bytes()[(index / 8) as usize];
+        ExprNode::Prmt {
+            a: first,
+            b: second,
+            selector,
+        } => {
+            let source = selector.bytes()[(bit_index / 8) as usize];
             let byte_bit = match source.take {
-                ByteTake::Value => index % 8,
+                ByteTake::Value => bit_index % 8,
                 ByteTake::Sign => 7,
             };
-            trace_bit(
-                arena,
-                source.operand.of(a, b),
-                8 * source.byte + byte_bit,
-                memo,
-            )
+            let source_word = source.operand.of(first, second);
+            trace_bit(arena, source_word, 8 * source.byte + byte_bit, memo)
         }
         _ => None,
     }
 }
 
-// Evaluate `right` first because constant masks typically sit on the right-hand side, letting a
-// cleared mask bit short-circuit without traversing `left`.
 fn trace_masked_bit(
     arena: &full::ExprArena,
     left: full::ExprId,
     right: full::ExprId,
-    index: u32,
+    bit_index: u32,
     memo: &mut BitMemo,
 ) -> Option<BitFormula> {
-    let right_bit = trace_bit(arena, right, index, memo)?;
+    // Check `right` first so a cleared bit in a right-hand constant mask short-circuits.
+    let right_bit = trace_bit(arena, right, bit_index, memo)?;
     let (mask_bit, value_word) = if right_bit.inputs.is_empty() {
         (right_bit, left)
     } else {
-        (trace_bit(arena, left, index, memo)?, right)
+        (trace_bit(arena, left, bit_index, memo)?, right)
     };
+
     match (mask_bit.inputs.is_empty(), mask_bit.constant) {
-        (true, true) => trace_bit(arena, value_word, index, memo),
+        (true, true) => trace_bit(arena, value_word, bit_index, memo),
         (true, false) => Some(BitFormula::constant(false)),
         (false, _) => None,
-    }
-}
-
-fn trace_shifted_bit(
-    arena: &full::ExprArena,
-    word_id: full::ExprId,
-    index: Option<u32>,
-    memo: &mut BitMemo,
-) -> Option<BitFormula> {
-    match index.filter(|&bit_index| bit_index < WORD_BITS) {
-        Some(bit_index) => trace_bit(arena, word_id, bit_index, memo),
-        None => Some(BitFormula::constant(false)),
     }
 }

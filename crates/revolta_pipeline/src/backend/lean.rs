@@ -117,9 +117,7 @@ impl Backend for LeanBackend {
     const LOWERING: Lowering = Lowering::Exact;
 
     fn solve(&self, kernel: &SymbolicOutputs, spec: &Spec) -> Result<LeanSolution, LeanSolveError> {
-        let spec_outputs = spec
-            .unfold(0, Self::LOWERING)
-            .map_err(LeanSolveError::Spec)?;
+        let spec_outputs = spec.unfold(0).map_err(LeanSolveError::Spec)?;
 
         let module = to_lean(
             kernel,

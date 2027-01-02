@@ -58,7 +58,7 @@ pub struct ArrayDecl {
 pub struct OutputDecl {
     pub array: String,
     pub vars: Vec<String>,
-    pub body: SpecExpr,
+    pub(crate) body: SpecExpr,
     pub span: Span,
 }
 

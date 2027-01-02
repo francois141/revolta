@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use revolta_equivalence::{EquivCheckOptions, EquivOutcome, check_output_equivalence};
-use revolta_expr::{ExprArena, Lowering, SymbolicOutputs};
+use revolta_expr::{ExprArena, SymbolicOutputs};
 use revolta_spec::unfold;
 
 const MATMUL_SPEC: &str = "
@@ -29,10 +29,7 @@ fn parsed_matmul_spec_matches_a_hand_built_reference() {
     let parsed = revolta_spec::parse_spec(MATMUL_SPEC).expect("spec should parse");
     let (env, specs) =
         revolta_spec::instantiate(&parsed, &dims(2, 2, 3)).expect("should instantiate");
-    let spec_output = unfold(&specs, &env, 0)
-        .expect("should unfold")
-        .lower(Lowering::Folded)
-        .unwrap();
+    let spec_output = unfold(&specs, &env, 0).expect("should unfold");
 
     let mut arena = ExprArena::new();
     let a = arena.intern_string("A");

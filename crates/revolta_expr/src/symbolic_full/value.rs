@@ -6,20 +6,21 @@ use crate::lowering::lower_operation;
 use crate::symbolic_simplified::{self as simplified, DomainFact};
 
 impl ExprArena {
-    /// Push the operation `node` of type `ty` and record its value and domain fact.
+    /// Push the operation `node` of type `ty` and record its value, domain fact, and undefinedness.
     pub(super) fn operation(&mut self, ty: Type, node: ExprNode) -> ExprId {
-        let (value, fact) = self.evaluate(ty, &node);
-        self.push_operation(node, ty, value, fact)
+        let (value, fact, has_undefined) = self.evaluate(ty, &node);
+        self.push_operation(node, ty, value, fact, has_undefined)
     }
 
     /// What lowering makes of `node` when that is a constant, an operand, or an input element,
-    /// together with `node`'s finiteness and positivity fact from [`simplified::ExprArena`].
-    fn evaluate(&mut self, ty: Type, node: &ExprNode) -> (Option<ExprId>, DomainFact) {
+    /// together with `node`'s finiteness, positivity, and undefinedness.
+    fn evaluate(&mut self, ty: Type, node: &ExprNode) -> (Option<ExprId>, DomainFact, bool) {
         let Self {
             nodes,
             strings,
             values,
             domain_facts,
+            undefined,
             types: _,
             scratch,
         } = self;
@@ -32,6 +33,7 @@ impl ExprArena {
             child_count += 1;
         });
         let children = &children[..child_count];
+        let has_undefined_child = children.iter().any(|&child| undefined[child]);
 
         // Pure arithmetic over non-constant operands cannot fold to a constant or an operand.
         if matches!(
@@ -53,7 +55,7 @@ impl ExprArena {
                     .add_or_mul(domain_facts[children[2]]),
                 _ => unreachable!(),
             };
-            return (None, fact);
+            return (None, fact, has_undefined_child);
         }
 
         scratch.clear();
@@ -64,7 +66,12 @@ impl ExprArena {
                 .iter()
                 .all(|&(seen, _)| seen != value)
             {
-                let stand_in = placeholder(scratch, &nodes[value], domain_facts[value]);
+                let stand_in = placeholder(
+                    scratch,
+                    &nodes[value],
+                    domain_facts[value],
+                    undefined[value],
+                );
                 placeholders[placeholder_count] = (value, stand_in);
                 placeholder_count += 1;
             }
@@ -82,11 +89,11 @@ impl ExprArena {
         let Some(result) =
             lower_operation(scratch, node, ty, placeholder_of, strings, Lowering::Folded)
         else {
-            return (None, DomainFact::Unknown);
+            return (None, DomainFact::Unknown, has_undefined_child);
         };
 
         if let Some(&(operand, _)) = placeholders.iter().find(|&&(_, p)| p == result) {
-            return (Some(operand), domain_facts[operand]);
+            return (Some(operand), domain_facts[operand], undefined[operand]);
         }
         let value = match self.scratch.node(result) {
             simplified::ExprNode::IntConst(v) => ExprNode::IntConst(*v),
@@ -101,25 +108,31 @@ impl ExprArena {
                     index: *index,
                 }
             }
-            _ => return (None, self.scratch.domain_fact(result)),
+            _ => {
+                let has_undefined = has_undefined_child && self.scratch.has_undefined(result);
+                return (None, self.scratch.domain_fact(result), has_undefined);
+            }
         };
         let atom_id = self.atom(value);
-        (Some(atom_id), self.domain_facts[atom_id])
+        (Some(atom_id), self.domain_facts[atom_id], false)
     }
 }
 
-/// Stand-in node for `value` in `scratch` that preserves constants, integer rounding status, and
-/// `fact` (`Exp(Symbol)` when positive, `Symbol` when finite, `Log(Symbol)` when unknown).
+/// Stand-in node for `value` in `scratch` that preserves constants, undefinedness, integer
+/// rounding status, and `fact`.
 fn placeholder(
     scratch: &mut simplified::ExprArena,
     value: &ExprNode,
     fact: DomainFact,
+    is_undefined: bool,
 ) -> simplified::ExprId {
+    if is_undefined {
+        return scratch.undefined();
+    }
     match value {
         ExprNode::IntConst(v) => scratch.push(simplified::ExprNode::IntConst(*v)),
         ExprNode::RealConst(real) => scratch.push(simplified::ExprNode::RealConst(real.clone())),
         ExprNode::BoolConst(v) => scratch.push(simplified::ExprNode::BoolConst(*v)),
-        ExprNode::Undefined => scratch.undefined(),
         ExprNode::RoundEven(_) | ExprNode::Trunc(_) | ExprNode::Floor(_) | ExprNode::ToFloat(_) => {
             let inner = stand_in_for_fact(scratch, fact);
             scratch.push(simplified::ExprNode::ToFloat(inner))

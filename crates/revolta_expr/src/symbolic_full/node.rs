@@ -214,6 +214,7 @@ pub struct ExprArena {
     pub(super) types: IdVec<ExprId, Option<Type>>,
     pub(super) values: IdVec<ExprId, ExprId>,
     pub(super) domain_facts: IdVec<ExprId, symbolic_simplified::DomainFact>,
+    pub(super) undefined: IdVec<ExprId, bool>,
     pub(super) scratch: symbolic_simplified::ExprArena,
 }
 
@@ -225,6 +226,7 @@ impl ExprArena {
             types: IdVec::new(),
             values: IdVec::new(),
             domain_facts: IdVec::new(),
+            undefined: IdVec::new(),
             scratch: symbolic_simplified::ExprArena::new(),
         }
     }
@@ -289,26 +291,18 @@ impl ExprArena {
     }
 
     pub fn is_undefined(&self, expr_id: ExprId) -> bool {
-        matches!(self.value_node(expr_id), ExprNode::Undefined)
+        matches!(
+            self.value_node(expr_id),
+            ExprNode::Undefined | ExprNode::Discarded
+        )
     }
 
     pub fn undefined_dependence(&self) -> IdVec<ExprId, bool> {
-        let mut depends_on_undefined: IdVec<ExprId, bool> = IdVec::new();
-        for (node_id, node) in self.nodes.iter() {
-            let value_id = self.value(node_id);
-            // Follow the collapsed value so dead branches of concrete `Select`s are ignored.
-            let has_undefined = if value_id != node_id {
-                depends_on_undefined[value_id]
-            } else {
-                let mut child_has_undefined = matches!(node, ExprNode::Undefined);
-                node.for_each_child(|child_id| {
-                    child_has_undefined |= depends_on_undefined[child_id];
-                });
-                child_has_undefined
-            };
-            let _ = depends_on_undefined.push(has_undefined);
-        }
-        depends_on_undefined
+        self.undefined.clone()
+    }
+
+    pub(crate) fn has_undefined(&self, expr_id: ExprId) -> bool {
+        self.undefined[expr_id]
     }
 
     pub(crate) fn node_count(&self) -> usize {
@@ -321,12 +315,14 @@ impl ExprArena {
         op_type: Type,
         value: Option<ExprId>,
         fact: symbolic_simplified::DomainFact,
+        has_undefined: bool,
     ) -> ExprId {
-        self.push(node, Some(op_type), value, fact)
+        self.push(node, Some(op_type), value, fact, has_undefined)
     }
 
     pub(super) fn atom(&mut self, node: ExprNode) -> ExprId {
         use symbolic_simplified::DomainFact;
+        let has_undefined = matches!(node, ExprNode::Undefined | ExprNode::Discarded);
         let fact = match &node {
             ExprNode::IntConst(value) => DomainFact::from_int(*value),
             ExprNode::RealConst(real) => DomainFact::from_real(real),
@@ -338,7 +334,7 @@ impl ExprArena {
             }
             _ => unreachable!("only leaf atoms pass through ExprArena::atom"),
         };
-        self.push(node, None, None, fact)
+        self.push(node, None, None, fact, has_undefined)
     }
 
     fn push(
@@ -347,12 +343,19 @@ impl ExprArena {
         op_type: Option<Type>,
         value: Option<ExprId>,
         fact: symbolic_simplified::DomainFact,
+        has_undefined: bool,
     ) -> ExprId {
         let node_id = self.nodes.push(node);
         let type_slot = self.types.push(op_type);
         let value_slot = self.values.push(value.unwrap_or(node_id));
         let fact_slot = self.domain_facts.push(fact);
-        debug_assert!(type_slot == node_id && value_slot == node_id && fact_slot == node_id);
+        let undefined_slot = self.undefined.push(has_undefined);
+        debug_assert!(
+            type_slot == node_id
+                && value_slot == node_id
+                && fact_slot == node_id
+                && undefined_slot == node_id
+        );
         node_id
     }
 }
@@ -371,6 +374,7 @@ impl Clone for ExprArena {
             types: self.types.clone(),
             values: self.values.clone(),
             domain_facts: self.domain_facts.clone(),
+            undefined: self.undefined.clone(),
             scratch: symbolic_simplified::ExprArena::new(),
         }
     }

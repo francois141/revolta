@@ -359,12 +359,14 @@ impl ExprNode {
 // =========================================================================
 
 /// Arena-based storage for expression nodes, referenced by copyable `ExprId` handles. The serde
-/// impls are the `.vcdump` format (`revolta_equivalence::vc_dump`): `IdVec` encodes exactly like a `Vec`,
-/// serialized in place (no transient clone of GiB-scale arenas).
+/// impls are the `.vcdump` format (`revolta_equivalence::vc_dump`): `IdVec` encodes like a `Vec`,
+/// serialized in place without cloning GiB-scale arenas.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct ExprArena {
     pub(super) nodes: IdVec<ExprId, ExprNode>,
     pub(super) strings: IdVec<StringId, String>,
+    #[serde(skip, default = "assume_undefined_present")]
+    pub(super) has_undefined_node: bool,
 }
 
 impl ExprArena {
@@ -373,6 +375,7 @@ impl ExprArena {
         Self {
             nodes: IdVec::new(),
             strings: IdVec::new(),
+            has_undefined_node: false,
         }
     }
 
@@ -472,12 +475,14 @@ impl ExprArena {
     }
 
     pub(crate) fn push(&mut self, node: ExprNode) -> ExprId {
+        self.has_undefined_node |= matches!(node, ExprNode::Undefined | ExprNode::Discarded);
         self.nodes.push(node)
     }
 
     pub(crate) fn clear(&mut self) {
         self.nodes.clear();
         self.strings.clear();
+        self.has_undefined_node = false;
     }
 
     pub(super) fn push_unfolded_with_children(
@@ -510,6 +515,7 @@ impl Clone for ExprArena {
         Self {
             nodes: self.nodes.clone(),
             strings: self.strings.clone(),
+            has_undefined_node: self.has_undefined_node,
         }
     }
 }
@@ -587,6 +593,10 @@ pub fn structurally_equal(
         );
     }
 
+    true
+}
+
+fn assume_undefined_present() -> bool {
     true
 }
 

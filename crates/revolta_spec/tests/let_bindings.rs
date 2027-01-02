@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use revolta_expr::symbolic_full::ExprNode;
+use revolta_expr::ExprNode;
 use revolta_spec::extract_expressions_from_spec;
 
 #[test]
